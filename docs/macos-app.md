@@ -217,8 +217,9 @@ limits the recording to one chosen window or display.
 
 Stopping finalizes an MP4 and opens a native review window. The recorder also stops itself
 at its 45-second or 48-MiB budget and opens the same review. The window plays the movie
-with AVKit, exposes play/pause and a scrubber, and can capture the current frame as its own
-keyframe. The poster and every captured frame use the browser SDK's freehand, circle,
+in an AVPlayerLayer-backed view, exposes play/pause and a scrubber, and can capture the
+current frame as its own keyframe. The poster and every captured frame use the browser
+SDK's freehand, circle,
 arrow, and highlight tools with Undo and Clear. A note is required, and the archive is
 uploaded only after **Save to Highlite**. The ZIP is additive to the still contract:
 
@@ -324,6 +325,7 @@ apps/macos/
         NativeLiveAnnotationBar.swift
         RecordingReviewView.swift
         RecordingSetupView.swift
+        RecordingVideoView.swift
   Tests/HighliteMenuBarCoreTests/
   README.md
 ```

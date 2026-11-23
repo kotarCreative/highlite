@@ -585,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         recordingDraft = nil
         recordingReviewWindow = nil
 
-        // Stop playback before AppKit tears the AVKit view down, then release
+        // Stop playback before AppKit tears the player view down, then release
         // the player and its time observer on the next main-actor turn. Doing
         // that inside `windowWillClose` mutates the player while SwiftUI is
         // still dismantling the view that owns it.
@@ -668,7 +668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             if let draft {
                 // The window is still closing while this delegate method runs.
                 // Release the AVPlayer and delete its files only after AppKit
-                // has finished dismantling the AVKit view.
+                // has finished dismantling the player view.
                 Task { @MainActor in
                     draft.discard()
                 }

@@ -120,6 +120,7 @@ require_file "$APP_DIR/Sources/HighliteMenuBar/Views/CaptureReviewView.swift"
 require_file "$APP_DIR/Sources/HighliteMenuBar/Views/NativeLiveAnnotationBar.swift"
 require_file "$APP_DIR/Sources/HighliteMenuBar/Views/RecordingSetupView.swift"
 require_file "$APP_DIR/Sources/HighliteMenuBar/Views/RecordingReviewView.swift"
+require_file "$APP_DIR/Sources/HighliteMenuBar/Views/RecordingVideoView.swift"
 
 require_grep 'swift-tools-version:[[:space:]]*5\.9|tools:[[:space:]]*"5\.9"' "$APP_DIR/Package.swift"
 # The deployment floor stays macOS 14; macOS 15 recording APIs are guarded with

@@ -256,7 +256,7 @@ window needs to stay open. The recorder stops itself at a 45-second or 48-MiB
 budget, then opens the same review. Stopping finalizes the MP4, closes the
 share, and opens a native review window with:
 
-- AVKit playback of the movie, with pause and scrub controls;
+- AVPlayerLayer-backed playback of the movie, with pause and scrub controls;
 - live strokes already added as annotated keyframes at the moments they were
   drawn, merged into the compiler's half-second keyframe budget;
 - **Add frame from playhead**, which captures the current video frame as its
@@ -428,7 +428,7 @@ swift test --package-path apps/macos
 ## Known macOS-only verification
 
 Swift builds, SwiftUI type checking, Keychain access, `Process` signaling,
-`NSStatusItem`/window activation, ScreenCaptureKit's system picker, AVKit
+`NSStatusItem`/window activation, ScreenCaptureKit's system picker, AVFoundation
 playback, microphone TCC permission, plist linting, code signing, and end-to-end
 relay supervision can only be exercised on macOS. A Linux static check is not a
 compilation or runtime guarantee.

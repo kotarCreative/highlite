@@ -1,9 +1,8 @@
 import AppKit
-import AVKit
 import HighliteMenuBarCore
 import SwiftUI
 
-/// Native review window for one screen recording: AVKit playback, frame
+/// Native review window for one screen recording: AVPlayer-backed playback, frame
 /// capture at reviewed moments, the browser SDK's annotation tools, a note, and
 /// an explicit save to the local relay. Nothing is uploaded until Save to
 /// Highlite is chosen.
@@ -87,7 +86,7 @@ struct RecordingReviewView: View {
                     .font(.caption)
                     .foregroundStyle(DashboardTheme.muted)
             }
-            VideoPlayer(player: draft.player)
+            RecordingVideoView(player: draft.player)
                 .frame(minHeight: 300, maxHeight: .infinity)
                 .background(Color.black)
                 .clipShape(RoundedRectangle(cornerRadius: DashboardStyle.cardCornerRadius))
