@@ -5,8 +5,11 @@ import { useState } from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { authErrorMessage } from '@/features/auth/auth-errors';
 import { useWorkspaceSession } from '@/features/workspaces/use-workspace-session';
+import {
+  activateWorkspace,
+  WORKSPACE_SWITCH_FAILED_MESSAGE,
+} from '@/features/workspaces/workspace-activation';
 import { authClient } from '@/lib/auth-client';
 
 /**
@@ -25,15 +28,17 @@ export function WorkspaceList() {
     setPendingId(organizationId);
     setError(null);
     try {
-      const result = await authClient.organization.setActive({ organizationId });
-      if (result.error) {
-        setError(authErrorMessage(result.error));
+      const result = await activateWorkspace(organizationId, {
+        setActive: (id) => authClient.organization.setActive({ organizationId: id }),
+        refresh: refetchAll,
+      });
+      if (!result.ok) {
+        setError(result.message);
         return;
       }
-      await refetchAll();
       await navigate({ to: '/', replace: true });
     } catch {
-      setError('Couldn’t switch workspaces. Try again.');
+      setError(WORKSPACE_SWITCH_FAILED_MESSAGE);
     } finally {
       setPendingId(null);
     }

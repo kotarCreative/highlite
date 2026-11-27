@@ -21,6 +21,7 @@ export type TenantAuth = {
 
 const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,191}$/;
 const ROLE_TOKEN_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
+const SUPPORTED_ROLES = new Set(['owner', 'admin', 'member']);
 const WRITE_ROLES = new Set(['admin', 'owner']);
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -56,8 +57,18 @@ function parseMembershipRoles(rawRole: string): string[] {
     .split(',')
     .map((role) => role.trim())
     .filter((role) => role.length > 0);
-  if (roles.length === 0 || roles.some((role) => !ROLE_TOKEN_PATTERN.test(role))) {
-    return appError('forbidden', 'The organization membership has an invalid role.');
+  const uniqueRoles = new Set(roles);
+
+  // Better Auth Organizations is authoritative, but this app only supports its
+  // default owner/admin/member role set. Unknown, malformed, or repeated role
+  // names fail closed instead of silently behaving like a plain member.
+  if (
+    roles.length === 0 ||
+    roles.some((role) => !ROLE_TOKEN_PATTERN.test(role)) ||
+    uniqueRoles.size !== roles.length ||
+    roles.some((role) => !SUPPORTED_ROLES.has(role))
+  ) {
+    return appError('forbidden', 'The organization membership has an unsupported role.');
   }
   return roles;
 }

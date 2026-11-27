@@ -1924,6 +1924,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
     >;
   };
   tenant: {
+    organizationExists: FunctionReference<
+      'query',
+      'internal',
+      { organizationId: string },
+      boolean,
+      Name
+    >;
     resolve: FunctionReference<
       'query',
       'internal',

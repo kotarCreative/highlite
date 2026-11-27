@@ -10,6 +10,7 @@ import { workspaceRoleLabel } from '@/features/workspaces/roles';
 import { WorkspaceOnboarding } from '@/features/workspaces/workspace-onboarding';
 import { PortalLoading, WorkspaceBoundary } from '@/features/workspaces/workspace-boundary';
 import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
+import { activateWorkspace } from '@/features/workspaces/workspace-activation';
 import {
   useWorkspaceSession,
   type WorkspaceOrganization,
@@ -67,16 +68,19 @@ function AutoSelectWorkspace({
     let cancelled = false;
     setError(null);
 
-    authClient.organization
-      .setActive({ organizationId: organizations[0].id })
-      .then((result) => {
-        if (!cancelled && result.error) {
-          setError(authErrorMessage(result.error));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setError('We couldn’t open your workspace. Try again.');
-      });
+    // Auto-selection omits the explicit refresh: the session hook reacts to
+    // the new active organization, and no navigation follows this effect.
+    void activateWorkspace(
+      organizations[0].id,
+      {
+        setActive: (organizationId) => authClient.organization.setActive({ organizationId }),
+      },
+      { failureMessage: 'We couldn’t open your workspace. Try again.' },
+    ).then((result) => {
+      if (!cancelled && !result.ok) {
+        setError(result.message);
+      }
+    });
 
     return () => {
       cancelled = true;

@@ -10,6 +10,7 @@
 
 import type * as adapter from '../adapter.js';
 import type * as auth from '../auth.js';
+import type * as baseSchema from '../baseSchema.js';
 import type * as tenant from '../tenant.js';
 
 import type { ApiFromModules, FilterApi, FunctionReference } from 'convex/server';
@@ -18,6 +19,7 @@ import { anyApi, componentsGeneric } from 'convex/server';
 const fullApi: ApiFromModules<{
   adapter: typeof adapter;
   auth: typeof auth;
+  baseSchema: typeof baseSchema;
   tenant: typeof tenant;
 }> = anyApi as any;
 

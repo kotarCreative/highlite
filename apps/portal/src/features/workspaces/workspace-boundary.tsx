@@ -100,17 +100,69 @@ function WorkspaceError({
   );
 }
 
-type EnsurePhase = 'idle' | 'pending' | 'done' | 'changed' | 'error';
+type BootstrapPhase = 'pending' | 'done' | 'changed' | 'error';
 
 /**
- * Uses the tenant read as the signed-claim gate.
+ * First-visit bootstrap only.
  *
- * `expectedOrgId` is only an equality assertion: the signed Better Auth organization still
- * selects the tenant on the server. A `null` list means the assertions do not
- * match yet, so this subtree renders the switching state and no tenant data.
- * Workspace creation is deferred until a matching, empty list proves that the
- * signed organization is already aligned; a stale `workspace_changed` result
- * also leaves the screen in the switching state rather than retrying in a loop.
+ * This component is mounted when `workspaces.current` explicitly reports that
+ * the signed organization has no workspace record yet. Ordinary visits never
+ * mount it, so a ready workspace does not run a mutation effect. The workspace
+ * query reactively flips to ready after the idempotent ensure succeeds.
+ */
+function WorkspaceBootstrap({ orgId, onRetry }: { orgId: string; onRetry: () => void }) {
+  const ensure = useMutation(api.workspaces.ensure);
+  const started = useRef(false);
+  const [phase, setPhase] = useState<BootstrapPhase>('pending');
+  const [ensureError, setEnsureError] = useState<PortalError | null>(null);
+
+  useEffect(() => {
+    if (started.current) {
+      return;
+    }
+
+    // Create the workspace once per mounted organization. `workspaces.ensure`
+    // is idempotent, so a retry or a concurrent first visit cannot duplicate it.
+    started.current = true;
+
+    ensure({ expectedOrgId: orgId })
+      .then(() => {
+        setPhase('done');
+      })
+      .catch((error: unknown) => {
+        const mapped = toPortalError(error);
+        if (mapped.code === 'workspace_changed') {
+          setPhase('changed');
+          return;
+        }
+        setEnsureError(mapped);
+        setPhase('error');
+      });
+  }, [ensure, orgId]);
+
+  if (phase === 'changed') {
+    return (
+      <WorkspaceSwitching
+        detail="The signed organization changed before the workspace was prepared. Nothing was written to the previous workspace."
+        onRetry={onRetry}
+      />
+    );
+  }
+
+  if (phase === 'error' && ensureError) {
+    return <WorkspaceError title="Workspace unavailable" error={ensureError} onRetry={onRetry} />;
+  }
+
+  return <WorkspaceSkeleton label="Preparing the workspace record" />;
+}
+
+/**
+ * Tenant gate for organization-scoped screens.
+ *
+ * `workspaces.current` validates the signed session and current membership and
+ * returns `null` while the session's organization does not match the UI's
+ * assertion. Only an explicit `{ ready: false }` result mounts the first-visit
+ * bootstrap, so an empty embed list is never used as a workspace signal.
  */
 function WorkspaceClaimsBoundary({
   orgId,
@@ -121,78 +173,29 @@ function WorkspaceClaimsBoundary({
   onRetry: () => void;
   children: ReactNode;
 }) {
-  const list = useQuery_experimental({
-    query: api.embeds.list,
+  const readiness = useQuery_experimental({
+    query: api.workspaces.current,
     args: { expectedOrgId: orgId },
   });
-  const ensure = useMutation(api.workspaces.ensure);
-  const ensureStarted = useRef(false);
-  const [ensurePhase, setEnsurePhase] = useState<EnsurePhase>('idle');
-  const [ensureError, setEnsureError] = useState<PortalError | null>(null);
-  const listedEmbeds = list.status === 'success' ? list.data : undefined;
 
-  useEffect(() => {
-    if (listedEmbeds === undefined || listedEmbeds === null || listedEmbeds.length > 0) {
-      return;
-    }
-    if (ensureStarted.current) {
-      return;
-    }
-
-    // The list matched the signed org and the workspace is absent (or empty).
-    // Create it once per mounted org; create also ensures lazily if this is
-    // skipped, so there is no retry loop here.
-    ensureStarted.current = true;
-    setEnsurePhase('pending');
-
-    ensure({ expectedOrgId: orgId })
-      .then(() => {
-        setEnsurePhase('done');
-      })
-      .catch((error: unknown) => {
-        const mapped = toPortalError(error);
-        if (mapped.code === 'workspace_changed') {
-          setEnsurePhase('changed');
-          return;
-        }
-        setEnsureError(mapped);
-        setEnsurePhase('error');
-      });
-  }, [ensure, listedEmbeds, orgId]);
-
-  if (list.status === 'pending') {
+  if (readiness.status === 'pending') {
     return <WorkspaceSkeleton label="Checking the signed workspace" />;
   }
 
-  if (list.status === 'error') {
-    const mapped = toPortalError(list.error);
+  if (readiness.status === 'error') {
+    const mapped = toPortalError(readiness.error);
     if (mapped.code === 'workspace_changed') {
       return <WorkspaceSwitching />;
     }
     return <WorkspaceError title="Workspace unavailable" error={mapped} onRetry={onRetry} />;
   }
 
-  if (list.data === null) {
+  if (readiness.data === null) {
     return <WorkspaceSwitching />;
   }
 
-  if (list.data.length === 0) {
-    if (ensurePhase === 'changed') {
-      return (
-        <WorkspaceSwitching
-          detail="The signed organization changed before the workspace was prepared. Nothing was written to the previous workspace."
-          onRetry={onRetry}
-        />
-      );
-    }
-
-    if (ensurePhase === 'error' && ensureError) {
-      return <WorkspaceError title="Workspace unavailable" error={ensureError} onRetry={onRetry} />;
-    }
-
-    if (ensurePhase !== 'done') {
-      return <WorkspaceSkeleton label="Preparing the workspace record" />;
-    }
+  if (!readiness.data.ready) {
+    return <WorkspaceBootstrap key={orgId} orgId={orgId} onRetry={onRetry} />;
   }
 
   return <>{children}</>;

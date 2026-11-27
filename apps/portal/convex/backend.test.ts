@@ -669,6 +669,100 @@ describe('tenant auth', () => {
     expect(oldEmbeds.map((embed) => embed._id)).toEqual([embedId]);
     expect(betaAdmin.orgId).not.toBe(betaOrgId);
   });
+
+  test('resolves the exact current membership beyond 100 organizations', async () => {
+    const t = newTest();
+    const seed = await seedTenant(t, { slug: 'many-memberships', role: 'admin' });
+
+    // Put the active organization beyond the old 100-row scan bound. The
+    // compound organization+user index must still resolve the target exactly.
+    for (let index = 0; index < 104; index++) {
+      await addOrganization(t, {
+        userId: seed.userId,
+        slug: `many-membership-${index}`,
+        role: 'member',
+      });
+    }
+    const targetOrgId = await addOrganization(t, {
+      userId: seed.userId,
+      slug: 'many-membership-target',
+      role: 'admin',
+    });
+    await setActiveOrganization(t, seed.sessionId, targetOrgId);
+
+    // Prove the fixture: the old user-only scan bound would not see the target.
+    const legacyScan = await t.run(
+      async (ctx) =>
+        await ctx.runQuery(components.betterAuth.adapter.findMany, {
+          model: 'member',
+          where: [{ field: 'userId', value: seed.userId }],
+          paginationOpts: { numItems: 100, cursor: null },
+        }),
+    );
+    const legacyRows = (legacyScan as { page: Array<{ organizationId: string }> }).page;
+    expect(legacyRows.some((member) => member.organizationId === targetOrgId)).toBe(false);
+
+    const identityForSeed = t.withIdentity(
+      identity({ subject: seed.userId, sessionId: seed.sessionId }),
+    );
+
+    const workspaceId = await identityForSeed.mutation(api.workspaces.ensure, {
+      expectedOrgId: targetOrgId,
+    });
+    expect(workspaceId).toBeDefined();
+    expect(
+      await identityForSeed.query(api.workspaces.current, { expectedOrgId: targetOrgId }),
+    ).toEqual({ ready: true });
+    expect(
+      await identityForSeed.mutation(api.embeds.create, {
+        expectedOrgId: targetOrgId,
+        name: 'Beyond the scan bound',
+        origin: 'https://many.example.com',
+        metadata: {},
+      }),
+    ).toBeDefined();
+  });
+
+  test('fails closed on duplicate current-membership rows', async () => {
+    const t = newTest();
+    const seed = await seedTenant(t, { slug: 'duplicate-member', role: 'admin' });
+    await addMember(t, {
+      organizationId: seed.orgId,
+      userId: seed.userId,
+      role: 'admin',
+    });
+
+    const identityForSeed = t.withIdentity(
+      identity({ subject: seed.userId, sessionId: seed.sessionId }),
+    );
+
+    expect(
+      await errorCode(identityForSeed.query(api.embeds.list, { expectedOrgId: seed.orgId })),
+    ).toBe('forbidden');
+    expect(
+      await errorCode(
+        identityForSeed.mutation(api.workspaces.ensure, { expectedOrgId: seed.orgId }),
+      ),
+    ).toBe('forbidden');
+  });
+
+  test('rejects unsupported and repeated membership roles', async () => {
+    const unsupportedRoles = ['viewer', 'owner,viewer', 'admin,admin', ''];
+    for (const [index, role] of unsupportedRoles.entries()) {
+      const t = newTest();
+      const seed = await seedTenant(t, { slug: `unsupported-role-${index}`, role });
+      const identityForSeed = t.withIdentity(
+        identity({ subject: seed.userId, sessionId: seed.sessionId }),
+      );
+
+      expect(
+        await errorCode(
+          identityForSeed.query(api.embeds.list, { expectedOrgId: seed.orgId }),
+          `role ${role}`,
+        ),
+      ).toBe('forbidden');
+    }
+  });
 });
 
 describe('workspaces.ensure', () => {
@@ -709,6 +803,86 @@ describe('workspaces.ensure', () => {
 
     const workspaces = await t.run(async (ctx) => await ctx.db.query('workspaces').collect());
     expect(workspaces).toHaveLength(2);
+  });
+});
+
+describe('workspaces.current', () => {
+  test('reports missing readiness without creating a workspace, then ready after ensure', async () => {
+    const t = newTest();
+    const seed = await seedTenant(t, { slug: 'readiness-alpha', role: 'member' });
+    const identityForSeed = t.withIdentity(
+      identity({ subject: seed.userId, sessionId: seed.sessionId }),
+    );
+
+    expect(
+      await identityForSeed.query(api.workspaces.current, { expectedOrgId: seed.orgId }),
+    ).toEqual({ ready: false });
+
+    const before = await t.run(async (ctx) => await ctx.db.query('workspaces').collect());
+    expect(before).toEqual([]);
+
+    const workspaceId = await identityForSeed.mutation(api.workspaces.ensure, {
+      expectedOrgId: seed.orgId,
+    });
+    expect(
+      await identityForSeed.query(api.workspaces.current, { expectedOrgId: seed.orgId }),
+    ).toEqual({ ready: true });
+
+    const after = await t.run(async (ctx) => await ctx.db.query('workspaces').collect());
+    expect(after.map((workspace) => workspace._id)).toEqual([workspaceId]);
+  });
+
+  test('is tenant-isolated and returns null for a stale organization assertion', async () => {
+    const t = newTest();
+    const alpha = await seedTenant(t, { slug: 'readiness-alpha-2', role: 'admin' });
+    const beta = await seedTenant(t, { slug: 'readiness-beta', role: 'admin' });
+    const alphaIdentity = t.withIdentity(
+      identity({ subject: alpha.userId, sessionId: alpha.sessionId }),
+    );
+    const betaIdentity = t.withIdentity(
+      identity({ subject: beta.userId, sessionId: beta.sessionId }),
+    );
+
+    await alphaIdentity.mutation(api.workspaces.ensure, { expectedOrgId: alpha.orgId });
+
+    expect(await betaIdentity.query(api.workspaces.current, { expectedOrgId: beta.orgId })).toEqual(
+      { ready: false },
+    );
+    expect(
+      await alphaIdentity.query(api.workspaces.current, { expectedOrgId: beta.orgId }),
+    ).toBeNull();
+  });
+
+  test('fails closed without a session, active organization, or current membership', async () => {
+    const t = newTest();
+    expect(await errorCode(t.query(api.workspaces.current, { expectedOrgId: 'org_alpha' }))).toBe(
+      'unauthenticated',
+    );
+
+    const noOrganization = await seedTenant(t, {
+      slug: 'readiness-no-org',
+      role: 'admin',
+      activeOrganization: false,
+    });
+    const noOrgIdentity = t.withIdentity(
+      identity({ subject: noOrganization.userId, sessionId: noOrganization.sessionId }),
+    );
+    expect(
+      await errorCode(
+        noOrgIdentity.query(api.workspaces.current, { expectedOrgId: noOrganization.orgId }),
+      ),
+    ).toBe('no_organization');
+
+    const removed = await seedTenant(t, { slug: 'readiness-removed', role: 'admin' });
+    await removeMember(t, removed.memberId);
+    const removedIdentity = t.withIdentity(
+      identity({ subject: removed.userId, sessionId: removed.sessionId }),
+    );
+    expect(
+      await errorCode(
+        removedIdentity.query(api.workspaces.current, { expectedOrgId: removed.orgId }),
+      ),
+    ).toBe('forbidden');
   });
 });
 
@@ -1090,6 +1264,66 @@ describe('embeds', () => {
         }),
       ),
     ).toBe('limit_reached');
+  });
+
+  test('publicConfig returns null immediately when the owning workspace is deleted', async () => {
+    const { t, admin, adminSeed } = await alphaAdminFixture();
+
+    await admin.mutation(api.embeds.create, {
+      expectedOrgId: adminSeed.orgId,
+      name: 'Orphaned by workspace deletion',
+      origin: 'https://workspace-deleted.example.com',
+      metadata: { state: 'live' },
+    });
+    const [embed] = asList(await admin.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }));
+    const publicArgs = {
+      publicKey: embed.publicKey,
+      origin: 'https://workspace-deleted.example.com',
+    };
+    expect(await t.query(api.embeds.publicConfig, publicArgs)).toEqual({
+      metadata: { state: 'live' },
+    });
+
+    const workspaceId = await admin.mutation(api.workspaces.ensure, {
+      expectedOrgId: adminSeed.orgId,
+    });
+    await t.run(async (ctx) => {
+      await ctx.db.delete('workspaces', workspaceId);
+    });
+
+    // The embed row is still present, but it no longer has a live workspace.
+    expect(await t.query(api.embeds.publicConfig, publicArgs)).toBeNull();
+  });
+
+  test('publicConfig returns null when the owning organization is deleted', async () => {
+    const { t, admin, adminSeed } = await alphaAdminFixture();
+
+    await admin.mutation(api.embeds.create, {
+      expectedOrgId: adminSeed.orgId,
+      name: 'Orphaned by organization deletion',
+      origin: 'https://organization-deleted.example.com',
+      metadata: { state: 'live' },
+    });
+    const [embed] = asList(await admin.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }));
+    const publicArgs = {
+      publicKey: embed.publicKey,
+      origin: 'https://organization-deleted.example.com',
+    };
+    expect(await t.query(api.embeds.publicConfig, publicArgs)).toEqual({
+      metadata: { state: 'live' },
+    });
+
+    await t.run(async (ctx) => {
+      await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+        input: { model: 'organization', where: [{ field: '_id', value: adminSeed.orgId }] },
+      });
+    });
+
+    // The workspace row survives without application-level cascade, but the
+    // Better Auth organization is the tenant source of truth and is gone.
+    const workspaces = await t.run(async (ctx) => await ctx.db.query('workspaces').collect());
+    expect(workspaces).toHaveLength(1);
+    expect(await t.query(api.embeds.publicConfig, publicArgs)).toBeNull();
   });
 
   test('publicConfig is safe without authentication but never exposes data on a mismatch', async () => {

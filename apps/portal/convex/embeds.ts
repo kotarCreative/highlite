@@ -1,5 +1,6 @@
 import { v } from 'convex/values';
 
+import { components } from './_generated/api';
 import { mutation, query } from './_generated/server';
 import { appError } from './lib/errors';
 import { requireAdminForExpectedOrg, requireTenant, tenantMatchesExpectedOrg } from './lib/tenant';
@@ -178,6 +179,25 @@ export const publicConfig = query({
       )
       .unique();
     if (embed === null) {
+      return null;
+    }
+
+    // A deleted workspace must revoke its embed immediately, even if the
+    // embed row was orphaned by a direct deletion or a failed cleanup. Check
+    // ownership on every public lookup instead of relying on asynchronous
+    // cleanup to remove child rows eventually.
+    const workspace = await ctx.db.get('workspaces', embed.workspaceId);
+    if (workspace === null) {
+      return null;
+    }
+
+    // The app database has no foreign key to the Better Auth organization, so
+    // a deleted organization can leave both rows behind. The organization is
+    // the tenant source of truth; when it is gone, the public key is dead.
+    const organizationExists = await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
+      organizationId: workspace.orgId,
+    });
+    if (!organizationExists) {
       return null;
     }
 

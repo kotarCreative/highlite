@@ -56,14 +56,21 @@ export const resolve = query({
       return { status: 'forbidden' as const };
     }
 
+    // Resolve the exact current membership through the compound index added in
+    // the local-install schema wrapper. Do not fall back to scanning the user's
+    // organizations: a member row beyond an arbitrary bound would otherwise
+    // look like "not a member", and duplicate rows must fail closed.
     const memberships = await ctx.db
       .query('member')
-      .withIndex('userId', (q) => q.eq('userId', session.userId))
-      .take(100);
-    const member = memberships.find((row) => row.organizationId === organizationId);
-    if (member === undefined) {
+      .withIndex('organizationId_userId', (q) =>
+        q.eq('organizationId', organizationId).eq('userId', session.userId),
+      )
+      .take(2);
+    if (memberships.length !== 1) {
       return { status: 'forbidden' as const };
     }
+
+    const member = memberships[0];
     if (member.role.trim().length === 0) {
       return { status: 'forbidden' as const };
     }
@@ -73,5 +80,27 @@ export const resolve = query({
       organizationId,
       role: member.role,
     };
+  },
+});
+
+/**
+ * Narrow public-bootstrap check: does the active organization still exist?
+ *
+ * The public embed query must stop returning metadata immediately when the
+ * owning organization is deleted, even if the workspace and embed rows were
+ * not cleaned up yet. This reads only the organization record by id and
+ * returns a boolean; it never exposes tenant data or resolves a caller.
+ */
+export const organizationExists = query({
+  args: {
+    organizationId: v.string(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const organizationId = ctx.db.normalizeId('organization', args.organizationId);
+    if (organizationId === null) {
+      return false;
+    }
+    return (await ctx.db.get(organizationId)) !== null;
   },
 });

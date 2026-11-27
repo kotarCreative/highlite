@@ -17,7 +17,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { authErrorMessage } from '@/features/auth/auth-errors';
 import { createWorkspaceSlug } from '@/features/workspaces/slug';
+import { activateWorkspace } from '@/features/workspaces/workspace-activation';
 import { authClient } from '@/lib/auth-client';
+
+const CREATE_FAILED_MESSAGE = 'The workspace could not be created. Try again.';
 
 interface WorkspaceCreateCardProps {
   /** Called after the new workspace is created and made active. */
@@ -66,22 +69,26 @@ export function WorkspaceCreateCard({
         return;
       }
 
-      const activated = await authClient.organization.setActive({
-        organizationId: created.data.id,
-      });
-      if (activated.error) {
-        setError(authErrorMessage(activated.error));
+      const activated = await activateWorkspace(
+        created.data.id,
+        {
+          setActive: (organizationId) => authClient.organization.setActive({ organizationId }),
+          refresh: async () => {
+            await onCreated?.();
+          },
+        },
+        { failureMessage: CREATE_FAILED_MESSAGE },
+      );
+      if (!activated.ok) {
+        setError(activated.message);
         setPending(false);
         return;
       }
 
       setName('');
-      if (onCreated) {
-        await onCreated();
-      }
       await navigate({ to: '/', replace: true });
     } catch {
-      setError('The workspace could not be created. Try again.');
+      setError(CREATE_FAILED_MESSAGE);
       setPending(false);
     }
   }

@@ -120,8 +120,8 @@ interface EmbedsPageProps {
  * The signed-in, organization-scoped embed dashboard.
  *
  * Mounted under a boundary that has already confirmed the signed organization
- * with `api.embeds.list` and created the workspace record when it was absent.
- * `isAdmin` drives presentation only; Convex rechecks the membership.
+ * with `api.workspaces.current` and created the workspace record when it was
+ * absent. `isAdmin` drives presentation only; Convex rechecks the membership.
  */
 export function EmbedsPage({ expectedOrgId, workspaceName, roleLabel, isAdmin }: EmbedsPageProps) {
   const createEmbed = useMutation(api.embeds.create);

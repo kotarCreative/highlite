@@ -8,8 +8,11 @@ import { Badge } from '@/components/ui/badge';
 import { signOutAndRedirect } from '@/features/auth/session-actions';
 import { BrandWordmark } from '@/features/portal/brand';
 import { useWorkspaceSession } from '@/features/workspaces/use-workspace-session';
+import {
+  activateWorkspace,
+  WORKSPACE_SWITCH_FAILED_MESSAGE,
+} from '@/features/workspaces/workspace-activation';
 import { authClient } from '@/lib/auth-client';
-import { authErrorMessage } from '@/features/auth/auth-errors';
 
 const navLinkClass =
   'rounded-md px-2.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-ring data-[status=active]:bg-accent data-[status=active]:text-foreground';
@@ -40,17 +43,19 @@ function WorkspaceSwitcher() {
     setPending(true);
     setError(null);
     try {
-      const result = await authClient.organization.setActive({ organizationId });
-      if (result.error) {
-        setError(authErrorMessage(result.error));
+      const result = await activateWorkspace(organizationId, {
+        setActive: (id) => authClient.organization.setActive({ organizationId: id }),
+        // Re-read the live session before rendering the new subtree. The route
+        // gate keys the workspace data by the new active organization.
+        refresh: refetchAll,
+      });
+      if (!result.ok) {
+        setError(result.message);
         return;
       }
-      // Re-read the live session before rendering the new subtree. The route
-      // gate keys the workspace data by the new active organization.
-      await refetchAll();
       await navigate({ to: '/', replace: true });
     } catch {
-      setError('Couldn’t switch workspaces. Try again.');
+      setError(WORKSPACE_SWITCH_FAILED_MESSAGE);
     } finally {
       setPending(false);
     }

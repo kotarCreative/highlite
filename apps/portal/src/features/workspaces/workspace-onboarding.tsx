@@ -13,6 +13,10 @@ import { Eyebrow, MarkerUnderline } from '@/features/portal/brand';
 import { workspaceRoleLabel } from '@/features/workspaces/roles';
 import { useWorkspaceSession } from '@/features/workspaces/use-workspace-session';
 import type { WorkspaceOrganization } from '@/features/workspaces/use-workspace-session';
+import {
+  activateWorkspace,
+  WORKSPACE_SWITCH_FAILED_MESSAGE,
+} from '@/features/workspaces/workspace-activation';
 import { WorkspaceCreateCard } from '@/features/workspaces/workspace-create-card';
 import { authClient } from '@/lib/auth-client';
 
@@ -76,18 +80,18 @@ export function WorkspaceOnboarding() {
     setSwitchingId(organization.id);
     setSwitchError(null);
     try {
-      const result = await authClient.organization.setActive({
-        organizationId: organization.id,
+      const result = await activateWorkspace(organization.id, {
+        setActive: (id) => authClient.organization.setActive({ organizationId: id }),
+        refresh: refetchAll,
       });
-      if (result.error) {
-        setSwitchError(authErrorMessage(result.error));
-        setSwitchingId(null);
+      if (!result.ok) {
+        setSwitchError(result.message);
         return;
       }
-      await refetchAll();
       await navigate({ to: '/', replace: true });
     } catch {
-      setSwitchError('Couldn’t switch workspaces. Try again.');
+      setSwitchError(WORKSPACE_SWITCH_FAILED_MESSAGE);
+    } finally {
       setSwitchingId(null);
     }
   }
