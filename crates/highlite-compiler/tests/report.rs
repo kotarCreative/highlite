@@ -354,6 +354,41 @@ fn unions_event_links_when_nearby_frames_merge() {
 }
 
 #[test]
+fn resolves_targets_by_first_matching_id() {
+    let mut manifest = make_manifest();
+    manifest.transcript.clear();
+    manifest.annotations.clear();
+    let mut duplicate = manifest.targets[0].clone();
+    duplicate.label = Some("Duplicate target".to_owned());
+    duplicate.selector = Some("#duplicate".to_owned());
+    manifest.targets.push(duplicate);
+
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: None,
+        viewport: Some(viewport()),
+        options: Some(CompileOptions {
+            max_keyframes: Some(0),
+            ..CompileOptions::default()
+        }),
+    });
+
+    let click = compiled
+        .report
+        .actions
+        .iter()
+        .find(|action| action.event_id == "event-click")
+        .expect("click action");
+    let target = click.target.as_ref().expect("click target");
+    assert_eq!(
+        target.label.as_deref(),
+        Some("Date range"),
+        "report lookup must resolve the first target with a given id"
+    );
+    assert_eq!(target.selector.as_deref(), Some("#date-range"));
+}
+
+#[test]
 fn accepts_the_legacy_fixture_without_event_links() {
     let input: CompileInput =
         serde_json::from_value(read_fixture("capture.json")).expect("legacy compile input");

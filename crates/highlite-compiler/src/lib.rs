@@ -5,6 +5,7 @@ pub mod cues;
 pub mod model;
 pub mod render;
 pub mod report;
+pub mod sanitize;
 pub mod scrawl;
 pub mod summary;
 pub mod transcribe;
@@ -16,8 +17,12 @@ pub use compiler::{
 };
 pub use cues::{SpeechCue, detect_speech_cues};
 pub use model::*;
-pub use render::{RenderedFrame, SheetFrame, render_contact_sheet, render_frame, save_png};
+pub use render::{
+    RenderError, RenderedFrame, SheetFrame, render_contact_sheet, render_frame, render_frame_png,
+    save_png,
+};
 pub use report::build_capture_report;
+pub use sanitize::{display_url, sanitize_manifest, sanitize_url};
 pub use scrawl::*;
 pub use summary::build_handoff_summary;
 pub use transcribe::{

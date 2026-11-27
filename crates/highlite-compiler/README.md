@@ -163,6 +163,10 @@ For a documentation resolver, use `compile_capture_with(&input, Some(&resolver))
 For a custom ASR engine, implement `Transcriber` and call it before compiling, then pass the
 segments through `shift_transcript`.
 
+Browser-adjacent callers can use `render_frame_png(&source_bytes, crop, &annotations, viewport,
+at_ms)`. It applies the same crop and annotation raster as `render_frame`, returns PNG bytes,
+and shares the decoder's dimension and allocation limits with the on-disk path.
+
 ## Behavior
 
 - Keyframe budget: 6 up to 20 s, one more per 20 s, capped at 12 (override up to 24).
@@ -192,8 +196,14 @@ segments through `shift_transcript`.
   are the nearest-frame heuristic (`frameMatch: "temporal"`). Merged frames union their event
   ids. Transcript links remain `transcriptMatch: "approximate"`; `confidence` is a heuristic,
   not a truth value.
-- Submit and other action URLs in the report are sanitized: query strings and fragments are
-  dropped. The report does not infer expected/actual outcomes. See
+- Public artifacts are sanitized before they are derived: the compiled manifest,
+  `bundle.json`, `manifest.json`, `analysis.json`, `report.json`, `summary.md`, and
+  `scrawl.json`. Form values survive only when the capture marks `valueCaptured: true`, and
+  URL fields lose credentials, query strings, and fragments. The raw capture on disk is never
+  modified. This is a capture-contract guarantee, not generalized PII detection: labels,
+  selectors, transcript text, context values, and pixels are left for the capture surface to
+  classify.
+- The report does not infer expected/actual outcomes. See
   [the bug-report pipeline contract](../../docs/bug-report-pipeline.md).
 
 ## Scrawl export

@@ -9,6 +9,7 @@ use crate::model::{
     AnnotationKind, CompiledBundle, CompiledKeyframe, HighliteManifest, KeyframeReason, Point,
     Target, TimelineKind, ViewportRect,
 };
+use crate::sanitize::{display_url, sanitize_manifest};
 
 /// Scrawl bundle fields mirrored from `kitlangton/scrawl` `src/model.rs` (MIT), schema
 /// version 1. This is an export target, not a claim of full compatibility: the bundle is
@@ -322,20 +323,7 @@ fn scrawl_reason(reason: KeyframeReason) -> ScrawlKeyframeReason {
 }
 
 fn route_name(href: &str) -> String {
-    if let Some((_, rest)) = href.split_once("://") {
-        let rest = rest.split(['?', '#']).next().unwrap_or(rest);
-        let (authority, path) = match rest.find('/') {
-            Some(index) => (&rest[..index], &rest[index..]),
-            None => (rest, ""),
-        };
-        if path.is_empty() || path == "/" {
-            authority.to_owned()
-        } else {
-            format!("{authority}{path}")
-        }
-    } else {
-        href.to_owned()
-    }
+    display_url(href)
 }
 
 fn build_screens(manifest: &HighliteManifest) -> Vec<ScrawlScreenSpan> {
@@ -379,7 +367,9 @@ pub fn to_scrawl_bundle(
     compiled: &CompiledBundle,
     options: &ScrawlExportOptions,
 ) -> Result<ScrawlBundleV1, ScrawlExportError> {
-    let manifest = &compiled.manifest;
+    // Direct callers get the same safety contract as `compile_capture`.
+    let manifest = sanitize_manifest(&compiled.manifest);
+    let manifest = &manifest;
     let viewport = options
         .viewport
         .or(compiled.viewport)

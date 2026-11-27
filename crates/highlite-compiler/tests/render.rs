@@ -1,6 +1,6 @@
 use highlite_compiler::{
     Annotation, AnnotationKind, CoordinateSpace, KeyframeReason, NormalizedRect, Point, SheetFrame,
-    ViewportRect, render_contact_sheet, render_frame,
+    ViewportRect, render_contact_sheet, render_frame, render_frame_png,
 };
 use image::{Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
@@ -232,6 +232,110 @@ fn burns_mid_fade_annotations_at_full_opacity() {
         Rgba([0, 0, 0, 255]),
         "a keyframe after the fade must not burn the annotation"
     );
+}
+
+#[test]
+fn the_memory_render_matches_the_on_disk_render_for_a_high_density_frame() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = source_image_sized(directory.path(), 2_000, 1_600);
+    let bytes = std::fs::read(&path).expect("read source bytes");
+    let crop = Some(NormalizedRect {
+        x: 0.1,
+        y: 0.1,
+        width: 0.5,
+        height: 0.5,
+    });
+    let annotations = vec![
+        annotation(AnnotationKind::Freehand, vec![(0.2, 0.2), (0.4, 0.4)]),
+        annotation(AnnotationKind::Arrow, vec![(0.3, 0.5), (0.6, 0.7)]),
+    ];
+    let view = Some(viewport(1_000.0, 800.0));
+
+    let on_disk = render_frame(&path, crop, &annotations, view, 100)
+        .expect("on-disk render")
+        .image;
+    let png = render_frame_png(&bytes, crop, &annotations, view, 100).expect("memory render");
+    let in_memory = image::load_from_memory(&png)
+        .expect("decode rendered PNG")
+        .to_rgba8();
+
+    assert_eq!(on_disk.dimensions(), in_memory.dimensions());
+    assert_eq!(on_disk.as_raw(), in_memory.as_raw());
+}
+
+#[test]
+fn rejects_a_frame_whose_header_exceeds_the_decode_limit() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("oversized.png");
+    RgbaImage::from_pixel(16_385, 2, BACKGROUND)
+        .save(&path)
+        .expect("write oversized frame");
+    let bytes = std::fs::read(&path).expect("read oversized frame");
+
+    let error =
+        render_frame_png(&bytes, None, &[], None, 0).expect_err("oversized frame must be rejected");
+    assert!(
+        error.to_string().contains("frame image bytes"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn extreme_offscreen_primitives_are_clipped_without_painting() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = source_image(directory.path());
+    // Normalized coordinates above 1 map entirely outside the 400×300 frame.
+    let outside = vec![
+        annotation(AnnotationKind::Highlight, vec![(2.0, 2.0), (3.0, 3.0)]),
+        annotation_with_width(
+            AnnotationKind::Freehand,
+            vec![(2.0, 2.0), (3.0, 3.0)],
+            Some(4.0),
+        ),
+        annotation(AnnotationKind::Circle, vec![(2.0, 2.0), (3.0, 3.0)]),
+    ];
+
+    let rendered = render_frame(&path, None, &outside, None, 100).expect("render");
+
+    assert_eq!(rendered.image.dimensions(), (400, 300));
+    assert!(
+        rendered.image.pixels().all(|pixel| *pixel == BACKGROUND),
+        "offscreen primitives must not paint inside the decoded frame"
+    );
+}
+
+#[test]
+fn extreme_finite_geometry_stays_bounded_to_the_frame() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = source_image(directory.path());
+    let bytes = std::fs::read(&path).expect("read source bytes");
+    let annotations = vec![
+        annotation_with_width(
+            AnnotationKind::Freehand,
+            vec![(-1.0e6, -1.0e6), (1.0e6, 1.0e6)],
+            Some(1.0e6),
+        ),
+        annotation(AnnotationKind::Circle, vec![(-1.0e6, 0.5), (1.0e6, 0.5)]),
+        annotation(AnnotationKind::Arrow, vec![(-1.0e9, 0.5), (1.0e9, 0.5)]),
+        annotation(
+            AnnotationKind::Highlight,
+            vec![(-1.0e9, -1.0e9), (1.0e9, 1.0e9)],
+        ),
+    ];
+    let view = Some(viewport(400.0, 300.0));
+
+    let rendered = render_frame(&path, None, &annotations, view, 100)
+        .expect("on-disk render")
+        .image;
+    assert_eq!(rendered.dimensions(), (400, 300));
+
+    // The same extreme input must stay bounded through the byte-to-byte seam the
+    // browser build calls.
+    let png = render_frame_png(&bytes, None, &annotations, view, 100).expect("memory render");
+    let decoded = image::load_from_memory(&png)
+        .expect("decode rendered PNG")
+        .to_rgba8();
+    assert_eq!(decoded.dimensions(), (400, 300));
 }
 
 #[test]

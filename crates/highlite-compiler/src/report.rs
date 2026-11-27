@@ -4,15 +4,17 @@
 //! and never invents expected/actual outcomes. Frame links marked `exact` come from
 //! capture-time event references; transcript links remain temporal approximations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
 use crate::model::{
-    CaptureReport, EventAlignment, FrameMatch, HighliteManifest, REPORT_SCHEMA_VERSION,
-    ReportAction, ReportContext, ReportEvidence, ReportField, ReportNarration, ReportSubmit,
-    ReportTarget, ReportValue, Target, TimelineEvent, TimelineKind, TranscriptMatch,
+    CaptureReport, CompiledKeyframe, EventAlignment, FrameMatch, HighliteManifest,
+    REPORT_SCHEMA_VERSION, ReportAction, ReportContext, ReportEvidence, ReportField,
+    ReportNarration, ReportSubmit, ReportTarget, ReportValue, Target, TimelineEvent, TimelineKind,
+    TranscriptMatch,
 };
+use crate::sanitize::{display_url, sanitize_manifest};
 
 fn payload_str<'a>(event: &'a TimelineEvent, key: &str) -> Option<&'a str> {
     event.payload.get(key).and_then(Value::as_str)
@@ -47,29 +49,26 @@ fn quote(value: &str) -> String {
 /// Drop credentials, query strings, and fragments from action URLs before they enter
 /// the report.
 fn safe_url(href: &str) -> String {
-    let (prefix, rest) = if let Some((_, rest)) = href.split_once("://") {
-        ("", rest)
-    } else if let Some(rest) = href.strip_prefix("//") {
-        ("//", rest)
-    } else {
-        return href.split(['?', '#']).next().unwrap_or(href).to_owned();
-    };
-    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
-    let (authority, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
-        None => (rest, ""),
-    };
-    // Drop any user-info component so credentials cannot enter the report.
-    let authority = authority.rsplit('@').next().unwrap_or(authority);
-    if path.is_empty() || path == "/" {
-        format!("{prefix}{authority}")
-    } else {
-        format!("{prefix}{authority}{path}")
-    }
+    display_url(href)
 }
 
-fn target_for<'a>(manifest: &'a HighliteManifest, id: Option<&str>) -> Option<&'a Target> {
-    id.and_then(|id| manifest.targets.iter().find(|target| target.id == id))
+/// Index targets by id while preserving the first occurrence, matching the
+/// linear `find` that report construction previously used.
+fn target_index(manifest: &HighliteManifest) -> HashMap<&str, &Target> {
+    let mut index = HashMap::with_capacity(manifest.targets.len());
+    for target in &manifest.targets {
+        index.entry(target.id.as_str()).or_insert(target);
+    }
+    index
+}
+
+/// Index keyframes by id with the same first-occurrence contract as `find`.
+fn keyframe_index(keyframes: &[CompiledKeyframe]) -> HashMap<&str, &CompiledKeyframe> {
+    let mut index = HashMap::with_capacity(keyframes.len());
+    for keyframe in keyframes {
+        index.entry(keyframe.id.as_str()).or_insert(keyframe);
+    }
+    index
 }
 
 fn target_label(target: Option<&Target>) -> Option<String> {
@@ -281,10 +280,14 @@ pub fn build_capture_report(
     alignment: &[EventAlignment],
     warnings: &[String],
 ) -> CaptureReport {
+    // Direct callers get the same safety contract as `compile_capture`.
+    let manifest = &sanitize_manifest(manifest);
     let by_event: BTreeMap<&str, &EventAlignment> = alignment
         .iter()
         .map(|alignment| (alignment.event_id.as_str(), alignment))
         .collect();
+    let targets_by_id = target_index(manifest);
+    let keyframes_by_id = keyframe_index(keyframes);
     let mut environment = Vec::new();
     let mut context = Vec::new();
     let mut actions = Vec::new();
@@ -309,7 +312,10 @@ pub fn build_capture_report(
             _ => {}
         }
 
-        let target = target_for(manifest, event.target_id.as_deref());
+        let target = event
+            .target_id
+            .as_deref()
+            .and_then(|id| targets_by_id.get(id).copied());
         let field_kind = payload_str(event, "fieldKind");
         let field = field_kind.map(|kind| ReportField {
             kind: kind.to_owned(),
@@ -319,7 +325,7 @@ pub fn build_capture_report(
         if let Some(keyframe) = evidence
             .keyframe_ids
             .iter()
-            .find_map(|id| keyframes.iter().find(|keyframe| &keyframe.id == id))
+            .find_map(|id| keyframes_by_id.get(id.as_str()).copied())
         {
             evidence.said = keyframe.said.clone();
         }

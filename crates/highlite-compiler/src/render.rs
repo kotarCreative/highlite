@@ -3,11 +3,13 @@
 
 use std::error::Error;
 use std::fmt;
+use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
-use image::{Rgba, RgbaImage};
+use image::{ExtendedColorType, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
 
 use crate::model::{Annotation, AnnotationKind, KeyframeReason, NormalizedRect, ViewportRect};
 
@@ -15,6 +17,12 @@ const FONT_BYTES: &[u8] = include_bytes!("../assets/LiberationSans-Regular.ttf")
 /// The SDK draws annotations with a 4 CSS pixel stroke and a 14 CSS pixel arrow head.
 const DEFAULT_STROKE_WIDTH_CSS_PX: f64 = 4.0;
 const ARROW_HEAD_CSS_PX: f64 = 14.0;
+/// Browser captures commonly reach 8K (7680×4320). Keep enough headroom for
+/// high-density frames while refusing absurd decoder requests from untrusted input.
+const MAX_FRAME_DIMENSION: u32 = 16_384;
+/// RGBA for a 16K-wide, 8K-tall frame is still well below this. A 512 MiB
+/// ceiling bounds a malicious header without rejecting ordinary retina captures.
+const MAX_FRAME_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
 const INK: Rgba<u8> = Rgba([255, 59, 92, 255]);
 const HIGHLIGHT: Rgba<u8> = Rgba([255, 214, 10, 61]);
 const BACKGROUND: Rgba<u8> = Rgba([17, 19, 24, 255]);
@@ -60,14 +68,7 @@ fn with_alpha(color: Rgba<u8>, alpha: f32) -> Rgba<u8> {
     ])
 }
 
-fn blend(image: &mut RgbaImage, x: i32, y: i32, color: Rgba<u8>) {
-    if x < 0 || y < 0 {
-        return;
-    }
-    let (x, y) = (x as u32, y as u32);
-    if x >= image.width() || y >= image.height() {
-        return;
-    }
+fn blend_pixel(image: &mut RgbaImage, x: u32, y: u32, color: Rgba<u8>) {
     let source = color[3] as u32;
     if source == 0 {
         return;
@@ -81,47 +82,173 @@ fn blend(image: &mut RgbaImage, x: i32, y: i32, color: Rgba<u8>) {
     target[3] = 255;
 }
 
-fn fill_rect(image: &mut RgbaImage, x: i32, y: i32, width: i32, height: i32, color: Rgba<u8>) {
-    for py in y..y + height {
-        for px in x..x + width {
-            blend(image, px, py, color);
+fn blend(image: &mut RgbaImage, x: i32, y: i32, color: Rgba<u8>) {
+    if x < 0 || y < 0 {
+        return;
+    }
+    let (x, y) = (x as u32, y as u32);
+    if x >= image.width() || y >= image.height() {
+        return;
+    }
+    blend_pixel(image, x, y, color);
+}
+
+/// Intersect a pixel rectangle with the image and return a half-open range.
+///
+/// Raster primitives use this so malformed offscreen coordinates cost a constant
+/// amount of work instead of iterating to the edge of a saturating integer.
+fn clipped_rect(
+    image: &RgbaImage,
+    x: i64,
+    y: i64,
+    width: i64,
+    height: i64,
+) -> Option<(u32, u32, u32, u32)> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let left = x.max(0);
+    let top = y.max(0);
+    let right = x.saturating_add(width).min(i64::from(image.width()));
+    let bottom = y.saturating_add(height).min(i64::from(image.height()));
+    if left >= right || top >= bottom {
+        return None;
+    }
+    Some((left as u32, top as u32, right as u32, bottom as u32))
+}
+
+fn fill_rect(image: &mut RgbaImage, x: i64, y: i64, width: i64, height: i64, color: Rgba<u8>) {
+    let Some((left, top, right, bottom)) = clipped_rect(image, x, y, width, height) else {
+        return;
+    };
+    for py in top..bottom {
+        for px in left..right {
+            blend_pixel(image, px, py, color);
         }
     }
 }
 
 fn draw_rect_stroke(
     image: &mut RgbaImage,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    thickness: i32,
+    x: i64,
+    y: i64,
+    width: i64,
+    height: i64,
+    thickness: i64,
     color: Rgba<u8>,
 ) {
     fill_rect(image, x, y, width, thickness, color);
-    fill_rect(image, x, y + height - thickness, width, thickness, color);
+    fill_rect(
+        image,
+        x,
+        y.saturating_add(height).saturating_sub(thickness),
+        width,
+        thickness,
+        color,
+    );
     fill_rect(image, x, y, thickness, height, color);
-    fill_rect(image, x + width - thickness, y, thickness, height, color);
+    fill_rect(
+        image,
+        x.saturating_add(width).saturating_sub(thickness),
+        y,
+        thickness,
+        height,
+        color,
+    );
 }
 
 fn draw_disc(image: &mut RgbaImage, cx: f64, cy: f64, radius: f64, color: Rgba<u8>) {
-    if radius <= 0.0 {
+    if !radius.is_finite() || radius <= 0.0 || !cx.is_finite() || !cy.is_finite() {
+        return;
+    }
+    if image.width() == 0 || image.height() == 0 {
         return;
     }
     let radius_squared = radius * radius;
-    let min_x = (cx - radius).floor() as i32;
-    let max_x = (cx + radius).ceil() as i32;
-    let min_y = (cy - radius).floor() as i32;
-    let max_y = (cy + radius).ceil() as i32;
+    // Clamp the bounding box before iterating: a finite but huge radius would
+    // otherwise walk billions of offscreen pixels that `blend` discards.
+    let min_x = (cx - radius).floor().max(0.0);
+    let max_x = (cx + radius).ceil().min(f64::from(image.width() - 1));
+    let min_y = (cy - radius).floor().max(0.0);
+    let max_y = (cy + radius).ceil().min(f64::from(image.height() - 1));
+    if min_x > max_x || min_y > max_y {
+        return;
+    }
+    let (min_x, max_x, min_y, max_y) = (min_x as i32, max_x as i32, min_y as i32, max_y as i32);
     for y in min_y..=max_y {
         for x in min_x..=max_x {
             let dx = x as f64 + 0.5 - cx;
             let dy = y as f64 + 0.5 - cy;
             if dx * dx + dy * dy <= radius_squared {
-                blend(image, x, y, color);
+                blend_pixel(image, x as u32, y as u32, color);
             }
         }
     }
+}
+
+/// Clip a segment to an axis-aligned rectangle using Liang–Barsky.
+fn clip_segment(
+    from: (f64, f64),
+    to: (f64, f64),
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+) -> Option<((f64, f64), (f64, f64))> {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    if !dx.is_finite() || !dy.is_finite() {
+        return None;
+    }
+    let mut enter = 0.0_f64;
+    let mut exit = 1.0_f64;
+    for (direction, distance) in [
+        (-dx, from.0 - min_x),
+        (dx, max_x - from.0),
+        (-dy, from.1 - min_y),
+        (dy, max_y - from.1),
+    ] {
+        if direction == 0.0 {
+            if distance < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let ratio = distance / direction;
+        if direction < 0.0 {
+            if ratio > exit {
+                return None;
+            }
+            if ratio > enter {
+                enter = ratio;
+            }
+        } else {
+            if ratio < enter {
+                return None;
+            }
+            if ratio < exit {
+                exit = ratio;
+            }
+        }
+    }
+    if enter > exit {
+        return None;
+    }
+    Some((
+        (from.0 + enter * dx, from.1 + enter * dy),
+        (from.0 + exit * dx, from.1 + exit * dy),
+    ))
+}
+
+/// Bound the number of discs a single line may stamp to roughly two image fills.
+fn line_sample_limit(image: &RgbaImage, radius: f64) -> f64 {
+    let area = f64::from(image.width()) * f64::from(image.height());
+    if area <= 0.0 {
+        return 2.0;
+    }
+    let side = (radius * 2.0 + 2.0).max(1.0);
+    let disc_area = (side * side).min(area);
+    (area * 2.0 / disc_area).max(2.0)
 }
 
 fn draw_line(
@@ -133,12 +260,48 @@ fn draw_line(
 ) {
     let (x0, y0) = from;
     let (x1, y1) = to;
+    if !x0.is_finite()
+        || !y0.is_finite()
+        || !x1.is_finite()
+        || !y1.is_finite()
+        || !thickness.is_finite()
+        || thickness <= 0.0
+        || image.width() == 0
+        || image.height() == 0
+    {
+        return;
+    }
+    let radius = thickness / 2.0;
+    // Keep every disc whose edge can still touch a pixel; everything outside is
+    // invisible and clips away in constant time.
+    let margin = radius + 1.0;
+    let Some((from, to)) = clip_segment(
+        from,
+        to,
+        -margin,
+        -margin,
+        f64::from(image.width()) + margin,
+        f64::from(image.height()) + margin,
+    ) else {
+        return;
+    };
+    let (x0, y0) = from;
+    let (x1, y1) = to;
     let dx = x1 - x0;
     let dy = y1 - y0;
-    let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as i32;
+    if !dx.is_finite() || !dy.is_finite() {
+        return;
+    }
+    let steps = dx
+        .abs()
+        .max(dy.abs())
+        .ceil()
+        .max(1.0)
+        .min(line_sample_limit(image, radius));
+    let steps = steps.max(1.0) as u64;
     for step in 0..=steps {
         let t = step as f64 / steps as f64;
-        draw_disc(image, x0 + dx * t, y0 + dy * t, thickness / 2.0, color);
+        draw_disc(image, x0 + dx * t, y0 + dy * t, radius, color);
     }
 }
 
@@ -155,6 +318,15 @@ fn draw_ellipse(
     thickness: f64,
     color: Rgba<u8>,
 ) {
+    if !center.0.is_finite()
+        || !center.1.is_finite()
+        || !radii.0.is_finite()
+        || !radii.1.is_finite()
+        || !thickness.is_finite()
+        || thickness <= 0.0
+    {
+        return;
+    }
     let steps = ((radii.0.max(radii.1) * 2.0) as i32).clamp(48, 720);
     let mut previous: Option<(f64, f64)> = None;
     for step in 0..=steps {
@@ -209,7 +381,7 @@ fn paint_annotation(
         return;
     }
     let points = mapped_points(&annotation.points, origin, source);
-    if points.len() < 2 {
+    if points.len() < 2 || points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
         return;
     }
     let first = points[0];
@@ -234,10 +406,10 @@ fn paint_annotation(
             draw_ellipse(image, center, radii, thickness, INK);
         }
         AnnotationKind::Highlight => {
-            let x = first.0.min(last.0).round() as i32;
-            let y = first.1.min(last.1).round() as i32;
-            let width = (last.0 - first.0).abs().round() as i32;
-            let height = (last.1 - first.1).abs().round() as i32;
+            let x = first.0.min(last.0).round() as i64;
+            let y = first.1.min(last.1).round() as i64;
+            let width = (last.0 - first.0).abs().round() as i64;
+            let height = (last.1 - first.1).abs().round() as i64;
             fill_rect(image, x, y, width, height, HIGHLIGHT);
             draw_rect_stroke(
                 image,
@@ -245,7 +417,7 @@ fn paint_annotation(
                 y,
                 width,
                 height,
-                thickness.round().max(1.0) as i32,
+                thickness.round().max(1.0) as i64,
                 INK,
             );
         }
@@ -332,33 +504,66 @@ pub struct RenderedFrame {
     pub image: RgbaImage,
 }
 
-/// Crop a captured frame and burn its annotations into it.
+fn frame_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_FRAME_DIMENSION);
+    limits.max_image_height = Some(MAX_FRAME_DIMENSION);
+    limits.max_alloc = Some(MAX_FRAME_ALLOC_BYTES);
+    limits
+}
+
+/// Decode frame bytes with strict dimension limits and a bounded allocation.
 ///
-/// `viewport` is the CSS-pixel viewport the annotations were drawn in. It scales
-/// stroke widths from CSS pixels to captured pixels so lines keep their original
-/// weight, including after a crop. `at_ms` drops annotations whose fade completed;
-/// annotations still present are burned at full opacity.
-pub fn render_frame(
-    source_path: &Path,
-    crop: Option<NormalizedRect>,
-    annotations: &[Annotation],
-    viewport: Option<ViewportRect>,
-    at_ms: u64,
-) -> Result<RenderedFrame, RenderError> {
-    let source = image::open(source_path).map_err(|error| {
+/// The limits are intentionally generous for ordinary high-DPI captures. They
+/// reject decompression bombs and malformed headers instead of exhausting memory.
+fn decode_frame(bytes: &[u8], label: &str) -> Result<RgbaImage, RenderError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    reader.limits(frame_limits());
+    let decoded = reader
+        .with_guessed_format()
+        .map_err(|error| RenderError::new(format!("Could not read {label}: {error}")))?
+        .decode()
+        .map_err(|error| RenderError::new(format!("Could not read {label}: {error}")))?;
+    let source = decoded.to_rgba8();
+    let (width, height) = source.dimensions();
+    if width == 0 || height == 0 {
+        return Err(RenderError::new(format!("{label} has no pixels.")));
+    }
+    if width > MAX_FRAME_DIMENSION || height > MAX_FRAME_DIMENSION {
+        return Err(RenderError::new(format!(
+            "{label} is {width}×{height}; the maximum supported frame is \
+             {MAX_FRAME_DIMENSION}×{MAX_FRAME_DIMENSION} pixels."
+        )));
+    }
+    let rgba_bytes = u64::from(width) * u64::from(height) * 4;
+    if rgba_bytes > MAX_FRAME_ALLOC_BYTES {
+        return Err(RenderError::new(format!(
+            "{label} needs {rgba_bytes} bytes of RGBA pixels, above the \
+             {MAX_FRAME_ALLOC_BYTES}-byte decode budget."
+        )));
+    }
+    Ok(source)
+}
+
+fn read_frame(source_path: &Path) -> Result<RgbaImage, RenderError> {
+    let bytes = fs::read(source_path).map_err(|error| {
         RenderError::new(format!(
             "Could not read frame {}: {error}",
             source_path.display()
         ))
     })?;
-    let source = source.to_rgba8();
+    decode_frame(&bytes, &source_path.display().to_string())
+}
+
+/// Shared crop and annotation raster for both on-disk and in-memory frames.
+fn render_decoded_frame(
+    source: RgbaImage,
+    crop: Option<NormalizedRect>,
+    annotations: &[Annotation],
+    viewport: Option<ViewportRect>,
+    at_ms: u64,
+) -> Result<RgbaImage, RenderError> {
     let (source_width, source_height) = source.dimensions();
-    if source_width == 0 || source_height == 0 {
-        return Err(RenderError::new(format!(
-            "Frame {} has no pixels.",
-            source_path.display()
-        )));
-    }
 
     let (x0, y0, width, height) = match crop {
         Some(crop) => {
@@ -398,13 +603,61 @@ pub fn render_frame(
         );
     }
 
-    Ok(RenderedFrame { image: frame })
+    Ok(frame)
+}
+
+/// Crop a captured frame and burn its annotations into it.
+///
+/// `viewport` is the CSS-pixel viewport the annotations were drawn in. It scales
+/// stroke widths from CSS pixels to captured pixels so lines keep their original
+/// weight, including after a crop. `at_ms` drops annotations whose fade completed;
+/// annotations still present are burned at full opacity.
+pub fn render_frame(
+    source_path: &Path,
+    crop: Option<NormalizedRect>,
+    annotations: &[Annotation],
+    viewport: Option<ViewportRect>,
+    at_ms: u64,
+) -> Result<RenderedFrame, RenderError> {
+    let image = render_decoded_frame(read_frame(source_path)?, crop, annotations, viewport, at_ms)?;
+    Ok(RenderedFrame { image })
+}
+
+/// Crop and annotate already-decoded frame bytes and return PNG bytes.
+///
+/// This is the canonical byte-to-byte render seam for browser-adjacent callers.
+/// It shares the exact crop and annotation raster with [`render_frame`], and
+/// applies the same decoder limits.
+pub fn render_frame_png(
+    source_bytes: &[u8],
+    crop: Option<NormalizedRect>,
+    annotations: &[Annotation],
+    viewport: Option<ViewportRect>,
+    at_ms: u64,
+) -> Result<Vec<u8>, RenderError> {
+    let source = decode_frame(source_bytes, "frame image bytes")?;
+    let image = render_decoded_frame(source, crop, annotations, viewport, at_ms)?;
+    encode_png(&image)
+}
+
+fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, RenderError> {
+    let mut cursor = Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut cursor,
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        ExtendedColorType::Rgba8,
+        ImageFormat::Png,
+    )
+    .map_err(|error| RenderError::new(format!("Could not encode PNG: {error}")))?;
+    Ok(cursor.into_inner())
 }
 
 /// Save an already-rendered frame as PNG.
 pub fn save_png(image: &RgbaImage, path: &Path) -> Result<(), RenderError> {
-    image
-        .save_with_format(path, image::ImageFormat::Png)
+    let bytes = encode_png(image)?;
+    fs::write(path, bytes)
         .map_err(|error| RenderError::new(format!("Could not write {}: {error}", path.display())))
 }
 
@@ -417,7 +670,7 @@ pub struct SheetFrame<'a> {
     pub caption: String,
 }
 
-fn fill_cell_background(image: &mut RgbaImage, x: i32, y: i32, width: i32, height: i32) {
+fn fill_cell_background(image: &mut RgbaImage, x: i64, y: i64, width: i64, height: i64) {
     fill_rect(image, x, y, width, height, Rgba([24, 26, 32, 255]));
 }
 
@@ -483,24 +736,37 @@ pub fn render_contact_sheet(
 
         fill_rect(
             &mut sheet,
-            x,
-            y,
-            cell_width,
-            image_height + caption_height,
+            i64::from(x),
+            i64::from(y),
+            i64::from(cell_width),
+            i64::from(image_height + caption_height),
             CELL,
         );
         draw_rect_stroke(
             &mut sheet,
-            x,
-            y,
-            cell_width,
-            image_height + caption_height,
+            i64::from(x),
+            i64::from(y),
+            i64::from(cell_width),
+            i64::from(image_height + caption_height),
             1,
             BORDER,
         );
-        fill_rect(&mut sheet, x, y, cell_width, 4, accent(frame.reason));
+        fill_rect(
+            &mut sheet,
+            i64::from(x),
+            i64::from(y),
+            i64::from(cell_width),
+            4,
+            accent(frame.reason),
+        );
 
-        fill_cell_background(&mut sheet, x, y, cell_width, image_height);
+        fill_cell_background(
+            &mut sheet,
+            i64::from(x),
+            i64::from(y),
+            i64::from(cell_width),
+            i64::from(image_height),
+        );
 
         let source = frame.image;
         let scale = (cell_width as f64 / source.width() as f64)
@@ -563,7 +829,5 @@ pub fn render_contact_sheet(
 
 /// Load a frame for sheet composition.
 pub fn load_rgba(path: &Path) -> Result<RgbaImage, RenderError> {
-    image::open(path)
-        .map(|image| image.to_rgba8())
-        .map_err(|error| RenderError::new(format!("Could not read {}: {error}", path.display())))
+    read_frame(path)
 }

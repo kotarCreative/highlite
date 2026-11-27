@@ -1,11 +1,16 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::make_manifest;
-use highlite_compiler::{BundleOptions, CompileInput, compile_capture, write_bundle};
+use common::{make_manifest, payload};
+use highlite_compiler::{
+    BundleOptions, CompileInput, TimelineEvent, TimelineKind, compile_capture, write_bundle,
+};
 use image::{Rgba, RgbaImage};
+use serde_json::json;
 
 fn capture_with_one_annotated_frame(directory: &std::path::Path) {
     let manifest = make_manifest();
@@ -354,6 +359,306 @@ fn the_bundle_command_transcribes_audio_and_applies_the_audio_offset() {
     assert_eq!(written["transcript"][0]["startMs"], 500);
     assert_eq!(written["transcript"][0]["endMs"], 1_400);
     assert!(output.path().join("summary.md").is_file());
+}
+
+const BUNDLE_SECRETS: &[&str] = &[
+    "pagepass",
+    "page-secret",
+    "page-frag",
+    "target-secret",
+    "target-frag",
+    "input-secret",
+    "select-secret",
+    "option-secret",
+    "list-secret-a",
+    "list-secret-b",
+    "submit-secret",
+    "submit-frag",
+    "navigate-to-secret",
+    "navigate-from-secret",
+    "navigate-frag",
+];
+
+fn capture_with_sensitive_fields(directory: &Path) {
+    let mut manifest = make_manifest();
+    manifest.keyframes.retain(|frame| frame.id == "f4");
+    manifest.page.initial_url =
+        "https://user:pagepass@app.example.com/search?page_token=page-secret#page-frag".to_owned();
+    for target in &mut manifest.targets {
+        target.page_url =
+            "https://app.example.com/search?target_token=target-secret#target-frag".to_owned();
+    }
+    manifest.timeline.push(TimelineEvent {
+        id: "event-input".to_owned(),
+        seq: 5,
+        at_ms: 5_000,
+        kind: TimelineKind::Input,
+        target_id: Some("t1".to_owned()),
+        payload: payload(&[
+            ("fieldKind", json!("text")),
+            ("valueCaptured", json!(false)),
+            ("value", json!("input-secret")),
+            ("optionLabel", json!("option-secret")),
+            ("optionLabels", json!(["list-secret-a", "list-secret-b"])),
+        ]),
+    });
+    manifest.timeline.push(TimelineEvent {
+        id: "event-change".to_owned(),
+        seq: 6,
+        at_ms: 5_100,
+        kind: TimelineKind::Change,
+        target_id: Some("t2".to_owned()),
+        payload: payload(&[
+            ("fieldKind", json!("select")),
+            ("valueCaptured", json!(false)),
+            ("value", json!("select-secret")),
+            ("optionLabel", json!("option-secret")),
+            ("optionLabels", json!(["list-secret-a", "list-secret-b"])),
+        ]),
+    });
+    manifest.timeline.push(TimelineEvent {
+        id: "event-captured".to_owned(),
+        seq: 7,
+        at_ms: 5_200,
+        kind: TimelineKind::Input,
+        target_id: Some("t1".to_owned()),
+        payload: payload(&[
+            ("fieldKind", json!("text")),
+            ("valueCaptured", json!(true)),
+            ("value", json!("captured-ok")),
+        ]),
+    });
+    manifest.timeline.push(TimelineEvent {
+        id: "event-submit".to_owned(),
+        seq: 8,
+        at_ms: 5_300,
+        kind: TimelineKind::Submit,
+        target_id: None,
+        payload: payload(&[
+            ("method", json!("post")),
+            (
+                "action",
+                json!(
+                    "https://user:pagepass@app.example.com/submit?token=submit-secret#submit-frag"
+                ),
+            ),
+        ]),
+    });
+    manifest.timeline.push(TimelineEvent {
+        id: "event-navigate".to_owned(),
+        seq: 9,
+        at_ms: 5_400,
+        kind: TimelineKind::Navigate,
+        target_id: None,
+        payload: payload(&[
+            (
+                "from",
+                json!("https://app.example.com/old?token=navigate-from-secret#navigate-frag"),
+            ),
+            (
+                "to",
+                json!("https://app.example.com/new?token=navigate-to-secret#navigate-frag"),
+            ),
+        ]),
+    });
+
+    fs::create_dir_all(directory.join("frames")).expect("frames dir");
+    RgbaImage::from_pixel(1_000, 800, Rgba([32, 36, 48, 255]))
+        .save(directory.join("frames/f4.png"))
+        .expect("write frame");
+    fs::write(
+        directory.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest).expect("manifest JSON"),
+    )
+    .expect("write manifest");
+}
+
+fn read_text_artifacts(directory: &Path) -> Vec<(String, String)> {
+    fn walk(root: &Path, directory: &Path, found: &mut Vec<(String, String)>) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(directory)
+            .expect("read bundle directory")
+            .map(|entry| entry.expect("directory entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(root, &path, found);
+                continue;
+            }
+            let extension = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default();
+            if extension == "json" || extension == "md" {
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("artifact under root")
+                    .display()
+                    .to_string();
+                found.push((
+                    relative,
+                    fs::read_to_string(&path).expect("read text artifact"),
+                ));
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    walk(directory, directory, &mut found);
+    found
+}
+
+fn read_all_artifacts(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, directory: &Path, found: &mut BTreeMap<String, Vec<u8>>) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(directory)
+            .expect("read bundle directory")
+            .map(|entry| entry.expect("directory entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(root, &path, found);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(root)
+                .expect("artifact under root")
+                .display()
+                .to_string();
+            found.insert(relative, fs::read(&path).expect("read artifact"));
+        }
+    }
+
+    let mut found = BTreeMap::new();
+    walk(directory, directory, &mut found);
+    found
+}
+
+#[test]
+fn every_written_bundle_artifact_scrubs_uncaptured_values_and_url_parts() {
+    let source = tempfile::tempdir().expect("capture dir");
+    let output = tempfile::tempdir().expect("output dir");
+    capture_with_sensitive_fields(source.path());
+
+    let manifest: highlite_compiler::HighliteManifest = serde_json::from_str(
+        &fs::read_to_string(source.path().join("manifest.json")).expect("read manifest"),
+    )
+    .expect("parse manifest");
+    let mut compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: None,
+        viewport: None,
+        options: None,
+    });
+    write_bundle(
+        &mut compiled,
+        source.path(),
+        output.path(),
+        &BundleOptions::default(),
+    )
+    .expect("write bundle");
+
+    // The raw capture on disk remains the unmodified evidence.
+    let raw: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(source.path().join("manifest.json")).expect("read raw manifest"),
+    )
+    .expect("parse raw manifest");
+    assert_eq!(
+        raw["page"]["initialUrl"],
+        json!("https://user:pagepass@app.example.com/search?page_token=page-secret#page-frag")
+    );
+    assert_eq!(
+        raw["timeline"][5]["payload"]["value"],
+        json!("input-secret")
+    );
+
+    let artifacts = read_text_artifacts(output.path());
+    assert!(
+        artifacts.iter().any(|(name, _)| name == "manifest.json"),
+        "manifest.json must be checked"
+    );
+    assert!(
+        artifacts.iter().any(|(name, _)| name == "summary.md"),
+        "summary.md must be checked"
+    );
+    for (name, text) in &artifacts {
+        for secret in BUNDLE_SECRETS {
+            assert!(!text.contains(secret), "{name} leaked {secret}:\n{text}");
+        }
+    }
+
+    let written_manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(output.path().join("manifest.json")).expect("manifest JSON"),
+    )
+    .expect("parse manifest");
+    assert_eq!(
+        written_manifest["page"]["initialUrl"],
+        json!("https://app.example.com/search")
+    );
+    assert_eq!(
+        written_manifest["targets"][0]["pageUrl"],
+        json!("https://app.example.com/search")
+    );
+    let submit = written_manifest["timeline"]
+        .as_array()
+        .expect("timeline")
+        .iter()
+        .find(|event| event["id"] == json!("event-submit"))
+        .expect("submit event");
+    assert_eq!(
+        submit["payload"]["action"],
+        json!("https://app.example.com/submit")
+    );
+    assert!(written_manifest.to_string().contains("captured-ok"));
+}
+
+#[test]
+fn writing_the_same_bundle_twice_is_byte_identical() {
+    let source = tempfile::tempdir().expect("capture dir");
+    let first_output = tempfile::tempdir().expect("first output");
+    let second_output = tempfile::tempdir().expect("second output");
+    capture_with_sensitive_fields(source.path());
+
+    let manifest: highlite_compiler::HighliteManifest = serde_json::from_str(
+        &fs::read_to_string(source.path().join("manifest.json")).expect("read manifest"),
+    )
+    .expect("parse manifest");
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: None,
+        viewport: None,
+        options: None,
+    });
+
+    let mut first = compiled.clone();
+    write_bundle(
+        &mut first,
+        source.path(),
+        first_output.path(),
+        &BundleOptions::default(),
+    )
+    .expect("first bundle");
+    let mut second = compiled;
+    write_bundle(
+        &mut second,
+        source.path(),
+        second_output.path(),
+        &BundleOptions::default(),
+    )
+    .expect("second bundle");
+
+    let first_artifacts = read_all_artifacts(first_output.path());
+    let second_artifacts = read_all_artifacts(second_output.path());
+    assert_eq!(
+        first_artifacts.keys().collect::<Vec<_>>(),
+        second_artifacts.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &first_artifacts {
+        assert_eq!(
+            bytes, &second_artifacts[name],
+            "artifact {name} changed between identical bundle writes"
+        );
+    }
 }
 
 #[cfg(unix)]

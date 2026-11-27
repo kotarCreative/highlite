@@ -6,6 +6,7 @@ use crate::model::{
     Annotation, CaptureReport, CompiledKeyframe, DocsRef, FrameMatch, HighliteManifest,
     ReportAction, Target, TimelineEvent, TimelineKind, TranscriptSegment,
 };
+use crate::sanitize::{display_url, sanitize_manifest, sanitize_url};
 
 fn format_clock(ms: u64) -> String {
     let total_seconds = ms / 1_000;
@@ -21,22 +22,7 @@ fn quote(value: &str) -> String {
 }
 
 fn safe_url(href: &str) -> String {
-    if let Some((_, rest)) = href.split_once("://") {
-        let rest = rest.split(['?', '#']).next().unwrap_or(rest);
-        let (authority, path) = match rest.find('/') {
-            Some(index) => (&rest[..index], &rest[index..]),
-            None => (rest, ""),
-        };
-        if path.is_empty() || path == "/" {
-            authority.to_owned()
-        } else {
-            format!("{authority}{path}")
-        }
-    } else {
-        href.split_once(':')
-            .map(|(_, rest)| rest.to_owned())
-            .unwrap_or_else(|| href.to_owned())
-    }
+    display_url(href)
 }
 
 fn nearest_event(
@@ -222,6 +208,8 @@ pub fn build_handoff_summary(
     warnings: &[String],
     report: &CaptureReport,
 ) -> String {
+    // Direct callers get the same safety contract as `compile_capture`.
+    let manifest = &sanitize_manifest(manifest);
     let title = if manifest.page.title.is_empty() {
         String::new()
     } else {
@@ -297,7 +285,7 @@ pub fn build_handoff_summary(
             );
             if let Some(docs) = docs_for_frame(frame, docs_refs) {
                 let _ = match &docs.url {
-                    Some(url) => writeln!(out, "  docs: {} ({url})", docs.docs_id),
+                    Some(url) => writeln!(out, "  docs: {} ({})", docs.docs_id, sanitize_url(url)),
                     None => writeln!(out, "  docs: {}", docs.docs_id),
                 };
             }

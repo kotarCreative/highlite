@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use serde_json::Value;
 
@@ -12,6 +13,7 @@ use crate::model::{
     TranscriptMatch, ViewportRect,
 };
 use crate::report::build_capture_report;
+use crate::sanitize::{sanitize_manifest, sanitize_url};
 use crate::summary::build_handoff_summary;
 
 const DEFAULT_MIN_GAP_MS: u64 = 500;
@@ -63,18 +65,22 @@ struct NormalizedOptions {
 }
 
 #[derive(Default)]
-struct Warnings(Vec<String>);
+struct Warnings {
+    entries: Vec<String>,
+    seen: HashSet<String>,
+}
 
 impl Warnings {
     fn add(&mut self, message: impl Into<String>) {
         let message = message.into();
-        if !self.0.contains(&message) {
-            self.0.push(message);
+        // Hash membership keeps insertion order stable while deduping in O(1).
+        if self.seen.insert(message.clone()) {
+            self.entries.push(message);
         }
     }
 
     fn into_vec(self) -> Vec<String> {
-        self.0
+        self.entries
     }
 }
 
@@ -133,9 +139,10 @@ fn format_clock(ms: u64) -> String {
 }
 
 fn unique_strings(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
     let mut result = Vec::new();
     for value in values {
-        if !result.contains(&value) {
+        if seen.insert(value.clone()) {
             result.push(value);
         }
     }
@@ -769,6 +776,7 @@ fn collect_docs_refs(
     resolver: Option<&dyn DocsResolver>,
 ) -> Vec<DocsRef> {
     let mut refs: Vec<DocsRef> = Vec::new();
+    let mut seen_targets: HashSet<String> = HashSet::new();
 
     for target in &manifest.targets {
         let metadata = target.metadata.as_ref();
@@ -800,7 +808,9 @@ fn collect_docs_refs(
             .and_then(|resolved| resolved.label.clone())
             .or_else(|| target.label.clone())
             .or_else(|| target.text_excerpt.clone());
-        let url = resolved.and_then(|resolved| resolved.url);
+        let url = resolved
+            .and_then(|resolved| resolved.url)
+            .map(|url| sanitize_url(&url));
         let metadata = target
             .metadata
             .clone()
@@ -813,10 +823,7 @@ fn collect_docs_refs(
             url,
             metadata,
         };
-        if !refs
-            .iter()
-            .any(|existing| existing.target_id == reference.target_id)
-        {
+        if seen_targets.insert(reference.target_id.clone()) {
             refs.push(reference);
         }
     }
@@ -949,7 +956,10 @@ pub fn compile_capture_with(
     input: &CompileInput,
     resolver: Option<&dyn DocsResolver>,
 ) -> CompiledBundle {
-    let manifest = &input.manifest;
+    // Every public artifact below is derived from this sanitized view. The caller's
+    // input (and therefore the raw capture on disk) is never modified.
+    let manifest = sanitize_manifest(&input.manifest);
+    let manifest = &manifest;
     let options = normalize_options(input.options.as_ref(), manifest);
     let mut warnings = Warnings::default();
     for warning in &manifest.capture_warnings {

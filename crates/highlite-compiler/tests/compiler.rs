@@ -368,6 +368,26 @@ fn weak_demonstratives_do_not_retarget_plain_interactions() {
 }
 
 #[test]
+fn capture_warnings_dedupe_without_reordering() {
+    let mut request = input();
+    request.manifest.capture_warnings = vec![
+        "first warning".to_owned(),
+        "second warning".to_owned(),
+        "first warning".to_owned(),
+    ];
+
+    let compiled = compile_capture(&request);
+
+    let ordered: Vec<&str> = compiled
+        .warnings
+        .iter()
+        .map(String::as_str)
+        .filter(|warning| warning.ends_with(" warning"))
+        .collect();
+    assert_eq!(ordered, ["first warning", "second warning"]);
+}
+
+#[test]
 fn warns_when_a_strong_cue_has_no_frame_nearby() {
     let mut request = input();
     request.manifest.transcript = vec![highlite_compiler::TranscriptSegment {
