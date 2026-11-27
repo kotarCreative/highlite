@@ -18,5 +18,6 @@
       "@highlite/sdk": ["packages/sdk/src/index.ts"]
     }
   },
-  "include": ["packages/**/*.ts", "apps/**/*.ts"]
+  "include": ["packages/**/*.ts", "apps/**/*.ts"],
+  "exclude": ["apps/portal"]
 }

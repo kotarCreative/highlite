@@ -1,5 +1,11 @@
 {
   "$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
+  "ignorePatterns": [
+    "apps/portal/src/routeTree.gen.ts",
+    "apps/portal/convex/_generated/**",
+    "apps/portal/public/embed/**",
+    "apps/portal/.output/**"
+  ],
   "rules": {
     "no-debugger": "error",
     "no-console": "warn"

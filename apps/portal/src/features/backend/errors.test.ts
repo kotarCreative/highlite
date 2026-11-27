@@ -1,0 +1,44 @@
+import { ConvexError } from 'convex/values';
+import { describe, expect, it } from 'vitest';
+
+import { toPortalError } from '@/features/backend/errors';
+
+describe('toPortalError', () => {
+  it('maps known Convex error codes without echoing backend details', () => {
+    const error = new ConvexError({
+      code: 'invalid_origin',
+      message: 'internal detail that should not reach the page',
+    });
+
+    expect(toPortalError(error)).toEqual({
+      code: 'invalid_origin',
+      message:
+        'Use a canonical website origin such as https://example.com. Plain HTTP is only supported for localhost.',
+    });
+  });
+
+  it('maps a stale workspace write to truthful copy', () => {
+    const error = new ConvexError({
+      code: 'workspace_changed',
+      message: 'backend detail',
+    });
+
+    expect(toPortalError(error)).toEqual({
+      code: 'workspace_changed',
+      message:
+        'The active workspace changed before the request finished. Nothing was written to the old workspace.',
+    });
+  });
+
+  it('collapses unknown codes and unexpected errors', () => {
+    const unknownCode = new ConvexError({ code: 'not_a_real_code' });
+    const unexpected = new Error('secret-ish implementation detail');
+
+    expect(toPortalError(unknownCode)).toEqual({
+      message: 'Something went wrong. Try again.',
+    });
+    expect(toPortalError(unexpected)).toEqual({
+      message: 'Something went wrong. Try again.',
+    });
+  });
+});

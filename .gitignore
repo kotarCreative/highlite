@@ -8,6 +8,14 @@ apps/macos/.build/
 apps/macos/.swiftpm/
 highlite-relay-data/
 relay.env
+apps/portal/public/embed/v1.js
+apps/portal/public/embed/v1.js.map
+apps/portal/.output/
+apps/portal/.wrangler/
+apps/portal/.dev.vars
+apps/portal/.dev.vars.*
+apps/portal/.convex/
+apps/portal/.tanstack/
 .DS_Store
 .env
 .env.*

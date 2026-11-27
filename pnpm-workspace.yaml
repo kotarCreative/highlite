@@ -4,3 +4,10 @@ packages:
 
 allowBuilds:
   esbuild: true
+  workerd: true
+
+minimumReleaseAgeExclude:
+  - '@cloudflare/vite-plugin@1.70.2'
+  - '@types/react@19.3.1'
+  - convex-test@0.0.75
+  - lucide-react@1.79.0

@@ -1,0 +1,25 @@
+import { ConvexError } from 'convex/values';
+
+export type AppErrorCode =
+  | 'unauthenticated'
+  | 'no_organization'
+  | 'workspace_changed'
+  | 'forbidden'
+  | 'invalid_name'
+  | 'invalid_origin'
+  | 'invalid_metadata'
+  | 'limit_reached'
+  | 'not_found';
+
+export type AppErrorData = {
+  code: AppErrorCode;
+  message: string;
+};
+
+/**
+ * Throw a structured error so the portal can show a useful message without
+ * depending on backend error-message text.
+ */
+export function appError(code: AppErrorCode, message: string): never {
+  throw new ConvexError({ code, message } satisfies AppErrorData);
+}

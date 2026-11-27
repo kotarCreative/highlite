@@ -10,7 +10,10 @@
     "format:check": "oxfmt --check .",
     "lint": "oxlint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "typecheck:portal": "pnpm --filter @highlite/portal typecheck",
+    "codegen:portal": "pnpm --filter @highlite/portal codegen",
+    "test": "vitest run --exclude \"apps/portal/**\"",
+    "test:portal": "pnpm --filter @highlite/portal test",
     "test:e2e": "pnpm build && node scripts/browser-smoke.mjs && pnpm build:rust && node scripts/compiler-e2e.mjs",
     "test:compiler:e2e": "pnpm build && pnpm build:rust && node scripts/compiler-e2e.mjs",
     "test:parakeet": "pnpm build:rust && node scripts/parakeet-e2e.mjs",
@@ -28,7 +31,7 @@
     "build:rust": "cargo build --workspace --release",
     "bundle": "cargo run -p highlite-compiler -- bundle",
     "relay": "cargo run -p highlite-relay --",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm check:rust"
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm typecheck:portal && pnpm test && pnpm test:portal && pnpm check:rust"
   },
   "devDependencies": {
     "esbuild": "^0.27.0",

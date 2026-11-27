@@ -2,5 +2,11 @@
   "$schema": "https://oxc.rs/schemas/oxfmt/configuration_schema.json",
   "printWidth": 100,
   "singleQuote": true,
-  "semi": true
+  "semi": true,
+  "ignorePatterns": [
+    "apps/portal/src/routeTree.gen.ts",
+    "apps/portal/convex/_generated/**",
+    "apps/portal/public/embed/**",
+    "apps/portal/.output/**"
+  ]
 }

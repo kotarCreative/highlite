@@ -14,4 +14,5 @@
 - Never claim upstream Scrawl compatibility until its actual schema, license, and processing interfaces are validated.
 - Keep browser APIs behind small interfaces where practical so capture behavior can be tested.
 - Treat `crates/highlite-compiler` as the canonical compiler. Keep `fixtures/` and the golden tests in sync with contract changes.
+- Treat `apps/portal` as configuration-only and follow [its agent rules](apps/portal/AGENTS.md). Better Auth Organizations (the official Convex component) are the only source of tenancy and roles; every private Convex tenant read/write must validate the Better Auth session and current membership server-side through the shared helper, and captures must never be uploaded or stored by the portal.
 - Run `pnpm check` before committing.

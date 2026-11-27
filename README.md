@@ -6,11 +6,14 @@ Highlite is an embeddable browser SDK for capturing narrated, visually contextua
 
 The repository is being built in milestones. The current slice includes the typed timeline, a floating Shadow DOM toolbar with one-at-a-time permission prompts, microphone and permission-based frame capture, click/scroll/SPA-route context, semantic form activity (coalesced text edits, select/checkbox/radio changes and submits), DOM targets, four annotation tools that fade after two seconds, deterministic Markdown, ZIP export, an authenticated relay that compiles uploads, and an interactive analytics demo. The canonical compiler is the Rust crate [`crates/highlite-compiler`](crates/highlite-compiler); it selects keyframes, aligns narration by clause, plans DOM-target crops, transcribes audio in the compile step, burns annotations into cropped frames, renders a contact sheet, and writes an agent bundle with an ordered action report next to the handoff summary. It is checked against shared golden fixtures in [`fixtures/`](fixtures). See [the implementation notes](docs/implementation-notes.md) for browser constraints and progress, and the [bug-report pipeline contract](docs/bug-report-pipeline.md) for the future report generator seam.
 
+The configuration portal lives in [`apps/portal`](apps/portal). It persists workspace and per-origin embed settings in Convex; captures do not pass through it. See [the portal guide](apps/portal/README.md) for the Better Auth Organizations, Convex, and Cloudflare Workers setup.
+
 ## Development
 
 Requires Node.js 22 or newer, pnpm 12, and a Rust toolchain with Cargo. Install dependencies with `pnpm install`. The `prepare` script configures the local Git hooks.
 
 - `pnpm dev` — build workspace packages and start the demo
+- `pnpm --filter @highlite/portal dev` — run the configuration portal (see [portal setup](apps/portal/README.md))
 - `pnpm check` — formatting, lint, typecheck, tests, and Rust checks
 - `pnpm build` — build workspace packages in dependency order
 - `pnpm build:rust` — build the compiler CLI in release mode

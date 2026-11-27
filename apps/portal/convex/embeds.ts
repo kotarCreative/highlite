@@ -1,0 +1,188 @@
+import { v } from 'convex/values';
+
+import { mutation, query } from './_generated/server';
+import { appError } from './lib/errors';
+import { requireAdminForExpectedOrg, requireTenant, tenantMatchesExpectedOrg } from './lib/tenant';
+import {
+  generatePublicKey,
+  isValidPublicKey,
+  MAX_EMBEDS_PER_WORKSPACE,
+  normalizeEmbedName,
+  normalizeMetadata,
+  normalizeWebsiteOrigin,
+  tryNormalizeWebsiteOrigin,
+} from './lib/validation';
+import { ensureWorkspace, findWorkspaceByOrgId } from './lib/workspaces';
+
+const metadataValidator = v.record(v.string(), v.string());
+
+const embedSummaryValidator = v.object({
+  _id: v.id('embeds'),
+  name: v.string(),
+  origin: v.string(),
+  publicKey: v.string(),
+  metadata: metadataValidator,
+  createdAt: v.number(),
+});
+
+/**
+ * Embed snippets visible to every authenticated member of the active
+ * organization. Admin/owner-only mutations control the returned configuration.
+ */
+export const list = query({
+  args: {
+    expectedOrgId: v.string(),
+  },
+  returns: v.union(v.null(), v.array(embedSummaryValidator)),
+  handler: async (ctx, args) => {
+    const tenant = await requireTenant(ctx);
+    if (!tenantMatchesExpectedOrg(tenant, args.expectedOrgId)) {
+      // A stale organization subscription result must never render. Null tells
+      // the UI to wait for the authenticated session to match its assertion.
+      return null;
+    }
+
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (workspace === null) {
+      return [];
+    }
+
+    const embeds = await ctx.db
+      .query('embeds')
+      .withIndex('by_workspace_created', (q) => q.eq('workspaceId', workspace._id))
+      .order('desc')
+      .take(MAX_EMBEDS_PER_WORKSPACE);
+
+    return embeds.map((embed) => ({
+      _id: embed._id,
+      name: embed.name,
+      origin: embed.origin,
+      publicKey: embed.publicKey,
+      metadata: embed.metadata,
+      createdAt: embed.createdAt,
+    }));
+  },
+});
+
+/** Admin/owner-only embed creation, scoped to the authenticated organization. */
+export const create = mutation({
+  args: {
+    name: v.string(),
+    origin: v.string(),
+    metadata: metadataValidator,
+    expectedOrgId: v.string(),
+  },
+  returns: v.id('embeds'),
+  handler: async (ctx, args) => {
+    const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
+
+    const name = normalizeEmbedName(args.name);
+    const origin = normalizeWebsiteOrigin(args.origin);
+    const metadata = normalizeMetadata(args.metadata);
+
+    const workspaceId = await ensureWorkspace(ctx, tenant);
+    const existing = await ctx.db
+      .query('embeds')
+      .withIndex('by_workspace_created', (q) => q.eq('workspaceId', workspaceId))
+      .take(MAX_EMBEDS_PER_WORKSPACE + 1);
+    if (existing.length >= MAX_EMBEDS_PER_WORKSPACE) {
+      return appError(
+        'limit_reached',
+        `This workspace already has the maximum of ${MAX_EMBEDS_PER_WORKSPACE} embeds.`,
+      );
+    }
+
+    let publicKey = generatePublicKey();
+    let keyIsAvailable = false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const collision = await ctx.db
+        .query('embeds')
+        .withIndex('by_public_key_origin', (q) => q.eq('publicKey', publicKey))
+        .first();
+      if (collision === null) {
+        keyIsAvailable = true;
+        break;
+      }
+      publicKey = generatePublicKey();
+    }
+    if (!keyIsAvailable) {
+      return appError('limit_reached', 'Could not allocate a unique publishable key. Try again.');
+    }
+
+    return await ctx.db.insert('embeds', {
+      workspaceId,
+      name,
+      origin,
+      publicKey,
+      metadata,
+      createdAt: Date.now(),
+      createdBy: tenant.tokenIdentifier,
+    });
+  },
+});
+
+/** Admin/owner-only revocation. A removed embed immediately stops bootstrapping. */
+export const remove = mutation({
+  args: {
+    id: v.id('embeds'),
+    expectedOrgId: v.string(),
+  },
+  returns: v.object({ removed: v.boolean() }),
+  handler: async (ctx, args) => {
+    const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (workspace === null) {
+      return appError('not_found', 'Embed not found.');
+    }
+
+    const embed = await ctx.db.get('embeds', args.id);
+    if (embed === null || embed.workspaceId !== workspace._id) {
+      return appError('not_found', 'Embed not found.');
+    }
+
+    await ctx.db.delete('embeds', args.id);
+    return { removed: true };
+  },
+});
+
+/**
+ * Public bootstrap endpoint for the browser embed. Deliberately unauthenticated:
+ * the opaque publishable key plus the exact canonical request origin select a
+ * single non-secret configuration. Only the public metadata map is returned;
+ * labels, workspace fields, and tenant data stay private.
+ */
+export const publicConfig = query({
+  args: {
+    publicKey: v.string(),
+    origin: v.string(),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      metadata: metadataValidator,
+    }),
+  ),
+  handler: async (ctx, args) => {
+    if (!isValidPublicKey(args.publicKey)) {
+      return null;
+    }
+    const origin = tryNormalizeWebsiteOrigin(args.origin);
+    if (origin === null) {
+      return null;
+    }
+
+    const embed = await ctx.db
+      .query('embeds')
+      .withIndex('by_public_key_origin', (q) =>
+        q.eq('publicKey', args.publicKey).eq('origin', origin),
+      )
+      .unique();
+    if (embed === null) {
+      return null;
+    }
+
+    return {
+      metadata: embed.metadata,
+    };
+  },
+});

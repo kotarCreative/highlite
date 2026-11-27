@@ -1,0 +1,188 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+
+/*
+ * Dark mode is class- and system-aware. The `.dark` class is the explicit
+ * override; otherwise the operating-system preference applies. Tokens use
+ * `light-dark()` so both modes resolve from one declaration and there is no
+ * pre-paint flash.
+ */
+@custom-variant dark {
+  &:where(.dark, .dark *) {
+    @slot;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    &:where(:not(.light, .light *)) {
+      @slot;
+    }
+  }
+}
+
+@theme inline {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-serif:
+    'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, ui-serif, serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* Highlite brand accents. The marker yellow and ink are shared by both modes. */
+  --color-highlight: var(--highlight);
+  --color-highlight-foreground: var(--highlight-foreground);
+  --color-highlight-orange: var(--highlight-orange);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+:root {
+  --radius: 0.625rem;
+  color-scheme: light dark;
+
+  /* Highlite palette: warm paper, plum ink, highlighter yellow. */
+  --highlight: #efff3d;
+  --highlight-foreground: #30232d;
+  --highlight-orange: #ffad60;
+  --brand-shadow: light-dark(rgb(48 35 45 / 0.16), rgb(0 0 0 / 0.5));
+
+  --background: light-dark(oklch(0.995 0.002 90), oklch(0.155 0.005 330));
+  --foreground: light-dark(oklch(0.205 0.006 330), oklch(0.975 0.003 90));
+  --card: light-dark(oklch(1 0 0), oklch(0.205 0.006 330));
+  --card-foreground: light-dark(oklch(0.205 0.006 330), oklch(0.975 0.003 90));
+  --popover: light-dark(oklch(1 0 0), oklch(0.205 0.006 330));
+  --popover-foreground: light-dark(oklch(0.205 0.006 330), oklch(0.975 0.003 90));
+  --primary: light-dark(oklch(0.205 0.006 330), oklch(0.94 0.004 90));
+  --primary-foreground: light-dark(oklch(0.985 0 0), oklch(0.205 0.006 330));
+  --secondary: light-dark(oklch(0.968 0.003 90), oklch(0.269 0.006 330));
+  --secondary-foreground: light-dark(oklch(0.205 0.006 330), oklch(0.975 0.003 90));
+  --muted: light-dark(oklch(0.968 0.003 90), oklch(0.269 0.006 330));
+  --muted-foreground: light-dark(oklch(0.5 0.006 330), oklch(0.74 0.006 90));
+  --accent: light-dark(oklch(0.968 0.003 90), oklch(0.269 0.006 330));
+  --accent-foreground: light-dark(oklch(0.205 0.006 330), oklch(0.975 0.003 90));
+  --destructive: light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
+  --success: light-dark(oklch(0.45 0.11 152), oklch(0.8 0.13 152));
+  --warning: light-dark(oklch(0.5 0.11 72), oklch(0.84 0.15 82));
+  --border: light-dark(oklch(0.918 0.004 90), oklch(1 0 0 / 10%));
+  --input: light-dark(oklch(0.918 0.004 90), oklch(1 0 0 / 15%));
+  --ring: light-dark(oklch(0.55 0.006 330), oklch(0.75 0.006 90));
+  --chart-1: light-dark(oklch(0.87 0 0), oklch(0.87 0 0));
+  --chart-2: light-dark(oklch(0.556 0 0), oklch(0.556 0 0));
+  --chart-3: light-dark(oklch(0.439 0 0), oklch(0.439 0 0));
+  --chart-4: light-dark(oklch(0.371 0 0), oklch(0.371 0 0));
+  --chart-5: light-dark(oklch(0.269 0 0), oklch(0.269 0 0));
+  --sidebar: light-dark(oklch(0.985 0 0), oklch(0.205 0.006 330));
+  --sidebar-foreground: light-dark(oklch(0.205 0.006 330), oklch(0.975 0.003 90));
+  --sidebar-primary: light-dark(oklch(0.205 0.006 330), oklch(0.94 0.004 90));
+  --sidebar-primary-foreground: light-dark(oklch(0.985 0 0), oklch(0.205 0.006 330));
+  --sidebar-accent: light-dark(oklch(0.968 0.003 90), oklch(0.269 0.006 330));
+  --sidebar-accent-foreground: light-dark(oklch(0.205 0.006 330), oklch(0.975 0.003 90));
+  --sidebar-border: light-dark(oklch(0.918 0.004 90), oklch(1 0 0 / 10%));
+  --sidebar-ring: light-dark(oklch(0.55 0.006 330), oklch(0.75 0.006 90));
+}
+
+/* Explicit overrides for a future theme switcher; no token duplication. */
+.dark {
+  color-scheme: dark;
+}
+
+.light {
+  color-scheme: light;
+}
+
+/* Flat, high-contrast focus ring for plain links. Primitives use ring shadows. */
+@utility focus-ring {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+
+  &:focus-visible {
+    outline-color: var(--ring);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    @apply scroll-smooth;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-synthesis-weight: none;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background-color: var(--highlight);
+    color: var(--highlight-foreground);
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+}
+
+/*
+ * Respect reduced-motion without removing state: spinners stop, but their
+ * adjacent status text still announces progress.
+ */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
