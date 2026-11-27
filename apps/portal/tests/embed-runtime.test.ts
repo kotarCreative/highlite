@@ -1,18 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HighliteController, HighliteOptions, Processor } from '@highlite/sdk';
-import { EMBED_METADATA_MAX_VALUE_LENGTH } from '../src/lib/embed';
 import {
   bindEmbedSession,
   bootstrapEmbed,
   createEmbedCaptureOptions,
-  decodeEmbedContextValue,
   EMBED_CONFIG_MAX_ATTEMPTS,
-  encodeEmbedContextValue,
   fetchEmbedConfig,
   readEmbedMicrophoneOptIn,
   readEmbedPortalOrigin,
   readEmbedScriptKey,
-  recordEmbedMetadata,
   startEmbedRuntime,
 } from '../src/lib/embed-runtime';
 import type { EmbedBootstrapDependencies, EmbedRuntimeScope } from '../src/lib/embed-runtime';
@@ -21,17 +17,14 @@ const KEY = `pk_${'c'.repeat(24)}`;
 
 type Handler = (...args: unknown[]) => void;
 
-function createFakeController(options: { rejectObjects?: boolean } = {}) {
+function createFakeController() {
   const listeners = new Map<string, Set<Handler>>();
-  const contexts: Array<{ scope: string; value: unknown }> = [];
+  const metadataCalls: Array<{ scope: string; values: Readonly<Record<string, string>> }> = [];
   const exportMock = vi.fn(async () => new Blob(['zip']));
 
   const controller = {
-    context(scope: string, value: unknown) {
-      contexts.push({ scope, value });
-      if (options.rejectObjects && typeof value !== 'string') {
-        throw new TypeError('The SDK context value must be a string.');
-      }
+    metadata(scope: string, values: Readonly<Record<string, string>>) {
+      metadataCalls.push({ scope, values: { ...values } });
     },
     on(event: string, handler: Handler) {
       const set = listeners.get(event) ?? new Set<Handler>();
@@ -48,7 +41,7 @@ function createFakeController(options: { rejectObjects?: boolean } = {}) {
 
   return {
     controller: controller as unknown as HighliteController,
-    contexts,
+    metadataCalls,
     exportMock,
     emit(event: string, payload?: unknown) {
       for (const handler of listeners.get(event) ?? []) handler(payload);
@@ -60,67 +53,15 @@ function createFakeController(options: { rejectObjects?: boolean } = {}) {
   };
 }
 
-describe('recordEmbedMetadata', () => {
-  it('prefers the object context contract', () => {
-    const fake = createFakeController();
-    recordEmbedMetadata(fake.controller, { plan: 'pro' });
-
-    expect(fake.contexts).toEqual([{ scope: 'embed', value: { plan: 'pro' } }]);
-  });
-
-  it('round-trips long, multi-entry, equals-containing metadata through the SDK scalar context', () => {
-    const events: Array<{ scope: string; value: string }> = [];
-    const sdkLikeController = {
-      context(scope: string, value: unknown) {
-        if (typeof value !== 'string') {
-          throw new TypeError('The SDK context value must be a string.');
-        }
-        const text = value.replace(/\s+/g, ' ').trim();
-        const stored = text.length > 160 ? `${text.slice(0, 157)}…` : text;
-        events.push({ scope, value: stored });
-      },
-    } as unknown as Pick<HighliteController, 'context'>;
-
-    const longValue = `a=b  ${'x'.repeat(497)}\t café ✅ \uD800`;
-    const metadata = { plan: 'pro', note: longValue };
-    expect(longValue).toHaveLength(EMBED_METADATA_MAX_VALUE_LENGTH);
-
-    recordEmbedMetadata(sdkLikeController, metadata);
-
-    expect(events.length).toBeGreaterThan(2);
-    expect(events.every((event) => event.scope === 'embed')).toBe(true);
-    expect(events.every((event) => event.value.length <= 160)).toBe(true);
-    expect(events.some((event) => event.value.includes('…'))).toBe(false);
-
-    const parts = new Map<string, string>();
-    for (const event of events) {
-      const separator = event.value.indexOf('=');
-      expect(separator).toBeGreaterThan(0);
-      const key = event.value.slice(0, separator);
-      parts.set(key, `${parts.get(key) ?? ''}${event.value.slice(separator + 1)}`);
-    }
-
-    const recovered = Object.fromEntries(
-      [...parts].map(([key, value]) => [key, decodeEmbedContextValue(value)]),
-    );
-    expect(recovered).toEqual(metadata);
-  });
-
-  it('preserves whitespace, percent signs, and surrogate code units in the scalar encoding', () => {
-    const value = '  a=b\tc%d\n\uD800✅ é ';
-    expect(decodeEmbedContextValue(encodeEmbedContextValue(value))).toBe(value);
-  });
-});
-
 describe('bindEmbedSession', () => {
-  it('adds metadata only when recording starts and notifies on completion', () => {
+  it('delegates metadata to the SDK when recording starts and notifies on completion', () => {
     const fake = createFakeController();
     const onComplete = vi.fn();
     const unbind = bindEmbedSession(fake.controller, { plan: 'pro' }, { onComplete });
 
-    expect(fake.contexts).toEqual([]);
+    expect(fake.metadataCalls).toEqual([]);
     fake.emit('recording-started');
-    expect(fake.contexts).toEqual([{ scope: 'embed', value: { plan: 'pro' } }]);
+    expect(fake.metadataCalls).toEqual([{ scope: 'embed', values: { plan: 'pro' } }]);
     expect(onComplete).not.toHaveBeenCalled();
 
     fake.emit('processing-complete');
@@ -224,7 +165,7 @@ describe('bootstrapEmbed', () => {
     expect(createCapture.mock.calls[0]![0].capture?.formValues).toBe(false);
 
     fake.emit('recording-started');
-    expect(fake.contexts).toEqual([{ scope: 'embed', value: { plan: 'pro' } }]);
+    expect(fake.metadataCalls).toEqual([{ scope: 'embed', values: { plan: 'pro' } }]);
   });
 
   it('rejects a plain HTTP portal origin that is not loopback', async () => {

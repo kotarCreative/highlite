@@ -5,8 +5,16 @@ import { fileURLToPath } from 'node:url';
 import { buildEmbedWasm, publicWasmPath } from './build-wasm.mjs';
 
 const appRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const fixturePath = resolve(appRoot, '../../fixtures/capture.json');
+const fixturesRoot = resolve(appRoot, '../../fixtures');
+const capturePath = resolve(fixturesRoot, 'capture.json');
+const expectedBundlePath = resolve(fixturesRoot, 'expected-bundle.json');
+const formCapturePath = resolve(fixturesRoot, 'form-capture.json');
+const expectedReportPath = resolve(fixturesRoot, 'expected-report.json');
+const MAX_COMPILE_INPUT = 8 * 1024 * 1024;
+const MAX_RENDER_OPTIONS = 1024 * 1024;
+const MAX_RENDER_SOURCE = 25 * 1024 * 1024;
 const MAX_OUTPUT = 64 * 1024 * 1024;
+const FORM_TEST_SECRET = 'must-not-leak';
 
 // A valid 1x1 transparent PNG. The compiler's render entry point only needs a
 // decodable source image; the visual result is not asserted here.
@@ -14,6 +22,10 @@ const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
 );
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
 
 function memoryBytes(exports) {
   assert.ok(exports.memory, 'Compiler module did not export linear memory.');
@@ -47,6 +59,62 @@ function isPng(bytes) {
   );
 }
 
+/**
+ * JSON has one number type in JavaScript, so `JSON.parse` already treats Rust's
+ * `1` and `1.0` as the same IEEE-754 value. Normalize the remaining
+ * representation difference (`-0.0` versus `0.0`) without rounding, coercing, or
+ * dropping any other numeric difference.
+ */
+function normalizeJsonNumbers(value) {
+  if (typeof value === 'number') {
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(normalizeJsonNumbers);
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [key, normalizeJsonNumbers(child)]),
+    );
+  }
+  return value;
+}
+
+function assertMatchesFixture(actual, expected, label, fixtureName) {
+  try {
+    assert.deepStrictEqual(
+      normalizeJsonNumbers(actual),
+      normalizeJsonNumbers(expected),
+      `${label} drifted from fixtures/${fixtureName}.`,
+    );
+  } catch (error) {
+    error.message = `${label} drifted from fixtures/${fixtureName}.\n${error.message}`;
+    throw error;
+  }
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function compileFixture(exports, name, fixture) {
+  const input = encoder.encode(JSON.stringify(fixture));
+  write(exports, 'highlite_input', input, MAX_COMPILE_INPUT);
+  const status = exports.highlite_run(0);
+  const bytes = output(exports);
+  const text = decoder.decode(bytes);
+  if (status !== 0) {
+    throw new Error(`Compiling fixtures/${name} returned status ${status}: ${text}`);
+  }
+
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`Compiling fixtures/${name} did not produce JSON: ${error.message}`);
+  }
+  return { bytes, text, json };
+}
+
 const wasmPath = (await buildEmbedWasm()) ?? publicWasmPath;
 const module = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const exports = module.instance.exports;
@@ -60,30 +128,57 @@ for (const name of [
   assert.equal(typeof exports[name], 'function', `Compiler ABI is missing ${name}.`);
 }
 
-const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
-const compileInput = JSON.stringify(fixture);
-write(exports, 'highlite_input', new TextEncoder().encode(compileInput), 8 * 1024 * 1024);
-assert.equal(exports.highlite_run(0), 0, 'CompileInput compilation returned a non-zero status.');
+const capture = readJson(capturePath);
+const expectedBundle = readJson(expectedBundlePath);
+const compiled = compileFixture(exports, 'capture.json', capture);
 
-const compiledBytes = output(exports);
-const compiled = JSON.parse(new TextDecoder().decode(compiledBytes));
-assert.equal(typeof compiled.summary, 'string');
-assert.ok(Array.isArray(compiled.keyframes), 'The compiled bundle has no keyframe list.');
-assert.equal(typeof compiled.report, 'object');
-assert.equal(typeof compiled.manifest, 'object');
-assert.ok(Array.isArray(compiled.manifest.keyframes), 'The compiled manifest has no keyframes.');
+assert.equal(typeof compiled.json.summary, 'string');
+assert.ok(Array.isArray(compiled.json.keyframes), 'The compiled bundle has no keyframe list.');
+assert.equal(typeof compiled.json.report, 'object');
+assert.equal(typeof compiled.json.manifest, 'object');
+assertMatchesFixture(
+  compiled.json,
+  expectedBundle,
+  'The canonical capture bundle',
+  'expected-bundle.json',
+);
+
+const formCapture = readJson(formCapturePath);
+const expectedReport = readJson(expectedReportPath);
+assert.ok(
+  readFileSync(formCapturePath, 'utf8').includes(FORM_TEST_SECRET),
+  `fixtures/form-capture.json no longer contains the "${FORM_TEST_SECRET}" test secret.`,
+);
+
+const formCompiled = compileFixture(exports, 'form-capture.json', formCapture);
+assertMatchesFixture(
+  formCompiled.json.report,
+  expectedReport,
+  'The canonical form report',
+  'expected-report.json',
+);
+assert.ok(
+  !formCompiled.text.includes(FORM_TEST_SECRET),
+  `The serialized form bundle leaked the "${FORM_TEST_SECRET}" test secret.`,
+);
 
 const renderOptions = JSON.stringify({
   crop: null,
   annotations: [],
-  viewport: fixture.viewport ?? fixture.manifest.viewport ?? null,
+  viewport: capture.viewport ?? capture.manifest.viewport ?? null,
   atMs: 0,
 });
-write(exports, 'highlite_input', new TextEncoder().encode(renderOptions), 1024 * 1024);
-write(exports, 'highlite_aux', new Uint8Array(ONE_PIXEL_PNG), 25 * 1024 * 1024);
-assert.equal(exports.highlite_run(1), 0, 'Frame rendering returned a non-zero status.');
-assert.ok(isPng(output(exports)), 'Frame rendering did not return a PNG.');
+write(exports, 'highlite_input', encoder.encode(renderOptions), MAX_RENDER_OPTIONS);
+write(exports, 'highlite_aux', new Uint8Array(ONE_PIXEL_PNG), MAX_RENDER_SOURCE);
+const renderStatus = exports.highlite_run(1);
+const renderBytes = output(exports);
+assert.equal(
+  renderStatus,
+  0,
+  `Frame rendering returned status ${renderStatus}: ${decoder.decode(renderBytes)}`,
+);
+assert.ok(isPng(renderBytes), 'Frame rendering did not return a PNG.');
 
 console.log(
-  `[embed] Verified ${wasmPath}: ${compiledBytes.byteLength} compiled bytes, ${compiled.keyframes.length} selected keyframes, PNG render ok.`,
+  `[embed] Verified ${wasmPath}: capture bundle matches expected-bundle.json (${compiled.bytes.byteLength} compiled bytes, ${compiled.json.keyframes.length} selected keyframes), form report matches expected-report.json (${formCompiled.json.report.actions.length} actions), form secret absent, PNG render ok.`,
 );

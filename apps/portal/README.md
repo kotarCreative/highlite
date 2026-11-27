@@ -306,7 +306,7 @@ the JS bundles even when the target is missing, but logs a warning and cannot co
 without it. `embed:build` and `embed:verify` also need the target. `typecheck`, `test`,
 `check`, and `preview` do not build the WASM; keep the real-WASM parity test opt-in so
 ordinary checks stay target-free. `embed:verify` is that opt-in check: it builds the WASM,
-compiles `fixtures/capture.json`, and renders a PNG.
+checks the shared capture and form-report golden output, and renders a PNG.
 
 Run the root `pnpm check` before committing; it includes the portal typecheck and test
 scripts as well as the repository formatting, lint, and Rust checks. Root aliases are
@@ -462,13 +462,15 @@ The portal generates a script snippet for an exact origin. Generated snippets lo
 `/embed/v2.js` is the default integration. It captures with the standalone SDK, then loads
 the canonical Rust compiler from `/embed/compiler-v2.wasm` into a Blob Worker **after stop**
 and compiles on the device. The SDK's existing ZIP export packages the compiled manifest,
-summary, ordered `report.json`, optional `analysis.json`, and the frames Rust selected,
-cropped, and annotated. Nothing is uploaded to the portal, Convex, a relay, or a compile
-service. If compilation fails, the review labels the result **Raw capture — not compiled** and
-the ZIP remains the **raw** capture.
+summary, ordered `report.json`, optional `analysis.json`, the frames Rust selected, cropped,
+and annotated, and optional reviewer `comments.txt` from the review. Nothing is uploaded to
+the portal, Convex, a relay, or a compile service. If compilation fails, the review labels
+the result **Raw capture — not compiled** and the ZIP remains the **raw** capture.
 
 `/embed/v1.js` remains the legacy **raw** runtime for existing snippets. It captures and
-exports the SDK ZIP without compiling in the browser:
+exports the SDK ZIP without compiling in the browser, has no compile status or review
+overlay (and therefore no comments field), and keeps its raw-only `highlite-session.zip`
+download and labeling:
 
 ```html
 <script
@@ -504,16 +506,34 @@ narration is opt-in only:
   `Origin`. The publishable key identifies configuration; it is not authentication.
   `Origin` only scopes the public bootstrap for normal browser clients and can be set by
   terminal/non-browser clients; it never authenticates tenant reads or writes.
+- At session start the runtime hands sanitized public metadata to the SDK's supported
+  `metadata(scope, values)` API. The SDK writes the legacy `embed` context chunks, so the
+  capture wire format and existing consumers are unchanged; the portal runtime has no second
+  metadata encoder. Public metadata restrictions still apply.
 - v2 compilation happens in a Blob Worker after the capture stops. The WASM asset is
   served by the portal, but the capture, frames, audio, manifest, and compiled output stay
   in browser memory. The worker is not an upload path.
 - After the v2 bundle is fully compiled, a Shadow DOM review overlay shows only the final
-  frame images that will be in the ZIP, in order, and offers two decisions: **Save compiled
-  ZIP** (`highlite-session-compiled.zip`) or **Discard**. The ZIP is prepared locally without
-  downloading; only activating the native save link downloads it. On a surfaced compile
-  failure the same review is labelled **Raw capture — not compiled**, offers **Save raw ZIP**
-  (`highlite-session-raw.zip`), and contains the raw capture. Nothing is uploaded in either
-  case. Discard clears the SDK's stopped bundle and revokes preview and ZIP object URLs.
+  frame images that will be in the ZIP, in order in one horizontal, scroll-snapped row, and
+  offers two decisions: **Save compiled ZIP** (`highlite-session-compiled.zip`) or
+  **Discard**. Native swipe/scroll moves the row;
+  **Previous**/**Next** controls appear only when it overflows and the named rail is
+  keyboard-operable, while comments keep their caret keys. The review derives the raw fallback
+  label from the bundle's processing marker, not from transient progress; a compiled marker
+  carries the compiler name and version from the WASM compiler's existing provenance. The
+  normal compiled review adds no state badge and no ready or saved confirmation. The ZIP is
+  prepared locally without downloading; only activating the native save link downloads it.
+  On a surfaced compile failure the SDK fallback bundle has no compiled marker, so the same
+  review is labelled **Raw capture — not compiled**, offers **Save raw ZIP**
+  (`highlite-session-raw.zip`), and contains the raw capture. The overlay keeps only concise
+  preparing progress while save is unavailable, a preparation failure with retry, and that
+  required raw fallback label around the title, screenshots, optional comments, and actions.
+  Nothing is uploaded in either case. The review also offers one optional general-comments
+  field; non-empty UTF-8 text is held in memory until save and written to `comments.txt` in
+  whichever ZIP is saved, while empty or whitespace-only input is omitted. Save and discard
+  remain the only decisions, and comments are never uploaded. `comments.txt` is reserved in
+  the browser archive mapping, so a media artifact with that name is renamed. Discard clears
+  the SDK's stopped bundle, clears the comments, and revokes preview and ZIP object URLs.
 - v2 does not run speech-to-text in the browser. Use an existing manifest transcript if
   present; otherwise narration remains audio and transcription is a later compiler/CLI
   step. Do not imply v2 produced a transcript it did not produce.
@@ -529,7 +549,9 @@ narration is opt-in only:
 - **Microphone is off by default.** The embed requests it only when the site opts in with
   `data-highlite-microphone="true"`; omit that attribute to avoid an audio prompt.
 - **Captures stay in browser memory until download.** This slice does not persist or upload
-  a capture. Reloading or navigating away can discard an unexported session.
+  a capture. Reloading or navigating away can discard an unexported session. Reviewer
+  general comments are also memory-only until save, are omitted when whitespace-only, and are
+  never uploaded; discard clears them.
 - Keep `capture.formValues` off. The portal and embed must not collect sensitive form
   values, and the embed's own UI must not add fields for secrets or credentials.
 - The compiler applies structured value and URL rules, not generalized PII detection. The
@@ -578,7 +600,10 @@ Content-Security-Policy:
   only to the fixed static compiler asset.
 - The source SDK and the v2 review overlay inject inline Shadow DOM styles. A strict CSP
   needs an appropriate `style-src` strategy (for example hashes that cover both style sheets,
-  or a scoped policy); do not broadly recommend `unsafe-inline`.
+  or a scoped policy); do not broadly recommend `unsafe-inline`. A hash-based policy pins
+  exact stylesheet bytes, including the review overlay's general comments textarea styles,
+  so a site that pins hashes must recompute them from the updated runtime styles on upgrade.
+  This adds no new directive and no literal hash here.
 - If the host uses nonce-only `script-src`, it must add the nonce to the embed script tag.
   The portal-generated snippet does not include a nonce. A nonce does not replace
   `'wasm-unsafe-eval'` or `worker-src blob:`.
@@ -607,10 +632,12 @@ Normal portal tests do not build or require the WASM target. Exercise the v2 bou
 through its compile interface with a fake compiler, and cover:
 
 - lazy load only after stop, successful output mapping, worker/WASM/instantiation failure,
-  secure-context rejection, and the rule that a failure never produces a compiled claim;
+  secure-context rejection, over-limit compiled output before parse, and the rule that a
+  failure never produces a compiled claim;
 - the v2 review through `createEmbedReviewSession`: compile-gated opening, ordered frame
-  Blobs, compiled/raw copy and filenames, zero frames, discard/URL cleanup, failed ZIP retry,
-  and stale completion after discard;
+  Blobs, marker-driven compiled/raw copy and filenames, zero frames, the optional
+  `comments.txt` general-comments file (whitespace-only omitted, no upload), discard/URL
+  cleanup, failed ZIP retry, and stale completion after discard;
 - a v1 regression proving the legacy runtime still exports the raw SDK ZIP and is not
   relabeled as compiled;
 - a browser smoke test over a loopback secure context that loads `/embed/v2.js` under the
@@ -618,10 +645,12 @@ through its compile interface with a fake compiler, and cover:
   `worker-src` or `'wasm-unsafe-eval'` policy shows a failure rather than a silent fallback.
 
 `pnpm --filter @highlite/portal embed:verify` is the opt-in real-WASM check. It builds the
-WASM, compiles `fixtures/capture.json`, asserts the canonical bundle/report/keyframes, and
-renders a PNG. The inline-worker test skips when `public/embed/compiler-v2.wasm` is absent.
-Extend these for CLI parity; PNG bytes need not match if the encoders differ, but the
-evidence must. Do not make the default `test` or root `pnpm check` build the WASM.
+WASM and checks golden parity: compiles `fixtures/capture.json` and asserts the canonical
+bundle/keyframes, compiles `fixtures/form-capture.json` and asserts its report, asserts that a
+sensitive marker in the form fixture never appears in the compiled output, and renders a PNG.
+The inline-worker test skips when `public/embed/compiler-v2.wasm` is absent. Extend these for
+CLI parity; PNG bytes need not match if the encoders differ, but the evidence must. Do not
+make the default `test` or root `pnpm check` build the WASM.
 
 Authorization tests must exercise a real Better Auth component/session or a fixture that
 creates the session and current member row. Do not fabricate a role claim or test a

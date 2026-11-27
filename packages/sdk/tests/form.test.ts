@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_FIELD_VALUE_LENGTH,
-  TextEditCoalescer,
   boundedFieldValue,
   changePayload,
   classifyField,
@@ -11,6 +10,7 @@ import {
   type FieldDescriptor,
   type FieldPolicy,
 } from '../src/form';
+import { TextEditCoalescer } from '../src/interaction-recorder';
 
 const textField: FieldDescriptor = {
   tagName: 'input',

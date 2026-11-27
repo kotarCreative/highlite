@@ -4,24 +4,39 @@ import type { EmbedCompileStatusSource } from './embed-compile-status';
 const COMPILED_FILE_NAME = 'highlite-session-compiled.zip';
 const RAW_FILE_NAME = 'highlite-session-raw.zip';
 
+/** Optional free-form context is written into the ZIP as this plain-text entry. */
+export const EMBED_REVIEW_COMMENTS_FILE_NAME = 'comments.txt';
+/** Keeps the ZIP entry bounded while leaving room for a few paragraphs of context. */
+export const EMBED_REVIEW_COMMENTS_MAX_LENGTH = 2_000;
+/** Trailing debounce for rebuilding the local ZIP while the reviewer types. */
+export const EMBED_REVIEW_COMMENTS_DEBOUNCE_MS = 400;
+
+export const EMBED_REVIEW_COMMENTS_COPY = {
+  label: 'General comments (optional)',
+} as const;
+
 export const EMBED_REVIEW_COPY = {
   compiled: {
-    badge: 'Compiled on this device',
-    description: 'Check the screenshots that will be included in the compiled ZIP.',
-    notice: '',
+    // The normal compiled review stays unbadged; only a raw fallback needs a label.
+    badge: '',
     save: 'Save compiled ZIP',
   },
   raw: {
     badge: 'Raw capture — not compiled',
-    description: 'Check the screenshots that will be included in the raw ZIP.',
-    notice:
-      'The compiler did not finish, so this ZIP is the raw capture. It is not a compiled bundle.',
     save: 'Save raw ZIP',
   },
 } as const;
 
-export const EMBED_REVIEW_ZERO_FRAMES =
-  'No screenshots are included in this ZIP. The rest of the capture is still in the ZIP.';
+export const EMBED_REVIEW_ZERO_FRAMES = 'No screenshots are included in this ZIP.';
+
+/** Labels for the single-row screenshot rail and its overflow-only controls. */
+export const EMBED_REVIEW_FRAMES_COPY = {
+  label: 'Screenshots included in the ZIP',
+  previous: 'Previous',
+  next: 'Next',
+  previousLabel: 'Previous screenshot',
+  nextLabel: 'Next screenshot',
+} as const;
 
 export type EmbedReviewVariant = keyof typeof EMBED_REVIEW_COPY;
 export type EmbedReviewPrepareState = 'preparing' | 'ready' | 'failed';
@@ -43,23 +58,34 @@ export interface EmbedReviewState {
   prepare: EmbedReviewPrepareState;
   downloadUrl: string | null;
   fileName: string;
+  /** Draft comment text, capped by `EMBED_REVIEW_COMMENTS_MAX_LENGTH`; blank omits the entry. */
+  comments: string;
 }
 
 export type EmbedReviewController = Pick<HighliteController, 'export' | 'discard' | 'on' | 'off'>;
 
 export interface EmbedReviewSessionOptions {
   controller: EmbedReviewController;
+  /** Gates opening while compilation is still active; the bundle marker picks the variant. */
   compileStatus: EmbedCompileStatusSource;
   /** Defaults to `URL.createObjectURL`; injectable so tests do not need a browser. */
   createObjectURL?: (blob: Blob) => string;
   revokeObjectURL?: (url: string) => void;
-  /** Test seam for the local ZIP build; defaults to `controller.export({ download: false })`. */
-  createArchive?: () => Promise<Blob>;
+  /**
+   * Test seam for the local ZIP build. The argument is the active comment text,
+   * or `null` when the reviewer left it blank. The default builds the ZIP through
+   * `controller.export({ download: false, extraFiles })` without mutating the bundle.
+   */
+  createArchive?: (comments: string | null) => Promise<Blob>;
+  /** Trailing debounce for comment-driven rebuilds; defaults to `EMBED_REVIEW_COMMENTS_DEBOUNCE_MS`. */
+  commentsDebounceMs?: number;
 }
 
 export interface EmbedReviewSession {
   getState(): EmbedReviewState;
   subscribe(listener: (state: EmbedReviewState) => void): () => void;
+  /** Replace the optional comment draft. A nonblank value invalidates and rebuilds the ZIP. */
+  setComments(text: string): void;
   retry(): void;
   discard(): Promise<void>;
   destroy(): void;
@@ -103,6 +129,31 @@ export function selectReviewFrames(bundle: HighliteBundle): EmbedReviewFrameSour
   return selected;
 }
 
+/**
+ * Cap overly long programmatic input to the same bound as the textarea. Blank or
+ * whitespace-only comments are omitted; otherwise the text is preserved verbatim,
+ * including internal and trailing newlines.
+ */
+export function normalizeReviewComments(text: string): string {
+  const capped =
+    text.length > EMBED_REVIEW_COMMENTS_MAX_LENGTH
+      ? text.slice(0, EMBED_REVIEW_COMMENTS_MAX_LENGTH)
+      : text;
+  return capped.trim().length === 0 ? '' : capped;
+}
+
+/** The extra ZIP entry for the active comments, or `undefined` when none should ship. */
+export function createReviewCommentFiles(
+  comments: string | null,
+): Readonly<Record<string, Blob>> | undefined {
+  if (comments === null || comments.length === 0) return undefined;
+  return {
+    [EMBED_REVIEW_COMMENTS_FILE_NAME]: new Blob([comments], {
+      type: 'text/plain;charset=utf-8',
+    }),
+  };
+}
+
 function closedState(): EmbedReviewState {
   return {
     visible: false,
@@ -111,6 +162,7 @@ function closedState(): EmbedReviewState {
     prepare: 'preparing',
     downloadUrl: null,
     fileName: RAW_FILE_NAME,
+    comments: '',
   };
 }
 
@@ -118,17 +170,35 @@ function isActiveCompile(phase: string): boolean {
   return phase === 'starting' || phase === 'compiling' || phase === 'rendering';
 }
 
+/**
+ * The bundle's own processing marker decides what the ZIP is. A missing marker
+ * is a raw capture: older bundles and unmarked fallbacks must never be labelled
+ * compiled, regardless of what the compiler status happened to report.
+ */
+function reviewVariant(bundle: HighliteBundle): EmbedReviewVariant {
+  return bundle.processing?.kind === 'compiled' ? 'compiled' : 'raw';
+}
+
 export function createEmbedReviewSession(options: EmbedReviewSessionOptions): EmbedReviewSession {
   const createObjectURL = options.createObjectURL ?? ((blob: Blob) => URL.createObjectURL(blob));
   const revokeObjectURL = options.revokeObjectURL ?? ((url: string) => URL.revokeObjectURL(url));
   const createArchive =
-    options.createArchive ?? (() => options.controller.export({ download: false }));
+    options.createArchive ??
+    ((comments: string | null) => {
+      const extraFiles = createReviewCommentFiles(comments);
+      return options.controller.export({
+        download: false,
+        ...(extraFiles ? { extraFiles } : {}),
+      });
+    });
+  const commentsDebounceMs = options.commentsDebounceMs ?? EMBED_REVIEW_COMMENTS_DEBOUNCE_MS;
 
   let state = closedState();
   let pendingBundle: HighliteBundle | null = null;
   let previewUrls: string[] = [];
   let downloadUrl: string | null = null;
   let prepareToken = 0;
+  let commentsTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
   const listeners = new Set<(state: EmbedReviewState) => void>();
 
@@ -160,7 +230,14 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
     }
   };
 
+  const cancelCommentsTimer = (): void => {
+    if (commentsTimer === null) return;
+    clearTimeout(commentsTimer);
+    commentsTimer = null;
+  };
+
   const close = (): void => {
+    cancelCommentsTimer();
     prepareToken += 1;
     pendingBundle = null;
     releaseUrls();
@@ -170,6 +247,7 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
   };
 
   const startPrepare = (): void => {
+    cancelCommentsTimer();
     prepareToken += 1;
     const token = prepareToken;
     if (downloadUrl !== null) {
@@ -178,8 +256,9 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
     }
     state = { ...state, prepare: 'preparing', downloadUrl: null };
     emit();
+    const comments = state.comments.length > 0 ? state.comments : null;
 
-    void createArchive()
+    void createArchive(comments)
       .then((blob) => {
         if (destroyed || token !== prepareToken) return;
         let url: string;
@@ -203,6 +282,7 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
 
   const open = (bundle: HighliteBundle, variant: EmbedReviewVariant): void => {
     pendingBundle = null;
+    cancelCommentsTimer();
     releaseUrls();
     prepareToken += 1;
 
@@ -224,16 +304,30 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
       prepare: 'preparing',
       downloadUrl: null,
       fileName: variant === 'compiled' ? COMPILED_FILE_NAME : RAW_FILE_NAME,
+      comments: '',
     };
     emit();
     startPrepare();
+  };
+
+  /**
+   * Invalidate the current ZIP synchronously, then rebuild once typing settles.
+   * A native save link must never point at a ZIP that predates the visible draft.
+   */
+  const scheduleCommentsPrepare = (): void => {
+    cancelCommentsTimer();
+    commentsTimer = setTimeout(() => {
+      commentsTimer = null;
+      if (destroyed || !state.visible) return;
+      startPrepare();
+    }, commentsDebounceMs);
   };
 
   const maybeOpen = (): void => {
     if (destroyed || state.visible || pendingBundle === null) return;
     const phase = options.compileStatus.get().phase;
     if (isActiveCompile(phase)) return;
-    open(pendingBundle, phase === 'ready' ? 'compiled' : 'raw');
+    open(pendingBundle, reviewVariant(pendingBundle));
   };
 
   const onRecordingStarted: HighliteEventHandler<'recording-started'> = () => {
@@ -266,6 +360,22 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
         listeners.delete(listener);
       };
     },
+    setComments(text) {
+      if (destroyed || !state.visible) return;
+      const comments = normalizeReviewComments(text);
+      if (comments === state.comments) return;
+      cancelCommentsTimer();
+      // Invalidate immediately even before the debounce elapses: a late archive
+      // for an older draft must never regain the save link.
+      prepareToken += 1;
+      if (downloadUrl !== null) {
+        revoke(downloadUrl);
+        downloadUrl = null;
+      }
+      state = { ...state, comments, prepare: 'preparing', downloadUrl: null };
+      emit();
+      scheduleCommentsPrepare();
+    },
     retry() {
       if (destroyed || !state.visible || state.prepare !== 'failed') return;
       startPrepare();
@@ -282,6 +392,7 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      cancelCommentsTimer();
       prepareToken += 1;
       releaseUrls();
       unsubscribeStatus();
@@ -326,108 +437,148 @@ const REVIEW_STYLES = `
   max-height: min(880px, calc(100dvh - 32px));
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid #c9b7bd;
-  border-radius: 20px;
+  border: 0;
+  border-radius: 24px;
   background: #fffdf5;
-  box-shadow: 0 24px 80px rgba(32, 22, 28, 0.4), 0 2px 0 rgba(48, 35, 45, 0.16);
+  box-shadow: 0 28px 90px rgba(32, 22, 28, 0.38), 0 1px 2px rgba(48, 35, 45, 0.12);
   outline: none;
 }
-.header {
-  padding: 20px 24px 16px;
-  border-bottom: 1px solid #eadfda;
-  background:
-    radial-gradient(circle at 88% 0%, rgba(239, 255, 61, 0.5), transparent 42%),
-    #fffdf5;
-}
+.header { padding: 28px 32px 0; }
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 26px;
-  padding: 3px 10px;
-  border: 1px solid #c9b7bd;
-  border-radius: 999px;
-  background: #ffffff;
-  color: #30232d;
-  font-size: 12px;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
-.badge.compiled { border-color: #a9d7bf; background: #e9f7ef; color: #087443; }
-.badge.raw { border-color: #f0c98f; background: #fff5e5; color: #9a5700; }
+.badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.badge.raw { color: #9a5700; }
 .title {
-  margin: 12px 0 0;
-  font-size: clamp(21px, 2.4vw, 27px);
+  margin: 0;
+  font-size: clamp(22px, 2.4vw, 28px);
+  font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.02em;
-}
-.title span {
-  background: linear-gradient(transparent 58%, #efff3d 58%, #efff3d 92%, transparent 92%);
-  padding: 0 2px;
-}
-.description {
-  max-width: 68ch;
-  margin: 8px 0 0;
-  color: #75636c;
-  font-size: 14px;
-}
-.notice {
-  margin-top: 12px;
-  padding: 9px 12px;
-  border: 1px solid #f0c98f;
-  border-radius: 10px;
-  background: #fff5e5;
-  color: #7b4704;
-  font-size: 13px;
-  font-weight: 600;
 }
 .body {
   min-height: 0;
   overflow: auto;
-  padding: 18px 24px 20px;
-  background: #ffffff;
+  padding: 26px 32px 8px;
+  background: transparent;
 }
-.summary {
-  margin: 0 0 12px;
-  color: #75636c;
+.comments {
+  margin: 28px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.comments-label {
+  display: block;
+  color: #30232d;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 650;
+}
+.comments-input {
+  display: block;
+  width: 100%;
+  min-height: 58px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: #f1e9da;
+  color: #30232d;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.comments-input:hover { background: #ebe1d0; }
+.comments-input:focus-visible {
+  outline: 3px solid #a92261;
+  outline-offset: 2px;
 }
 .frames {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  gap: 14px;
+  display: flex;
+  gap: 20px;
   margin: 0;
-  padding: 0;
+  padding: 2px 2px 4px;
   list-style: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: thin;
 }
+.frames:focus-visible {
+  outline: 3px solid #a92261;
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+.frames > li {
+  flex: 0 0 clamp(240px, 45%, 420px);
+  min-width: 0;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+}
+/* A lone screenshot keeps the full readable width of the old static layout. */
+.frames > li:only-child { flex-basis: 100%; }
+.frames-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.frames-nav button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: transparent;
+  color: #6b5963;
+  font-size: 13px;
+  font-weight: 650;
+}
+.frames-nav button:hover:not(:disabled) { background: rgba(48, 35, 45, 0.06); color: #30232d; }
+.frames-nav button:disabled { opacity: 0.42; cursor: default; }
 figure {
   margin: 0;
-  padding: 8px;
-  border: 1px solid #eadfda;
-  border-radius: 14px;
-  background: #fffbf0;
-  box-shadow: 0 2px 0 rgba(48, 35, 45, 0.06);
+  padding: 0;
+  border: 0;
+  background: none;
 }
 img {
   display: block;
   width: 100%;
   max-height: min(54vh, 540px);
-  border-radius: 8px;
-  background: #f3eee8;
+  border: 1px solid rgba(48, 35, 45, 0.12);
+  border-radius: 10px;
+  background: #f1ebe1;
   object-fit: contain;
 }
 figcaption {
-  padding: 8px 2px 1px;
+  padding: 0;
+  margin-top: 10px;
   color: #75636c;
   font-size: 12px;
   font-weight: 650;
+  letter-spacing: 0.01em;
 }
 .empty {
-  padding: 26px 20px;
-  border: 1px dashed #c9b7bd;
-  border-radius: 14px;
-  background: #fffbf0;
+  padding: 32px 8px;
+  border: 0;
+  background: none;
   color: #75636c;
   text-align: center;
 }
@@ -436,10 +587,10 @@ figcaption {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 24px calc(14px + env(safe-area-inset-bottom));
-  border-top: 1px solid #eadfda;
-  background: #fffdf5;
+  gap: 12px 20px;
+  padding: 24px 32px calc(26px + env(safe-area-inset-bottom));
+  border-top: 0;
+  background: transparent;
 }
 .status {
   min-height: 20px;
@@ -449,10 +600,10 @@ figcaption {
   font-size: 12px;
 }
 .status[data-tone='error'] { color: #b4232d; font-weight: 600; }
-.hint { color: #75636c; font-size: 11px; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: auto; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 button, .primary {
-  min-height: 42px;
+  min-height: 44px;
+  border: 0;
   border-radius: 10px;
   padding: 10px 16px;
   font: inherit;
@@ -465,53 +616,51 @@ button:focus-visible, .primary:focus-visible {
   outline-offset: 2px;
 }
 .secondary {
-  border: 1px solid #c9b7bd;
-  background: #ffffff;
-  color: #30232d;
+  background: transparent;
+  color: #6b5963;
+  font-weight: 600;
 }
-.secondary:hover { background: #fff0f6; }
+.secondary:hover { background: rgba(48, 35, 45, 0.06); color: #30232d; }
 .primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid #30232d;
   background: #efff3d;
   color: #30232d;
   text-decoration: none;
-  box-shadow: 2px 2px 0 #30232d;
 }
-.primary:hover { background: #e0ef2a; }
+.primary:hover { background: #e4f42c; }
 .primary[aria-disabled='true'] {
   cursor: progress;
-  opacity: 0.58;
-  box-shadow: none;
+  opacity: 0.55;
 }
 @media (max-width: 560px) {
   .backdrop { padding: 0; }
   .panel { width: 100%; max-height: 100dvh; min-height: 100dvh; border: 0; border-radius: 0; }
-  .header { padding: 16px 16px 14px; }
-  .body { padding: 14px 16px 18px; }
-  .footer { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .header { padding: 20px 20px 0; }
+  .body { padding: 20px 20px 8px; }
+  .footer { padding: 20px 20px calc(20px + env(safe-area-inset-bottom)); }
+  /* One readable screenshot per view with a sliver of the next as the swipe cue. */
+  .frames { gap: 12px; }
+  .frames > li { flex-basis: 86%; }
   .actions { width: 100%; }
   .actions .primary, .actions .secondary, .actions button { flex: 1 1 100%; justify-content: center; }
-  .hint { width: 100%; }
 }
 @media (prefers-color-scheme: dark) {
   :host { color: #f7efe8; }
-  .panel { border-color: #5b4a54; background: #1b1519; box-shadow: 0 24px 80px rgba(0, 0, 0, 0.62); }
-  .header { border-color: #40333b; background: radial-gradient(circle at 88% 0%, rgba(239, 255, 61, 0.15), transparent 42%), #1b1519; }
-  .badge { border-color: #5b4a54; background: #241d22; color: #f7efe8; }
-  .badge.compiled { border-color: #2c5c45; background: #173528; color: #5bd39a; }
-  .badge.raw { border-color: #6b4c1f; background: #382a16; color: #ffc46b; }
-  .description, .summary, figcaption, .status, .hint { color: #c4b2bc; }
-  .notice { border-color: #6b4c1f; background: #382a16; color: #ffc46b; }
-  .body { background: #241d22; }
-  figure, .empty { border-color: #40333b; background: #2a2228; }
-  img { background: #332b30; }
-  .footer { border-color: #40333b; background: #1b1519; }
-  .secondary { border-color: #5b4a54; background: #241d22; color: #f7efe8; }
-  .secondary:hover { background: #3a2230; }
-  .primary { border-color: #f7efe8; background: #efff3d; color: #30232d; box-shadow: 2px 2px 0 #f7efe8; }
+  .panel { background: #1b1519; box-shadow: 0 28px 90px rgba(0, 0, 0, 0.66); }
+  .badge.raw { color: #ffc46b; }
+  figcaption, .status { color: #c4b2bc; }
+  .comments-label { color: #f7efe8; }
+  .comments-input { background: #2a2228; color: #f7efe8; }
+  .comments-input:hover { background: #332a30; }
+  img { border-color: rgba(247, 239, 232, 0.14); background: #2a2228; }
+  .secondary { color: #c4b2bc; }
+  .secondary:hover { background: rgba(255, 255, 255, 0.08); color: #f7efe8; }
+  .frames-nav button { color: #c4b2bc; }
+  .frames-nav button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: #f7efe8; }
+  .primary { background: #efff3d; color: #30232d; }
+  .primary:hover { background: #e4f42c; }
   .status[data-tone='error'] { color: #ff7b81; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -555,7 +704,6 @@ export function mountEmbedReviewUi(
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-modal', 'true');
   panel.setAttribute('aria-labelledby', 'highlite-review-title');
-  panel.setAttribute('aria-describedby', 'highlite-review-description highlite-review-notice');
   backdrop.append(panel);
   shadow.append(backdrop);
 
@@ -563,22 +711,61 @@ export function mountEmbedReviewUi(
   header.className = 'header';
   panel.append(header);
   const badge = appendTextElement(doc, header, 'span', 'badge');
-  const title = appendTextElement(doc, header, 'h2', 'title');
+  badge.hidden = true;
+  const title = appendTextElement(doc, header, 'h2', 'title', 'Review your capture');
   title.id = 'highlite-review-title';
-  appendTextElement(doc, title, 'span', '', 'Review your capture');
-  const description = appendTextElement(doc, header, 'p', 'description');
-  description.id = 'highlite-review-description';
-  const notice = appendTextElement(doc, header, 'p', 'notice');
-  notice.id = 'highlite-review-notice';
-  notice.hidden = true;
 
   const body = doc.createElement('div');
   body.className = 'body';
   panel.append(body);
-  const summary = appendTextElement(doc, body, 'p', 'summary');
   const framesList = appendTextElement(doc, body, 'ol', 'frames');
-  framesList.setAttribute('aria-label', 'Screenshots included in the ZIP');
+  framesList.setAttribute('aria-label', EMBED_REVIEW_FRAMES_COPY.label);
+  framesList.tabIndex = -1;
+  // The controls only appear when the row actually overflows; a lone or fitting
+  // set keeps the plain, scrollbar-free presentation.
+  const framesNav = appendTextElement(doc, body, 'div', 'frames-nav');
+  framesNav.hidden = true;
+  const previousButton = appendTextElement(
+    doc,
+    framesNav,
+    'button',
+    'rail-button',
+    EMBED_REVIEW_FRAMES_COPY.previous,
+  );
+  previousButton.type = 'button';
+  previousButton.setAttribute('aria-label', EMBED_REVIEW_FRAMES_COPY.previousLabel);
+  const nextButton = appendTextElement(
+    doc,
+    framesNav,
+    'button',
+    'rail-button',
+    EMBED_REVIEW_FRAMES_COPY.next,
+  );
+  nextButton.type = 'button';
+  nextButton.setAttribute('aria-label', EMBED_REVIEW_FRAMES_COPY.nextLabel);
   const empty = appendTextElement(doc, body, 'p', 'empty');
+  // Comments follow the previews (or the empty state) so the reviewer reads the
+  // evidence first. Tab order is still declared in `focusables`, not DOM order.
+  const commentsGroup = appendTextElement(doc, body, 'div', 'comments');
+  const commentsLabel = appendTextElement(
+    doc,
+    commentsGroup,
+    'label',
+    'comments-label',
+    EMBED_REVIEW_COMMENTS_COPY.label,
+  );
+  commentsLabel.htmlFor = 'highlite-review-comments';
+  const commentsInput = doc.createElement('textarea');
+  commentsInput.id = 'highlite-review-comments';
+  commentsInput.className = 'comments-input';
+  commentsInput.rows = 2;
+  commentsInput.maxLength = EMBED_REVIEW_COMMENTS_MAX_LENGTH;
+  // Keep the draft away from host autofill and spelling/grammar services.
+  commentsInput.autocomplete = 'off';
+  commentsInput.autocapitalize = 'off';
+  commentsInput.setAttribute('autocorrect', 'off');
+  commentsInput.spellcheck = false;
+  commentsGroup.append(commentsInput);
 
   const footer = doc.createElement('footer');
   footer.className = 'footer';
@@ -586,7 +773,6 @@ export function mountEmbedReviewUi(
   const status = appendTextElement(doc, footer, 'p', 'status');
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
-  appendTextElement(doc, footer, 'span', 'hint', 'Esc discards this capture');
   const actions = appendTextElement(doc, footer, 'div', 'actions');
   const discardButton = appendTextElement(doc, actions, 'button', 'secondary', 'Discard');
   discardButton.type = 'button';
@@ -602,7 +788,6 @@ export function mountEmbedReviewUi(
   let wasVisible = false;
   let previousFocus: HTMLElement | null = null;
   let framesKey = '';
-  let saved = false;
 
   const restoreFocus = (): void => {
     const target = previousFocus;
@@ -618,22 +803,108 @@ export function mountEmbedReviewUi(
 
   const updateStatus = (current: EmbedReviewState): void => {
     if (current.prepare === 'preparing') {
-      saved = false;
-      status.textContent = 'Preparing the ZIP on this device…';
+      status.textContent = 'Preparing ZIP…';
       status.removeAttribute('data-tone');
     } else if (current.prepare === 'failed') {
-      saved = false;
-      status.textContent = 'The ZIP could not be prepared. Try again, or discard this capture.';
-      status.setAttribute('data-tone', 'error');
-    } else if (current.downloadUrl) {
-      status.textContent = saved
-        ? 'ZIP saved to this device. Nothing was uploaded.'
-        : `ZIP ready. ${EMBED_REVIEW_COPY[current.variant].save} to keep it. Nothing is uploaded.`;
-      status.removeAttribute('data-tone');
-    } else {
       status.textContent = 'The ZIP could not be prepared.';
       status.setAttribute('data-tone', 'error');
+    } else {
+      status.textContent = '';
+      status.removeAttribute('data-tone');
     }
+  };
+
+  let railIndex = 0;
+
+  const frameCount = (): number => session.getState().frames.length;
+
+  const railOverflows = (): boolean => framesList.scrollWidth > framesList.clientWidth + 1;
+
+  /**
+   * Read the screenshot the rail is resting on. Layout numbers are unavailable in
+   * tests and before the first paint, so callers keep the last index instead.
+   */
+  const measureRailIndex = (): number | null => {
+    const items = [...framesList.children] as HTMLElement[];
+    if (items.length === 0) return null;
+    const maxScroll = Math.max(0, framesList.scrollWidth - framesList.clientWidth);
+    let nearest: number | null = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    items.forEach((item, index) => {
+      const left = item.offsetLeft;
+      const width = item.offsetWidth;
+      if (!Number.isFinite(left) || !Number.isFinite(width)) return;
+      // Compare against each item's snap position, clamped like the browser does
+      // at the first and last item where centering is not reachable.
+      const snap = Math.min(maxScroll, Math.max(0, left + width / 2 - framesList.clientWidth / 2));
+      const distance = Math.abs(snap - framesList.scrollLeft);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = index;
+      }
+    });
+    return nearest;
+  };
+
+  const scrollRailTo = (index: number): void => {
+    const item = framesList.children[index] as HTMLElement | undefined;
+    if (!item) return;
+    if (typeof item.scrollIntoView === 'function') {
+      item.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'center' });
+      return;
+    }
+    const centered = item.offsetLeft + item.offsetWidth / 2 - framesList.clientWidth / 2;
+    const maxScroll = Math.max(0, framesList.scrollWidth - framesList.clientWidth);
+    const left = Number.isFinite(centered) ? Math.min(maxScroll, Math.max(0, centered)) : 0;
+    if (typeof framesList.scrollTo === 'function') {
+      framesList.scrollTo({ left, behavior: 'auto' });
+    } else {
+      framesList.scrollLeft = left;
+    }
+  };
+
+  const syncRail = (): void => {
+    const overflows = railOverflows();
+    const count = frameCount();
+    railIndex = Math.min(Math.max(railIndex, 0), Math.max(count - 1, 0));
+    framesList.tabIndex = overflows ? 0 : -1;
+    framesNav.hidden = !overflows;
+    previousButton.disabled = !overflows || railIndex <= 0;
+    nextButton.disabled = !overflows || railIndex >= count - 1;
+  };
+
+  const stepRail = (delta: number): void => {
+    if (!railOverflows()) return;
+    const measured = measureRailIndex();
+    if (measured !== null) railIndex = measured;
+    const last = Math.max(frameCount() - 1, 0);
+    const target = Math.min(Math.max(railIndex + delta, 0), last);
+    if (target !== railIndex) {
+      railIndex = target;
+      scrollRailTo(target);
+    }
+    syncRail();
+  };
+
+  const onRailKeyDown = (event: KeyboardEvent): void => {
+    // Only the rail itself owns arrows; the comments textarea keeps native caret keys.
+    if (event.target !== framesList || !railOverflows()) return;
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      railIndex = event.key === 'Home' ? 0 : Math.max(frameCount() - 1, 0);
+      scrollRailTo(railIndex);
+      syncRail();
+      return;
+    }
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    stepRail(event.key === 'ArrowRight' ? 1 : -1);
+  };
+
+  const onRailScroll = (): void => {
+    const measured = measureRailIndex();
+    if (measured !== null) railIndex = measured;
+    syncRail();
   };
 
   const renderFrames = (current: EmbedReviewState): void => {
@@ -662,10 +933,15 @@ export function mountEmbedReviewUi(
       item.append(figure);
       framesList.append(item);
     }
+    railIndex = 0;
+    framesList.scrollLeft = 0;
   };
 
   const focusables = (): HTMLElement[] => {
-    const candidates: HTMLElement[] = [discardButton];
+    const candidates: HTMLElement[] = [];
+    // The rail and its controls join the dialog's tab loop only when it overflows.
+    if (!framesNav.hidden) candidates.push(framesList, previousButton, nextButton);
+    candidates.push(commentsInput, discardButton);
     if (!retryButton.hidden) candidates.push(retryButton);
     if (!saveLink.hidden) candidates.push(saveLink);
     return candidates;
@@ -702,32 +978,37 @@ export function mountEmbedReviewUi(
     }
   };
 
+  const onCommentsInput = (): void => {
+    session.setComments(commentsInput.value);
+  };
   const onDiscardClick = (): void => {
     void session.discard();
   };
   const onRetryClick = (): void => {
-    saved = false;
     session.retry();
   };
-  const onSaveClick = (event: Event): void => {
-    const current = session.getState();
-    if (!current.downloadUrl) {
-      event.preventDefault();
-      return;
-    }
-    saved = true;
-    updateStatus(current);
+  const onPreviousClick = (): void => {
+    stepRail(-1);
+  };
+  const onNextClick = (): void => {
+    stepRail(1);
   };
 
   doc.addEventListener('keydown', onKeyDown, true);
+  commentsInput.addEventListener('input', onCommentsInput);
   discardButton.addEventListener('click', onDiscardClick);
   retryButton.addEventListener('click', onRetryClick);
-  saveLink.addEventListener('click', onSaveClick);
+  framesList.addEventListener('keydown', onRailKeyDown);
+  framesList.addEventListener('scroll', onRailScroll, { passive: true });
+  previousButton.addEventListener('click', onPreviousClick);
+  nextButton.addEventListener('click', onNextClick);
 
   const render = (current: EmbedReviewState): void => {
     const opening = current.visible && !wasVisible;
     const closing = !current.visible && wasVisible;
     if (opening) previousFocus = (doc.activeElement as HTMLElement | null) ?? null;
+    // Clear a discarded draft from the DOM immediately, including while hidden.
+    if (commentsInput.value !== current.comments) commentsInput.value = current.comments;
     host.hidden = !current.visible;
     if (!current.visible) {
       if (closing) restoreFocus();
@@ -736,19 +1017,14 @@ export function mountEmbedReviewUi(
     }
 
     const copy = EMBED_REVIEW_COPY[current.variant];
-    badge.textContent = copy.badge;
-    badge.className = `badge ${current.variant}`;
-    description.textContent = copy.description;
-    notice.textContent = copy.notice;
-    notice.hidden = copy.notice.length === 0;
-    summary.textContent =
-      current.frames.length === 1
-        ? '1 screenshot included.'
-        : `${current.frames.length} screenshots included.`;
-    summary.hidden = current.frames.length === 0;
+    const badgeText = copy.badge;
+    badge.textContent = badgeText;
+    badge.className = badgeText ? `badge ${current.variant}` : 'badge';
+    badge.hidden = badgeText.length === 0;
     empty.textContent = EMBED_REVIEW_ZERO_FRAMES;
     empty.hidden = current.frames.length !== 0;
     renderFrames(current);
+    syncRail();
 
     saveLink.textContent = copy.save;
     saveLink.download = current.fileName;
@@ -780,15 +1056,26 @@ export function mountEmbedReviewUi(
     void session.discard();
   };
   pageWindow?.addEventListener('pagehide', onPageHide);
+  pageWindow?.addEventListener('resize', syncRail);
+  const ResizeObserverCtor = pageWindow?.ResizeObserver;
+  const railObserver = ResizeObserverCtor ? new ResizeObserverCtor(() => syncRail()) : null;
+  railObserver?.observe(framesList);
+  railObserver?.observe(panel);
 
   return {
     destroy() {
       unsubscribe();
+      railObserver?.disconnect();
       pageWindow?.removeEventListener('pagehide', onPageHide);
+      pageWindow?.removeEventListener('resize', syncRail);
       doc.removeEventListener('keydown', onKeyDown, true);
+      commentsInput.removeEventListener('input', onCommentsInput);
       discardButton.removeEventListener('click', onDiscardClick);
       retryButton.removeEventListener('click', onRetryClick);
-      saveLink.removeEventListener('click', onSaveClick);
+      framesList.removeEventListener('keydown', onRailKeyDown);
+      framesList.removeEventListener('scroll', onRailScroll);
+      previousButton.removeEventListener('click', onPreviousClick);
+      nextButton.removeEventListener('click', onNextClick);
       session.destroy();
       host.remove();
     },

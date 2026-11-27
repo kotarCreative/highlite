@@ -97,10 +97,21 @@ export interface HighliteManifest {
   captureWarnings: string[];
 }
 
+/**
+ * How a bundle was produced. `raw` is the SDK's own capture assembly; `compiled`
+ * records the compiler that produced it. Bundles without this field are treated
+ * as raw by readers that need to know, so existing custom processors stay valid.
+ */
+export type BundleProcessing =
+  | { kind: 'raw' }
+  | { kind: 'compiled'; compiler: { name: string; version: string } };
+
 export interface HighliteBundle {
   manifest: HighliteManifest;
   summary: string;
   files: Record<string, Blob>;
+  /** Optional for backwards compatibility with third-party processors. */
+  processing?: BundleProcessing;
 }
 
 export interface RawCapture {

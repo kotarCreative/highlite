@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHighlite } from '@highlite/sdk';
 import {
+  EMBED_METADATA_MAX_BYTES,
   EMBED_METADATA_MAX_ENTRIES,
+  EMBED_METADATA_MAX_KEY_LENGTH,
   EMBED_METADATA_MAX_VALUE_LENGTH,
   EMBED_SCRIPT_PATH,
   EMBED_V1_SCRIPT_PATH,
@@ -14,6 +17,26 @@ import {
 } from '../src/lib/embed';
 
 const KEY = `pk_${'a'.repeat(24)}`;
+
+function stubSdkBrowser(): void {
+  vi.stubGlobal('location', {
+    pathname: '/page',
+    href: 'https://embed.example.com/page',
+    origin: 'https://embed.example.com',
+  });
+  vi.stubGlobal('document', {
+    title: 'Embed test',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  vi.stubGlobal('window', {
+    innerWidth: 1_280,
+    innerHeight: 800,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  });
+  vi.stubGlobal('navigator', { userAgent: 'HighliteTest/1.0' });
+}
 
 describe('createEmbedSnippet', () => {
   it('defaults new snippets to v2 while keeping the installed v1 path served', () => {
@@ -180,3 +203,50 @@ describe('serializeEmbedMetadata', () => {
     expect(serializeEmbedMetadata({ z: 'last', a: 'first=yes' })).toBe('a=first=yes\nz=last');
   });
 });
+
+describe('SDK metadata contract bridge', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('accepts portal-max metadata through the SDK public metadata interface', async () => {
+    stubSdkBrowser();
+
+    // One portal-valid map at the key/value length bounds.
+    const maxKey = 'k'.repeat(EMBED_METADATA_MAX_KEY_LENGTH);
+    const maxValue = 'x'.repeat(EMBED_METADATA_MAX_VALUE_LENGTH);
+    const perEntryMax = { [maxKey]: maxValue };
+    expect(sanitizeEmbedMetadata(perEntryMax)).toEqual(perEntryMax);
+    await recordSdkMetadata(perEntryMax);
+
+    // Another portal-valid map at the entry-count bound and close to the byte bound.
+    const maxEntries = Object.fromEntries(
+      Array.from({ length: EMBED_METADATA_MAX_ENTRIES }, (_, index) => [
+        `k${index}`,
+        'x'.repeat(196),
+      ]),
+    );
+    expect(Object.keys(maxEntries)).toHaveLength(EMBED_METADATA_MAX_ENTRIES);
+    expect(sanitizeEmbedMetadata(maxEntries)).toEqual(maxEntries);
+    expect(serializedBytes(maxEntries)).toBeLessThanOrEqual(EMBED_METADATA_MAX_BYTES);
+    await recordSdkMetadata(maxEntries);
+  });
+});
+
+async function recordSdkMetadata(values: Record<string, string>): Promise<void> {
+  const controller = createHighlite({
+    ui: 'headless',
+    capture: { microphone: false, frames: 'none', interactions: false },
+  });
+
+  try {
+    await controller.start();
+    expect(() => controller.metadata('embed', values)).not.toThrow();
+  } finally {
+    await controller.destroy();
+  }
+}
+
+function serializedBytes(value: Record<string, string>): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}

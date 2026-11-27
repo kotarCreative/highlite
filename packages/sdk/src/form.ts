@@ -72,13 +72,6 @@ export interface SubmitPayload {
   submitterLabel?: string;
 }
 
-export interface CoalescedTextEdit {
-  key: string;
-  firstAtMs: number;
-  lastAtMs: number;
-  value: string;
-}
-
 /** Long values are bounded so a single paste cannot bloat the manifest/report. */
 export const MAX_FIELD_VALUE_LENGTH = 500;
 
@@ -489,51 +482,4 @@ export function submitPayload(
     ...(form.action ? { action: form.action } : {}),
     ...(submitterLabel ? { submitterLabel } : {}),
   };
-}
-
-/** Text fields are sampled, never logged keystroke by keystroke. */
-export class TextEditCoalescer {
-  readonly #maxWindowMs: number;
-  #pending: CoalescedTextEdit | undefined;
-
-  constructor(maxWindowMs = 2_000) {
-    this.#maxWindowMs = maxWindowMs;
-  }
-
-  get hasPending(): boolean {
-    return this.#pending !== undefined;
-  }
-
-  /**
-   * Add a sample. Returns the previous edit when it must be committed: the user moved
-   * to another field, or the edit has been open for the maximum window.
-   */
-  push(key: string, value: string, atMs: number): CoalescedTextEdit | undefined {
-    const pending = this.#pending;
-    if (!pending) {
-      this.#pending = { key, value, firstAtMs: atMs, lastAtMs: atMs };
-      return undefined;
-    }
-    if (pending.key !== key) {
-      this.#pending = { key, value, firstAtMs: atMs, lastAtMs: atMs };
-      return { ...pending };
-    }
-    pending.value = value;
-    pending.lastAtMs = atMs;
-    if (atMs - pending.firstAtMs >= this.#maxWindowMs) {
-      this.#pending = undefined;
-      return { ...pending };
-    }
-    return undefined;
-  }
-
-  flush(): CoalescedTextEdit | undefined {
-    const pending = this.#pending;
-    this.#pending = undefined;
-    return pending ? { ...pending } : undefined;
-  }
-
-  clear(): void {
-    this.#pending = undefined;
-  }
 }

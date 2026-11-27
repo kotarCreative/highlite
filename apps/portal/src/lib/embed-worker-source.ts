@@ -14,15 +14,16 @@
  *                           kind 1 renders input JSON + aux source bytes to PNG
  *   highlite_output_ptr(), highlite_output_len()
  *
+ * Every byte bound arrives with the request as the resolved
+ * EMBED_COMPILER_LIMITS object; the worker does not keep a second copy. The Rust
+ * ABI's own hard caps still apply on the far side of each allocator call.
+ *
  * Keep this file plain JavaScript inside the template string; it is evaluated
  * in a classic Worker without module resolution.
  */
 export const COMPILER_WORKER_SOURCE = String.raw`
 'use strict';
 
-var MAX_INPUT_BYTES = 8388608;
-var MAX_AUX_BYTES = 26214400;
-var MAX_OUTPUT_BYTES = 67108864;
 var wasmInstance = null;
 var loadPromise = null;
 
@@ -34,42 +35,53 @@ function isInteger(value) {
   return typeof value === 'number' && isFinite(value) && Math.floor(value) === value;
 }
 
+function limitValue(limits, name) {
+  var value = limits ? limits[name] : undefined;
+  if (!isInteger(value) || value <= 0) fail('Compiler limits are invalid.');
+  return value;
+}
+
 function memoryBytes(exports) {
   var memory = exports.memory;
   if (!memory || !memory.buffer) fail('Compiler module did not expose linear memory.');
   return memory.buffer.byteLength;
 }
 
-function checkRange(exports, ptr, len, maxLen) {
+function checkRange(exports, ptr, len) {
   var total = memoryBytes(exports);
   if (!isInteger(ptr) || ptr < 0) fail('Compiler returned an invalid pointer.');
   if (!isInteger(len) || len < 0) fail('Compiler returned an invalid length.');
-  if (len > maxLen) fail('Compiler output exceeded the browser safety limit.');
   if (ptr + len > total) fail('Compiler returned a range outside linear memory.');
 }
 
-function readOutput(exports) {
+function checkBytes(label, len, maxLen) {
+  if (!isInteger(len) || len < 0) fail(label + ' length is invalid.');
+  if (len > maxLen) fail(label + ' exceeded the browser safety limit.');
+}
+
+function readOutput(exports, maxLen) {
   var ptr = exports.highlite_output_ptr();
   var len = exports.highlite_output_len();
-  checkRange(exports, ptr, len, MAX_OUTPUT_BYTES);
+  checkRange(exports, ptr, len);
+  checkBytes('Compiler output', len, maxLen);
   if (len === 0) return new Uint8Array(0);
   return new Uint8Array(exports.memory.buffer, ptr, len).slice();
 }
 
 function allocate(exports, name, len, maxLen) {
-  if (len > maxLen) fail('Compiler input exceeded the browser safety limit.');
+  checkBytes('Compiler input', len, maxLen);
   var allocator = exports[name];
   if (typeof allocator !== 'function') fail('Compiler module is missing ' + name + '.');
   var ptr = allocator(len);
   if (len > 0 && ptr === 0) fail('Compiler could not allocate an input buffer.');
-  checkRange(exports, ptr, len, maxLen);
+  checkRange(exports, ptr, len);
   return ptr;
 }
 
 function diagnostic(exports) {
   try {
-    var bytes = readOutput(exports);
-    if (bytes.byteLength === 0 || bytes.byteLength > 4096) return '';
+    var bytes = readOutput(exports, 4096);
+    if (bytes.byteLength === 0) return '';
     return new TextDecoder().decode(bytes);
   } catch (_error) {
     return '';
@@ -83,11 +95,23 @@ function writeBytes(exports, name, bytes, maxLen) {
   }
 }
 
-function run(kind, inputBytes, auxBytes) {
+function run(kind, inputBytes, auxBytes, limits) {
   var exports = wasmInstance.exports;
-  writeBytes(exports, 'highlite_input', inputBytes, MAX_INPUT_BYTES);
+  var inputLimit;
+  var outputLimit;
+  var auxLimit = limitValue(limits, 'maxFrameSourceBytes');
+
+  if (kind === 0) {
+    inputLimit = limitValue(limits, 'maxCompileInputBytes');
+    outputLimit = limitValue(limits, 'maxCompiledOutputBytes');
+  } else {
+    inputLimit = limitValue(limits, 'maxRenderOptionsBytes');
+    outputLimit = limitValue(limits, 'maxRenderedFrameBytes');
+  }
+
+  writeBytes(exports, 'highlite_input', inputBytes, inputLimit);
   if (auxBytes && auxBytes.byteLength > 0) {
-    writeBytes(exports, 'highlite_aux', auxBytes, MAX_AUX_BYTES);
+    writeBytes(exports, 'highlite_aux', auxBytes, auxLimit);
   }
   var status = exports.highlite_run(kind);
   if (!isInteger(status) || status !== 0) {
@@ -100,7 +124,7 @@ function run(kind, inputBytes, auxBytes) {
         (detail ? ': ' + detail : '.'),
     );
   }
-  return readOutput(exports);
+  return readOutput(exports, outputLimit);
 }
 
 function ensureWasm(url) {
@@ -173,14 +197,16 @@ self.onmessage = function (event) {
   var task;
   if (data.type === 'compile') {
     task = ensureWasm(data.wasmUrl).then(function () {
-      var input = new TextEncoder().encode(String(data.input || ''));
-      return run(0, input, null);
+      if (typeof data.input !== 'string') fail('Compiler input is invalid.');
+      var input = new TextEncoder().encode(data.input);
+      return run(0, input, null, data.limits);
     });
   } else if (data.type === 'render') {
     task = ensureWasm(data.wasmUrl).then(function () {
-      var options = new TextEncoder().encode(String(data.options || ''));
-      var source = data.source instanceof Uint8Array ? data.source : new Uint8Array(0);
-      return run(1, options, source);
+      if (typeof data.options !== 'string') fail('Compiler render options are invalid.');
+      if (!(data.source instanceof Uint8Array)) fail('Compiler frame source is invalid.');
+      var options = new TextEncoder().encode(data.options);
+      return run(1, options, data.source, data.limits);
     });
   } else {
     respond(false, null, []);

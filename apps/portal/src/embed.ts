@@ -1,8 +1,8 @@
 import { createHighlite } from '@highlite/sdk';
+import { mountEmbedDownloadUi } from './lib/embed-download';
 import {
   currentEmbedScript,
   fetchEmbedConfig,
-  mountEmbedDownloadUi,
   startEmbedRuntime,
   warnEmbed,
 } from './lib/embed-runtime';

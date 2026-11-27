@@ -2,7 +2,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { createEmbedCompilerProcessor, type CompileRunner } from './embed-compiler';
+import {
+  createEmbedCompilerProcessor,
+  EMBED_COMPILER_LIMITS,
+  type CompileRunner,
+} from './embed-compiler';
 import { COMPILER_WORKER_SOURCE } from './embed-worker-source';
 
 const wasmPath = fileURLToPath(new URL('../../public/embed/compiler-v2.wasm', import.meta.url));
@@ -101,6 +105,7 @@ describe.skipIf(!wasmAvailable)('inline compiler worker source (real wasm)', () 
       id: 1,
       type: 'compile',
       wasmUrl,
+      limits: EMBED_COMPILER_LIMITS,
       input: readFileSync(fixturePath, 'utf8'),
     });
     expect(compiledReply.ok).toBe(true);
@@ -113,6 +118,7 @@ describe.skipIf(!wasmAvailable)('inline compiler worker source (real wasm)', () 
       id: 2,
       type: 'render',
       wasmUrl,
+      limits: EMBED_COMPILER_LIMITS,
       options: JSON.stringify({
         crop: null,
         annotations: [],
@@ -128,12 +134,117 @@ describe.skipIf(!wasmAvailable)('inline compiler worker source (real wasm)', () 
     expect(worker.fetchCount()).toBe(1);
   });
 
+  it('rejects a request without resolved limits instead of falling back to a second copy', async () => {
+    const worker = createWorkerHarness();
+    const reply = await worker.send({
+      id: 1,
+      type: 'compile',
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      input: '{}',
+    });
+
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toMatch(/limits are invalid/);
+  });
+
+  it('enforces the compile input and compiled output bounds from the resolved limits', async () => {
+    const worker = createWorkerHarness();
+    const wasmUrl = 'https://portal.example.com/embed/compiler-v2.wasm';
+    const fixture = readFileSync(fixturePath, 'utf8');
+
+    const inputReply = await worker.send({
+      id: 1,
+      type: 'compile',
+      wasmUrl,
+      limits: { ...EMBED_COMPILER_LIMITS, maxCompileInputBytes: 8 },
+      input: fixture,
+    });
+    expect(inputReply.ok).toBe(false);
+    expect(inputReply.error).toMatch(/safety limit/);
+
+    const outputReply = await worker.send({
+      id: 2,
+      type: 'compile',
+      wasmUrl,
+      limits: { ...EMBED_COMPILER_LIMITS, maxCompiledOutputBytes: 4 },
+      input: fixture,
+    });
+    expect(outputReply.ok).toBe(false);
+    expect(outputReply.error).toMatch(/Compiler output exceeded/);
+  });
+
+  it('enforces the render option, frame source, and rendered frame bounds', async () => {
+    const worker = createWorkerHarness();
+    const wasmUrl = 'https://portal.example.com/embed/compiler-v2.wasm';
+    const options = JSON.stringify({
+      crop: null,
+      annotations: [],
+      viewport: { x: 0, y: 0, width: 100, height: 100 },
+      atMs: 0,
+    });
+
+    const optionsReply = await worker.send({
+      id: 1,
+      type: 'render',
+      wasmUrl,
+      limits: { ...EMBED_COMPILER_LIMITS, maxRenderOptionsBytes: 1 },
+      options,
+      source: ONE_PIXEL_PNG,
+    });
+    expect(optionsReply.ok).toBe(false);
+    expect(optionsReply.error).toMatch(/safety limit/);
+
+    const sourceReply = await worker.send({
+      id: 2,
+      type: 'render',
+      wasmUrl,
+      limits: { ...EMBED_COMPILER_LIMITS, maxFrameSourceBytes: 8 },
+      options,
+      source: ONE_PIXEL_PNG,
+    });
+    expect(sourceReply.ok).toBe(false);
+    expect(sourceReply.error).toMatch(/safety limit/);
+
+    const frameReply = await worker.send({
+      id: 3,
+      type: 'render',
+      wasmUrl,
+      limits: { ...EMBED_COMPILER_LIMITS, maxRenderedFrameBytes: 4 },
+      options,
+      source: ONE_PIXEL_PNG,
+    });
+    expect(frameReply.ok).toBe(false);
+    expect(frameReply.error).toMatch(/Compiler output exceeded/);
+
+    expect(worker.fetchCount()).toBe(1);
+  });
+
+  it('rejects a render without a frame source instead of rendering empty bytes', async () => {
+    const worker = createWorkerHarness();
+    const reply = await worker.send({
+      id: 1,
+      type: 'render',
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      limits: EMBED_COMPILER_LIMITS,
+      options: JSON.stringify({
+        crop: null,
+        annotations: [],
+        viewport: { x: 0, y: 0, width: 100, height: 100 },
+        atMs: 0,
+      }),
+    });
+
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toMatch(/frame source is invalid/);
+  });
+
   it('reports a compiler status as an error instead of returning it as output', async () => {
     const worker = createWorkerHarness();
     const reply = await worker.send({
       id: 1,
       type: 'compile',
       wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      limits: EMBED_COMPILER_LIMITS,
       input: 'not valid CompileInput JSON',
     });
 
@@ -152,16 +263,18 @@ describe.skipIf(!wasmAvailable)('inline compiler worker source (real wasm)', () 
           id: nextId++,
           type: 'compile',
           wasmUrl,
+          limits: EMBED_COMPILER_LIMITS,
           input: inputJson,
         });
         if (!reply.ok) throw new Error(reply.error ?? 'compile failed');
-        return JSON.parse(new TextDecoder().decode(reply.payload as Uint8Array));
+        return reply.payload as Uint8Array;
       },
       async renderFrame(optionsJson, source) {
         const reply = await worker.send({
           id: nextId++,
           type: 'render',
           wasmUrl,
+          limits: EMBED_COMPILER_LIMITS,
           options: optionsJson,
           source,
         });
@@ -204,6 +317,12 @@ describe.skipIf(!wasmAvailable)('inline compiler worker source (real wasm)', () 
     ]);
     expect(bundle.summary.length).toBeGreaterThan(0);
     expect(bundle.manifest.artifacts.contactSheet).toBeUndefined();
+    expect(
+      (bundle as typeof bundle & { processing?: { kind: string; compiler: unknown } }).processing,
+    ).toEqual({
+      kind: 'compiled',
+      compiler: { name: 'highlite-compiler', version: '0.1.0' },
+    });
     expect(worker.fetchCount()).toBe(1);
   });
 });

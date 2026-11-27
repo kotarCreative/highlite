@@ -28,15 +28,19 @@ import {
   readableTextExcerpt,
   submitPayload,
   textEditPayload,
-  TextEditCoalescer,
   type FieldClassification,
 } from './form';
 import { DisplayMediaFrameProvider } from './frame-provider';
+import { InteractionRecorder, type CoalescedTextEdit } from './interaction-recorder';
+import { MetadataWriter } from './metadata';
 import { CaptureToolbar, type PermissionDecision, type PermissionRequest } from './toolbar';
+
+export { MetadataValidationError, decodeMetadataValue } from './metadata';
 
 export type {
   Annotation,
   AnnotationKind,
+  BundleProcessing,
   FrameProvider,
   HighliteBundle,
   HighliteManifest,
@@ -95,6 +99,19 @@ export interface RelayUploadResult {
   summary?: string;
 }
 
+export interface HighliteExportOptions {
+  download?: boolean;
+  /**
+   * Root-level files to add to this export only. Names must be plain file names
+   * (no paths) and must not collide, case-insensitively, with each other, the
+   * SDK-generated archive entries, or any bundle file or directory.
+   *
+   * Extra files stay out of the bundle, capture manifest, summary, relay upload,
+   * and every other export.
+   */
+  extraFiles?: Readonly<Record<string, Blob>>;
+}
+
 export interface HighliteEvents {
   ready: { sessionId: string };
   'recording-started': { sessionId: string; microphone: 'active' | 'denied' | 'disabled' };
@@ -121,10 +138,21 @@ export interface HighliteController {
   cancel(): Promise<void>;
   mark(label?: string): Promise<void>;
   context(scope: string, value: string): void;
+  /**
+   * Record bounded, lossless metadata scoped to the session. Each scope/key pair may
+   * be written once per session: repeating it throws `MetadataValidationError` because
+   * the legacy wire reader concatenates all chunks for a key. Keys and scopes that were
+   * not written yet remain available. The whole map is validated and checked before
+   * anything is recorded, so invalid or duplicate input writes nothing.
+   *
+   * These bounds are SDK wire limits; portal or product policy must fit inside them.
+   * Values are emitted as legacy-compatible `key=<encoded>` context events.
+   */
+  metadata(scope: string, values: Readonly<Record<string, string>>): void;
   registerTarget(selector: string, metadata: Record<string, string | number | boolean>): () => void;
   on<K extends HighliteEventName>(event: K, handler: HighliteEventHandler<K>): this;
   off<K extends HighliteEventName>(event: K, handler: HighliteEventHandler<K>): this;
-  export(options?: { download?: boolean }): Promise<Blob>;
+  export(options?: HighliteExportOptions): Promise<Blob>;
   /** Release a stopped session's in-memory capture. It cannot be exported afterwards. */
   discard(): Promise<void>;
   upload(): Promise<RelayUploadResult>;
@@ -143,20 +171,6 @@ type MicrophoneState = 'active' | 'denied' | 'disabled';
 
 interface PermissionStep extends Omit<PermissionRequest, 'step' | 'total'> {
   waitingMessage: string;
-}
-
-/**
- * A submit-control click is held until the current task finishes. If the browser fires
- * `submit`, the click is redundant; if validation or a click handler blocks submission,
- * the click is the only evidence of the failed attempt.
- */
-interface PendingSubmitClick {
-  form: HTMLFormElement;
-  target: Target | undefined;
-  button: number;
-  x: number;
-  y: number;
-  timer: number;
 }
 
 const MICROPHONE_PERMISSION: PermissionStep = {
@@ -194,7 +208,12 @@ const DEFAULT_REDACT_SELECTORS = [
   'input[type="password"]',
 ];
 
-const FORM_EDIT_IDLE_MS = 500;
+interface DeferredClick {
+  target: Target | undefined;
+  button: number;
+  x: number;
+  y: number;
+}
 
 function createId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
@@ -207,6 +226,81 @@ function safeMessage(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+const SDK_ARCHIVE_PATHS = [
+  'manifest.json',
+  'summary.md',
+  'web/interactions.json',
+  'web/targets.json',
+  'web/annotations.json',
+] as const;
+
+function validateExtraFileName(name: string): void {
+  if (name.length === 0) {
+    throw new TypeError('Extra file names must not be empty.');
+  }
+  if (name === '.' || name === '..') {
+    throw new TypeError(`Extra file name "${name}" is not a file name.`);
+  }
+  if (name.trim() !== name) {
+    throw new TypeError('Extra file names must not start or end with whitespace.');
+  }
+  if (name.includes('/') || name.includes('\\')) {
+    throw new TypeError(`Extra file name "${name}" must be a plain file name at the archive root.`);
+  }
+  for (const character of name) {
+    const code = character.codePointAt(0)!;
+    if (code <= 0x1f || code === 0x7f) {
+      throw new TypeError('Extra file names must not contain control characters.');
+    }
+  }
+}
+
+/**
+ * Every generated entry, bundle file, and bundle directory that an extra root-level
+ * file could overwrite. Paths are compared case-insensitively to match common ZIP
+ * readers and to prevent names from differing only by case.
+ */
+function archiveEntryConflicts(bundle: HighliteBundle): Set<string> {
+  const conflicts = new Set<string>();
+  for (const path of [...SDK_ARCHIVE_PATHS, ...Object.keys(bundle.files)]) {
+    const segments = path.split(/[\\/]+/).filter(Boolean);
+    for (let index = 1; index <= segments.length; index += 1) {
+      conflicts.add(segments.slice(0, index).join('/').toLowerCase());
+    }
+  }
+  return conflicts;
+}
+
+function collectExtraFiles(
+  bundle: HighliteBundle,
+  extraFiles: Readonly<Record<string, Blob>> | undefined,
+): Array<readonly [string, Blob]> {
+  if (extraFiles === undefined) return [];
+  if (!isRecord(extraFiles) || Array.isArray(extraFiles)) {
+    throw new TypeError('extraFiles must be a record of file names to Blobs.');
+  }
+
+  const conflicts = archiveEntryConflicts(bundle);
+  const names = new Set<string>();
+  const entries: Array<readonly [string, Blob]> = [];
+  for (const [name, blob] of Object.entries(extraFiles)) {
+    validateExtraFileName(name);
+    const key = name.toLowerCase();
+    if (names.has(key)) {
+      throw new Error(`Extra file name "${name}" is duplicated.`);
+    }
+    if (conflicts.has(key)) {
+      throw new Error(`Extra file name "${name}" conflicts with an existing archive entry.`);
+    }
+    if (typeof Blob === 'undefined' || !(blob instanceof Blob)) {
+      throw new TypeError(`Extra file "${name}" must be a Blob.`);
+    }
+    names.add(key);
+    entries.push([name, blob]);
+  }
+  return entries;
 }
 
 function textExcerpt(value: string | null | undefined): string | undefined {
@@ -259,9 +353,13 @@ class Highlite implements HighliteController {
   readonly #audioChunks: Blob[] = [];
   readonly #pendingCaptures = new Set<Promise<void>>();
   readonly #interactionTimers = new Set<number>();
-  readonly #pendingSubmitClicks = new Set<PendingSubmitClick>();
-  readonly #textEdits = new TextEditCoalescer();
+  readonly #interactions = new InteractionRecorder<HTMLFormElement, DeferredClick>({
+    recordClick: (click) => this.#recordClickAction(click.target, click.button, click.x, click.y),
+    recordTextEdit: (edit: CoalescedTextEdit) => this.#recordTextEdit(edit),
+    isRecording: () => this.#state === 'recording',
+  });
   readonly #formFields = new Map<string, FieldClassification>();
+  readonly #metadata = new MetadataWriter();
   readonly #keyframeOrder = new Map<string, number>();
   readonly #frameEndUnsubscribe: (() => void) | undefined;
   #toolbar: CaptureToolbar | undefined;
@@ -279,7 +377,6 @@ class Highlite implements HighliteController {
   #startPromise: Promise<void> | undefined;
   #interactionAttached = false;
   #scrollTimer: number | undefined;
-  #formEditTimer: number | undefined;
   #lastTargetId: string | undefined;
   #lastUrl = '';
   #routeUnsubscribe: (() => void) | undefined;
@@ -388,8 +485,9 @@ class Highlite implements HighliteController {
     this.#audioChunks.length = 0;
     this.#pendingCaptures.clear();
     this.#interactionTimers.clear();
-    this.#textEdits.clear();
+    this.#interactions.clear();
     this.#formFields.clear();
+    this.#metadata.reset();
     this.#keyframeOrder.clear();
     this.#toolbar?.clearAnnotations();
   }
@@ -453,11 +551,21 @@ class Highlite implements HighliteController {
     try {
       bundle = this.#options.processor
         ? await this.#options.processor.process({ manifest, files: { ...this.#files } })
-        : { manifest, summary: buildSummary(manifest), files: { ...this.#files } };
+        : {
+            manifest,
+            summary: buildSummary(manifest),
+            files: { ...this.#files },
+            processing: { kind: 'raw' },
+          };
     } catch (error) {
       this.#addWarning(`Configured processor failed: ${safeMessage(error)}`);
       manifest.captureWarnings = [...this.#warnings];
-      bundle = { manifest, summary: buildSummary(manifest), files: { ...this.#files } };
+      bundle = {
+        manifest,
+        summary: buildSummary(manifest),
+        files: { ...this.#files },
+        processing: { kind: 'raw' },
+      };
       this.#emit('error', {
         error,
         message: 'Processor failed; a local bundle was assembled instead.',
@@ -537,6 +645,24 @@ class Highlite implements HighliteController {
     });
   }
 
+  metadata(scope: string, values: Readonly<Record<string, string>>): void {
+    this.#assertRecording();
+    // The session writer validates the scope and the whole map before flushing held
+    // interactions or recording anything, so invalid or duplicate input cannot leave a
+    // partial set or reorder earlier actions.
+    this.#metadata.record(
+      scope,
+      values,
+      (normalizedScope, value) => {
+        this.#timeline!.record('context', { scope: normalizedScope, value });
+      },
+      () => {
+        this.#flushPendingSubmitClicks();
+        this.#flushTextEdit();
+      },
+    );
+  }
+
   registerTarget(
     selector: string,
     metadata: Record<string, string | number | boolean>,
@@ -568,9 +694,9 @@ class Highlite implements HighliteController {
     return this;
   }
 
-  async export(options: { download?: boolean } = {}): Promise<Blob> {
+  async export(options: HighliteExportOptions = {}): Promise<Blob> {
     if (!this.#bundle) throw new Error('Stop Highlite before exporting its bundle.');
-    const archive = await this.#createArchive(this.#bundle);
+    const archive = await this.#createArchive(this.#bundle, options.extraFiles);
 
     if (options.download !== false) {
       const url = URL.createObjectURL(archive);
@@ -673,7 +799,12 @@ class Highlite implements HighliteController {
     }
   }
 
-  async #createArchive(bundle: HighliteBundle): Promise<Blob> {
+  async #createArchive(
+    bundle: HighliteBundle,
+    extraFiles?: Readonly<Record<string, Blob>>,
+  ): Promise<Blob> {
+    // Validate every name and collision before creating the ZIP or touching files.
+    const extras = collectExtraFiles(bundle, extraFiles);
     const zip = new JSZip();
     zip.file('manifest.json', JSON.stringify(bundle.manifest, null, 2));
     zip.file('summary.md', bundle.summary);
@@ -681,6 +812,7 @@ class Highlite implements HighliteController {
     zip.file('web/targets.json', JSON.stringify(bundle.manifest.targets, null, 2));
     zip.file('web/annotations.json', JSON.stringify(bundle.manifest.annotations, null, 2));
     for (const [path, blob] of Object.entries(bundle.files)) zip.file(path, blob);
+    for (const [name, blob] of extras) zip.file(name, blob);
     return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
   }
 
@@ -997,47 +1129,22 @@ class Highlite implements HighliteController {
   }
 
   #deferSubmitClick(form: HTMLFormElement, control: Element, event: MouseEvent): void {
-    // Commit preceding text before the click, but do not record the click yet: a
-    // synchronous `submit` event makes it redundant, while no submit means the click is
-    // the only evidence that the attempt failed.
-    this.#flushTextEdit();
-    const pending: PendingSubmitClick = {
-      form,
+    // The recorder commits preceding text before holding the click. A synchronous
+    // `submit` event makes the click redundant; otherwise it records the failed attempt.
+    this.#interactions.deferSubmitClick(form, {
       target: this.#resolveTarget(control),
       button: event.button,
       x: Math.round(event.clientX),
       y: Math.round(event.clientY),
-      timer: 0,
-    };
-    pending.timer = window.setTimeout(() => {
-      this.#pendingSubmitClicks.delete(pending);
-      if (this.#state !== 'recording') return;
-      this.#recordClickAction(pending.target, pending.button, pending.x, pending.y);
-    }, 0);
-    this.#pendingSubmitClicks.add(pending);
+    });
   }
 
   #flushPendingSubmitClicks(): void {
-    for (const pending of this.#pendingSubmitClicks) {
-      window.clearTimeout(pending.timer);
-      this.#pendingSubmitClicks.delete(pending);
-      this.#recordClickAction(pending.target, pending.button, pending.x, pending.y);
-    }
-  }
-
-  #clearPendingSubmitClicks(): void {
-    for (const pending of this.#pendingSubmitClicks) window.clearTimeout(pending.timer);
-    this.#pendingSubmitClicks.clear();
+    this.#interactions.flushSubmitClicks();
   }
 
   #cancelPendingSubmitClick(form: HTMLFormElement): void {
-    let latest: PendingSubmitClick | undefined;
-    for (const pending of this.#pendingSubmitClicks) {
-      if (pending.form === form) latest = pending;
-    }
-    if (!latest) return;
-    window.clearTimeout(latest.timer);
-    this.#pendingSubmitClicks.delete(latest);
+    this.#interactions.cancelSubmitClick(form);
   }
 
   #submitFormForControl(control: Element): HTMLFormElement | undefined {
@@ -1067,9 +1174,7 @@ class Highlite implements HighliteController {
 
     this.#lastTargetId = field.target.id;
     const value = this.#fieldValue(host);
-    const committed = this.#textEdits.push(field.target.id, value, this.#timeline.now());
-    if (committed) this.#recordTextEdit(committed);
-    this.#scheduleTextEditFlush();
+    this.#interactions.pushTextEdit(field.target.id, value, this.#timeline.now());
   }
 
   #captureChange(event: Event): void {
@@ -1223,25 +1328,8 @@ class Highlite implements HighliteController {
     this.#timeline.record('input', textEditPayload(classification, edit.value), edit.key);
   }
 
-  #scheduleTextEditFlush(): void {
-    if (this.#formEditTimer !== undefined) window.clearTimeout(this.#formEditTimer);
-    this.#formEditTimer = window.setTimeout(() => {
-      this.#formEditTimer = undefined;
-      this.#flushTextEdit();
-    }, FORM_EDIT_IDLE_MS);
-  }
-
   #flushTextEdit(): void {
-    if (this.#formEditTimer !== undefined) {
-      window.clearTimeout(this.#formEditTimer);
-      this.#formEditTimer = undefined;
-    }
-    if (this.#state !== 'recording') {
-      this.#textEdits.clear();
-      return;
-    }
-    const edit = this.#textEdits.flush();
-    if (edit) this.#recordTextEdit(edit);
+    this.#interactions.flushTextEdit();
   }
 
   #redactSelectors(): string[] {
@@ -1510,16 +1598,11 @@ class Highlite implements HighliteController {
   }
 
   #removeInteractionListeners(): void {
-    this.#clearPendingSubmitClicks();
+    this.#interactions.clear();
     if (this.#scrollTimer !== undefined) {
       window.clearTimeout(this.#scrollTimer);
       this.#scrollTimer = undefined;
     }
-    if (this.#formEditTimer !== undefined) {
-      window.clearTimeout(this.#formEditTimer);
-      this.#formEditTimer = undefined;
-    }
-    this.#textEdits.clear();
     this.#formFields.clear();
     for (const timer of this.#interactionTimers) window.clearTimeout(timer);
     this.#interactionTimers.clear();

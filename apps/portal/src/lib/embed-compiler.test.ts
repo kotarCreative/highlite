@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HighliteManifest } from '@highlite/sdk';
 import {
   createEmbedCompilerProcessor,
+  EMBED_COMPILER_LIMITS,
   EmbedCompileError,
   type CompileRunner,
   type CompiledBundleJson,
+  type CompiledProcessingMarker,
+  type EmbedCompilerLimits,
   type RawCaptureInput,
 } from './embed-compiler';
 import { createEmbedCompileStatusStore } from './embed-compile-status';
@@ -118,7 +121,26 @@ function createCompiled(paths = ['frames/0001.png', 'frames/0002.png']): Compile
     report: { schemaVersion: '0.1.0', actions: [] },
     summary: '# Compiled handoff\n',
     warnings: [],
+    provenance: {
+      compiler: { name: 'highlite-compiler', version: '0.1.0' },
+      compiledAt: '2026-01-01T00:00:00.000Z',
+      options: {
+        maxKeyframes: 24,
+        minGapMs: 500,
+        clauseGapMs: 1500,
+        crop: true,
+        coverage: true,
+        speechCues: true,
+        cueWindowMs: 1200,
+      },
+    },
   };
+}
+
+const textEncoder = new TextEncoder();
+
+function encodeCompiled(bundle: unknown = createCompiled()): Uint8Array {
+  return textEncoder.encode(JSON.stringify(bundle));
 }
 
 interface FakeRunner {
@@ -131,11 +153,15 @@ interface FakeRunner {
 function createFakeRunner(
   options: {
     bundle?: unknown;
+    bytes?: Uint8Array;
     render?: Uint8Array;
-    compile?: (input: string, signal: AbortSignal) => Promise<unknown>;
+    compile?: (input: string, signal: AbortSignal) => Promise<Uint8Array>;
   } = {},
 ): FakeRunner {
-  const compile = vi.fn(options.compile ?? (async () => options.bundle ?? createCompiled()));
+  const compile = vi.fn(
+    options.compile ??
+      (async () => options.bytes ?? encodeCompiled(options.bundle ?? createCompiled())),
+  );
   const renderFrame = vi.fn(async () => options.render ?? KEY_PNG);
   const dispose = vi.fn();
   return {
@@ -153,7 +179,7 @@ afterEach(() => {
 describe('createEmbedCompilerProcessor', () => {
   it('starts the runner lazily once and renders only selected keyframes', async () => {
     const fake = createFakeRunner();
-    const createRunner = vi.fn(() => fake.runner);
+    const createRunner = vi.fn((_wasmUrl: string, _limits: EmbedCompilerLimits) => fake.runner);
     const statuses: string[] = [];
     const processor = createEmbedCompilerProcessor({
       wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
@@ -202,6 +228,17 @@ describe('createEmbedCompilerProcessor', () => {
     expect(bundle.manifest.artifacts.audio).toBe('audio.webm');
     expect(bundle.manifest.artifacts.contactSheet).toBeUndefined();
     expect((bundle.files['analysis.json'] as Blob).type).toContain('application/json');
+
+    const resolvedLimits = createRunner.mock.calls[0]![1] as typeof EMBED_COMPILER_LIMITS;
+    expect(Object.isFrozen(resolvedLimits)).toBe(true);
+    expect(resolvedLimits).toEqual(EMBED_COMPILER_LIMITS);
+
+    const processing = (bundle as typeof bundle & { processing?: CompiledProcessingMarker })
+      .processing;
+    expect(processing).toEqual({
+      kind: 'compiled',
+      compiler: { name: 'highlite-compiler', version: '0.1.0' },
+    });
   });
 
   it('keeps every selected frame path safe and does not include unselected frames', async () => {
@@ -234,6 +271,32 @@ describe('createEmbedCompilerProcessor', () => {
     expect(bundle.manifest.artifacts.audio).toBeUndefined();
     expect(Object.keys(bundle.files)).not.toContain('audio.webm');
   });
+
+  it.each(['comments.txt', 'Comments.txt'])(
+    'renames a media artifact reserved for reviewer comments (%s)',
+    async (path) => {
+      const capture = createCapture();
+      capture.files[path] = new Blob(['audio']);
+      const fake = createFakeRunner({
+        compile: async () => {
+          const bundle = createCompiled();
+          bundle.manifest.artifacts.audio = path;
+          return encodeCompiled(bundle);
+        },
+      });
+      const processor = createEmbedCompilerProcessor({
+        wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+        createRunner: () => fake.runner,
+      });
+
+      const bundle = await processor.process(capture);
+
+      expect(bundle.manifest.artifacts.audio).toBe('audio.txt');
+      expect(Object.keys(bundle.files)).toContain('audio.txt');
+      expect(Object.keys(bundle.files)).not.toContain(path);
+      expect(Object.keys(bundle.files)).not.toContain('comments.txt');
+    },
+  );
 
   it('fails closed when a selected frame is missing and still disposes the runner', async () => {
     const capture = createCapture();
@@ -275,7 +338,7 @@ describe('createEmbedCompilerProcessor', () => {
 
   it('times out a hung compile, reports failure, and disposes the runner', async () => {
     const fake = createFakeRunner({
-      compile: () => new Promise(() => {}),
+      compile: () => new Promise<Uint8Array>(() => {}),
     });
     const processor = createEmbedCompilerProcessor({
       wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
@@ -292,7 +355,7 @@ describe('createEmbedCompilerProcessor', () => {
     const fake = createFakeRunner({
       compile: async () => {
         await new Promise((resolve) => setTimeout(resolve, 40_000));
-        return createCompiled();
+        return encodeCompiled();
       },
     });
     fake.renderFrame.mockImplementation(async () => {
@@ -332,6 +395,136 @@ describe('createEmbedCompilerProcessor', () => {
         limits: { frameTimeoutMs: Number.NaN },
       }),
     ).toThrow(/positive/);
+  });
+
+  it('requires positive byte and frame limits', () => {
+    const fake = createFakeRunner();
+    expect(() =>
+      createEmbedCompilerProcessor({
+        wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+        createRunner: () => fake.runner,
+        limits: { maxCompiledOutputBytes: 0 },
+      }),
+    ).toThrow(/positive integer/);
+    expect(() =>
+      createEmbedCompilerProcessor({
+        wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+        createRunner: () => fake.runner,
+        limits: { maxFrameSourceBytes: 12.5 },
+      }),
+    ).toThrow(/positive integer/);
+    expect(() =>
+      createEmbedCompilerProcessor({
+        wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+        createRunner: () => fake.runner,
+        limits: { maxSelectedFrames: 0 },
+      }),
+    ).toThrow(/positive integer/);
+  });
+
+  it('enforces the compile input bound before creating a runner', async () => {
+    const fake = createFakeRunner();
+    const createRunner = vi.fn(() => fake.runner);
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      createRunner,
+      limits: { maxCompileInputBytes: 1 },
+    });
+
+    await expect(processor.process(createCapture())).rejects.toThrow(/limit/);
+    expect(createRunner).not.toHaveBeenCalled();
+  });
+
+  it('checks compiled output size before decoding or parsing, for any runner', async () => {
+    // Non-JSON bytes prove the size check wins over a decode/parse error.
+    const fake = createFakeRunner({ bytes: new Uint8Array(16) });
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      createRunner: () => fake.runner,
+      limits: { maxCompiledOutputBytes: 8 },
+    });
+
+    await expect(processor.process(createCapture())).rejects.toThrow(/compiled bundle output/);
+    expect(fake.renderFrame).not.toHaveBeenCalled();
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a runner result that is not raw bytes', async () => {
+    const fake = createFakeRunner({
+      compile: async () => ({ summary: 'not bytes' }) as unknown as Uint8Array,
+    });
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      createRunner: () => fake.runner,
+    });
+
+    await expect(processor.process(createCapture())).rejects.toThrow(/invalid response/);
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when compiled provenance has no compiler identity', async () => {
+    const fake = createFakeRunner({
+      compile: async () => {
+        const bundle = createCompiled() as CompiledBundleJson & { provenance?: unknown };
+        delete bundle.provenance;
+        return encodeCompiled(bundle);
+      },
+    });
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      createRunner: () => fake.runner,
+    });
+
+    await expect(processor.process(createCapture())).rejects.toThrow(/identity/);
+    expect(fake.renderFrame).not.toHaveBeenCalled();
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an empty compiler name or version from provenance', async () => {
+    for (const provenance of [
+      { compiler: { name: '', version: '0.1.0' } },
+      { compiler: { name: 'highlite-compiler', version: '' } },
+    ]) {
+      const fake = createFakeRunner({
+        compile: async () => {
+          const bundle = createCompiled();
+          (bundle as Record<string, unknown>).provenance = provenance;
+          return encodeCompiled(bundle);
+        },
+      });
+      const processor = createEmbedCompilerProcessor({
+        wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+        createRunner: () => fake.runner,
+      });
+
+      await expect(processor.process(createCapture())).rejects.toThrow(/invalid compiler/);
+      expect(fake.dispose).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('enforces render option bounds before rendering', async () => {
+    const fake = createFakeRunner();
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      createRunner: () => fake.runner,
+      limits: { maxRenderOptionsBytes: 1 },
+    });
+
+    await expect(processor.process(createCapture())).rejects.toThrow(/limit/);
+    expect(fake.renderFrame).not.toHaveBeenCalled();
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces rendered frame bounds', async () => {
+    const fake = createFakeRunner();
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      createRunner: () => fake.runner,
+      limits: { maxRenderedFrameBytes: 1 },
+    });
+
+    await expect(processor.process(createCapture())).rejects.toThrow(/limit/);
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
   });
 
   it('enforces frame source bounds before sending bytes to the runner', async () => {

@@ -138,8 +138,9 @@ export function parseEmbedConfigResponse(value: unknown): EmbedConfig | null {
 }
 
 /**
- * Stable text form used when the installed SDK only accepts scalar context
- * values. Entries stay one per line, matching the portal's metadata editor.
+ * Stable one-entry-per-line `key=value` form for the portal's metadata editor.
+ * This is a presentation helper only: the embed runtime passes the validated map
+ * to the SDK's `metadata(scope, values)` API instead of encoding it here.
  */
 export function serializeEmbedMetadata(metadata: Record<string, string>): string {
   return Object.keys(metadata)

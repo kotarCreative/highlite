@@ -1,6 +1,6 @@
 /**
  * Small observable status value shared by the v2 embed's on-device compiler
- * processor and its download UI. It is deliberately framework-free: the SDK
+ * processor and its review overlay. It is deliberately framework-free: the SDK
  * processor writes the status, the embed UI subscribes, and tests can inspect
  * it directly.
  */

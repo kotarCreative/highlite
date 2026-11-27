@@ -1,4 +1,4 @@
-import type { HighliteBundle, HighliteManifest, Processor } from '@highlite/sdk';
+import type { BundleProcessing, HighliteBundle, HighliteManifest, Processor } from '@highlite/sdk';
 import {
   EMBED_COMPILE_MESSAGES,
   renderingStatus,
@@ -9,8 +9,11 @@ import { COMPILER_WORKER_SOURCE } from './embed-worker-source';
 /**
  * Bounded, non-negotiable limits for the browser compiler. They protect the
  * host page from a malformed capture, a runaway Rust build, or a worker that
- * never answers. The coordinator validates inputs before transfer; the worker
- * validates pointers and outputs again on the other side.
+ * never answers. This object is the single owner of every byte, frame, and
+ * timeout bound: the processor validates inputs and the compiled result, and
+ * passes the same resolved object to the runner and its worker. The Rust ABI's
+ * own hard caps stay in `crates/highlite-compiler-wasm` and are not restated
+ * here.
  */
 export interface EmbedCompilerLimits {
   maxCompileInputBytes: number;
@@ -90,17 +93,27 @@ export interface RenderFrameRequestJson {
 }
 
 /**
- * Low-width transport seam. The processor owns serialization and bounds; a
- * runner only moves strings/bytes across a worker boundary. Tests inject a
- * runner, so the real wasm ABI can be swapped without testing through a worker.
+ * Marks a fully successful browser-compiled result. The shape mirrors the SDK's
+ * optional `HighliteBundle.processing` union. A processor sets `kind:
+ * 'compiled'` only after every selected frame rendered; a failure never returns
+ * a bundle, so a raw SDK bundle can never be relabeled here.
+ */
+export type CompiledProcessingMarker = Extract<BundleProcessing, { kind: 'compiled' }>;
+
+/**
+ * Low-width transport seam. A runner moves raw bytes across a worker boundary;
+ * it never decodes or parses compiler output. The processor owns serialization,
+ * every limit check, and output mapping, so replacing the runner cannot bypass
+ * them.
  */
 export interface CompileRunner {
-  compile(inputJson: string, signal: AbortSignal): Promise<unknown>;
+  compile(inputJson: string, signal: AbortSignal): Promise<Uint8Array>;
   renderFrame(optionsJson: string, source: Uint8Array, signal: AbortSignal): Promise<Uint8Array>;
   dispose(): void;
 }
 
-export type CompileRunnerFactory = (wasmUrl: string) => CompileRunner;
+/** The resolved limits are passed to every runner, including the default worker. */
+export type CompileRunnerFactory = (wasmUrl: string, limits: EmbedCompilerLimits) => CompileRunner;
 
 export interface EmbedCompilerOptions {
   /** Fixed, public `/embed/compiler-v2.wasm` URL; never carries session data. */
@@ -129,6 +142,8 @@ const RESERVED_ARCHIVE_NAMES = new Set([
   'bundle.json',
   'scrawl.json',
   'contact-sheet.png',
+  // Reserved for the review save path's optional notes; media with this name is renamed.
+  'comments.txt',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -245,6 +260,48 @@ function readCompiledBundle(value: unknown, maxSelectedFrames: number): Compiled
   } as CompiledBundleJson;
 }
 
+/**
+ * Read the compiler identity the Rust bundle already reports. This is minimal
+ * provenance validation, not a new schema: the canonical compiler owns
+ * provenance, and the browser only copies its name and version into the bundle
+ * marker. A successful compile without that identity fails closed rather than
+ * returning evidence whose origin is unknown.
+ */
+function readCompiledProcessing(value: unknown): CompiledProcessingMarker {
+  if (!isRecord(value) || !isRecord(value.compiler)) {
+    throw new EmbedCompileError('The compiler did not report its identity.');
+  }
+  const compiler = value.compiler;
+  return {
+    kind: 'compiled',
+    compiler: {
+      name: readString(compiler.name, 'compiler name'),
+      version: readString(compiler.version, 'compiler version'),
+    },
+  };
+}
+
+/**
+ * A runner may be injected, so the processor — not the worker transport — must
+ * reject a non-byte result and check the raw output length before decoding or
+ * parsing it.
+ */
+function readRunnerBytes(value: unknown): Uint8Array {
+  if (!(value instanceof Uint8Array)) {
+    throw new EmbedCompileError('The compiler returned an invalid response.');
+  }
+  return value;
+}
+
+function parseCompiledBundle(bytes: Uint8Array, limit: number): unknown {
+  assertByteLength('compiled bundle output', bytes.byteLength, limit);
+  try {
+    return JSON.parse(textDecoder.decode(bytes));
+  } catch (error) {
+    throw new EmbedCompileError('The compiler returned malformed JSON.', { cause: error });
+  }
+}
+
 function isPng(bytes: Uint8Array): boolean {
   return (
     bytes.byteLength >= PNG_SIGNATURE.length &&
@@ -300,7 +357,26 @@ function assertBeforeDeadline(label: string, deadline: number): void {
   }
 }
 
-function validateTimeouts(limits: EmbedCompilerLimits): void {
+const BYTE_LIMIT_NAMES = [
+  'maxCompileInputBytes',
+  'maxRenderOptionsBytes',
+  'maxFrameSourceBytes',
+  'maxRenderedFrameBytes',
+  'maxCompiledOutputBytes',
+] as const;
+
+function validateLimits(limits: EmbedCompilerLimits): void {
+  for (const name of BYTE_LIMIT_NAMES) {
+    const value = limits[name];
+    if (!Number.isInteger(value) || value <= 0) {
+      throw new EmbedCompileError(`The ${name} browser compiler limit must be a positive integer.`);
+    }
+  }
+  if (!Number.isInteger(limits.maxSelectedFrames) || limits.maxSelectedFrames <= 0) {
+    throw new EmbedCompileError(
+      'The maxSelectedFrames browser compiler limit must be a positive integer.',
+    );
+  }
   for (const name of ['compileTimeoutMs', 'frameTimeoutMs', 'totalTimeoutMs'] as const) {
     const value = limits[name];
     if (!Number.isFinite(value) || value <= 0) {
@@ -361,9 +437,12 @@ function reportStatus(report: EmbedCompilerOptions['report'], status: EmbedCompi
  * the first `process()` call, after capture has stopped.
  */
 export function createEmbedCompilerProcessor(options: EmbedCompilerOptions): Processor {
-  const limits: EmbedCompilerLimits = { ...EMBED_COMPILER_LIMITS, ...options.limits };
+  const limits: EmbedCompilerLimits = Object.freeze({
+    ...EMBED_COMPILER_LIMITS,
+    ...options.limits,
+  });
   const createRunner = options.createRunner ?? createWorkerCompileRunner;
-  validateTimeouts(limits);
+  validateLimits(limits);
 
   return {
     async process(capture: RawCaptureInput): Promise<HighliteBundle> {
@@ -386,19 +465,25 @@ export function createEmbedCompilerProcessor(options: EmbedCompilerOptions): Pro
           limits.maxCompileInputBytes,
         );
 
-        runner = createRunner(options.wasmUrl);
+        runner = createRunner(options.wasmUrl, limits);
         reportStatus(options.report, {
           phase: 'compiling',
           message: EMBED_COMPILE_MESSAGES.compiling,
         });
 
-        const rawBundle = await withDeadline(
+        const compiledBytes = await withDeadline(
           'compilation',
           limits.compileTimeoutMs,
           deadline,
           (signal) => runner!.compile(compileJson, signal),
         );
+        // Check the raw size before decoding or parsing, for every runner.
+        const rawBundle = parseCompiledBundle(
+          readRunnerBytes(compiledBytes),
+          limits.maxCompiledOutputBytes,
+        );
         const compiled = readCompiledBundle(rawBundle, limits.maxSelectedFrames);
+        const processing = readCompiledProcessing(compiled.provenance);
 
         const annotationById = new Map(
           compiled.manifest.annotations.map((annotation) => [annotation.id, annotation]),
@@ -490,11 +575,14 @@ export function createEmbedCompilerProcessor(options: EmbedCompilerOptions): Pro
           message: EMBED_COMPILE_MESSAGES.ready,
         });
 
-        return {
-          manifest: compiled.manifest,
-          summary: compiled.summary,
-          files,
-        };
+        return Object.assign(
+          {
+            manifest: compiled.manifest,
+            summary: compiled.summary,
+            files,
+          } satisfies HighliteBundle,
+          { processing },
+        );
       } catch (error) {
         reportStatus(options.report, {
           phase: 'failed',
@@ -650,16 +738,10 @@ export function createWorkerCompileRunner(
   };
 
   return {
-    async compile(inputJson: string, signal: AbortSignal): Promise<unknown> {
-      const bytes = await call({ type: 'compile', wasmUrl, input: inputJson }, [], signal);
-      if (bytes.byteLength > limits.maxCompiledOutputBytes) {
-        throw new EmbedCompileError('The compiled bundle exceeds the browser limit.');
-      }
-      try {
-        return JSON.parse(textDecoder.decode(bytes));
-      } catch (error) {
-        throw new EmbedCompileError('The compiler returned malformed JSON.', { cause: error });
-      }
+    async compile(inputJson: string, signal: AbortSignal): Promise<Uint8Array> {
+      // Raw bytes only: the processor owns the size check, decoding, and
+      // parsing so an injected runner cannot bypass them.
+      return call({ type: 'compile', wasmUrl, limits, input: inputJson }, [], signal);
     },
     async renderFrame(
       optionsJson: string,
@@ -667,20 +749,17 @@ export function createWorkerCompileRunner(
       signal: AbortSignal,
     ): Promise<Uint8Array> {
       const messageSource = new Uint8Array(source);
-      const bytes = await call(
+      return call(
         {
           type: 'render',
           wasmUrl,
+          limits,
           options: optionsJson,
           source: messageSource,
         },
         [messageSource.buffer],
         signal,
       );
-      if (bytes.byteLength > limits.maxRenderedFrameBytes) {
-        throw new EmbedCompileError('The rendered frame exceeds the browser limit.');
-      }
-      return bytes;
     },
     dispose(): void {
       if (disposed) return;

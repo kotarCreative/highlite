@@ -24,10 +24,23 @@ and launch risks.
   compiler before stop.
 - After a full v2 bundle is ready, the review overlay shows the final local frame images and
   offers exactly two decisions: save `highlite-session-compiled.zip` locally, or discard.
-  On a surfaced failure it must label the result **Raw capture — not compiled**, offer
-  **Save raw ZIP** as `highlite-session-raw.zip`, and keep the v1 `highlite-session.zip`
-  behavior unchanged. Nothing is uploaded or downloaded before the user activates the save
+  The variant comes from the bundle's processing marker, not from transient progress; a
+  compiled marker carries the compiler name and version from the WASM compiler's existing
+  provenance. The normal compiled review adds no state badge, ready confirmation, or saved
+  confirmation. On a surfaced failure the SDK fallback bundle has no compiled marker, so the
+  review must label the result **Raw capture — not compiled**, offer **Save raw ZIP** as
+  `highlite-session-raw.zip`, and keep the v1 raw-only `highlite-session.zip` behavior and
+  labels unchanged. Nothing is uploaded or downloaded before the user activates the save
   link, and discard releases the SDK bundle and revokes object URLs.
+- The review may add one optional UTF-8 plain-text `comments.txt` to whichever raw or compiled
+  ZIP is saved. Non-empty general comments are held in memory until save; empty or
+  whitespace-only input is omitted. Save and discard remain the only decisions, comments are
+  never uploaded, and `comments.txt` is reserved in the browser archive mapping so a compiled
+  media artifact with that name is renamed. The legacy v1 path has no review or comments
+  field.
+- The embed runtime delegates public metadata to the SDK's supported
+  `metadata(scope, values)` API. The SDK keeps the legacy `embed` context-chunk wire format;
+  do not add a portal-side metadata encoder or change the capture format for portal work.
 - Do not redesign `crates/highlite-compiler`, `fixtures/`, or the capture/compile contract for
   portal work. Treat the existing compiler CLI/bundle pipeline as canonical; the browser
   build is another adapter around the same pure compile step.
@@ -46,7 +59,9 @@ contract change, stop and get an explicit scope change first.
   switch the capture surface.
 - **Captures and compiled evidence are memory-only until download.** Do not add
   persistence, background upload, server storage, or an artifact CDN. Reloading or
-  navigating away can discard an unexported session.
+  navigating away can discard an unexported session. Reviewer general comments are
+  memory-only until save too: they become `comments.txt` only in the saved ZIP, are omitted
+  when whitespace-only, and are never uploaded or stored in Convex.
 - **Microphone is off unless the site opts in** with `data-highlite-microphone="true"`.
   Never enable it silently or imply narration is available without that opt-in.
 - **No browser speech-to-text.** v2 compiles only what the capture already contains. If the
@@ -163,8 +178,9 @@ of them runs `deploy:dry-run` or `cf-typegen`. Never print `.env.local`, secret 
 - `src/embed-v2.ts` is the v2 entry; `src/embed.ts` is the legacy v1 entry. Both share
   `src/lib/embed-runtime.ts`. The v2-only processor, status store, worker source, and archive
   mapping live in `src/lib/embed-compiler.ts`, `embed-compile-status.ts`, and
-  `embed-worker-source.ts`; the v2 post-capture review and local save/discard decisions live
-  in `src/lib/embed-review.ts`. Keep them out of the v1 entry.
+  `embed-worker-source.ts`; the v2 post-capture review, its optional `comments.txt` notes,
+  and local save/discard decisions live in `src/lib/embed-review.ts`. Keep them out of the v1
+  entry.
 - Do not put capture payloads, ZIP blobs, compiled evidence, or media in the portal.
 
 ## Module seams
@@ -183,14 +199,19 @@ adapters behind it. Put the seam where behavior changes, not merely where files 
 - **The browser compiler is one deep module.** `src/lib/embed-compiler.ts` exposes the SDK
   `Processor`: raw capture in, compiled bundle or `EmbedCompileError` out. Lazy WASM
   loading, Blob Worker creation and termination, buffer transfer, input validation, archive
-  path rewriting, and output mapping stay behind it; `EMBED_COMPILER_LIMITS` owns the byte,
-  frame, and timeout bounds. `CompileRunner` isolates the worker transport;
-  `createWorkerCompileRunner` and `src/lib/embed-worker-source.ts` own the worker and Rust
-  ABI. `crates/highlite-compiler-wasm` is a thin, buffer-bounded ABI that calls the
-  canonical crate; do not add a second renderer or a JavaScript compiler. Components must
-  not depend on worker messages, `WebAssembly` objects, or asset URLs. The canonical Rust
-  compiler owns the evidence rules; do not restate selection, cropping, annotation, report,
-  or summary logic in TypeScript.
+  path rewriting, output mapping, and the raw/compiled processing marker stay behind it;
+  `EMBED_COMPILER_LIMITS` is the single owner of the byte, frame, and timeout bounds. The
+  processor merges overrides and enforces input and returned-byte limits, including compiled
+  output before parse. `CompileRunner` is transport only: strings/bytes in, bytes out, with
+  no parsing or policy. `createWorkerCompileRunner` and `src/lib/embed-worker-source.ts` own
+  the Blob Worker and Rust ABI; the processor passes them the effective byte limits, and the
+  worker rejects over-limit buffers before allocation and return.
+  `crates/highlite-compiler-wasm` is a thin, buffer-bounded ABI that calls the canonical crate
+  and keeps its own independent hard ceilings; do not add a second renderer or a JavaScript
+  compiler. Components must not
+  depend on worker messages, `WebAssembly` objects, or asset URLs. The canonical Rust compiler
+  owns the evidence rules; do not restate selection, cropping, annotation, report, or summary
+  logic in TypeScript.
 - **Adapters translate at the edge.** `src/features/backend/errors.ts` maps `ConvexError`
   codes to copy; Convex handlers map validation failures to `appError` codes. Do not let
   transport shapes (`ConvexError`, fetch responses, Better Auth session objects) leak past
@@ -405,7 +426,10 @@ Rules:
   silently to v1, JavaScript compilation, or a remote compiler.
 - The SDK and the v2 review overlay inject inline shadow DOM styles. Use an appropriate
   `style-src` strategy (hashes or a scoped policy) that covers both, not broadly recommended
-  `unsafe-inline`. Nonce-only hosts must put the nonce on the embed script tag; the generated
+  `unsafe-inline`. A hash-based policy pins exact stylesheet bytes, including the review
+  overlay's general comments textarea styles, so a site that pins hashes must recompute them
+  from the updated runtime styles on upgrade; this adds no new directive and no literal hash
+  here. Nonce-only hosts must put the nonce on the embed script tag; the generated
   snippet does not provide one. A nonce does not replace `'wasm-unsafe-eval'` or
   `worker-src blob:`.
 
@@ -454,15 +478,17 @@ or generated guidelines.
 - Test origin normalization: HTTPS, loopback HTTP, paths, queries, credentials, and
   non-loopback HTTP rejection.
 - Test the v2 browser compiler through its compile interface with a fake compiler: lazy load
-  only after stop, success mapping, secure-context rejection, worker/WASM/instantiation
-  failure, worker termination, and no upload. Test the v2 review through
-  `createEmbedReviewSession`: compile-gated opening, exact ordered frame Blobs, compiled vs
-  raw copy/file names, zero frames, discard/URL cleanup, failed ZIP retry, and stale
-  completion after discard. Keep a v1 regression proving the raw path is unchanged and never
-  relabeled as compiled.
-- Keep the real-WASM test opt-in as `embed:verify`
-  (`scripts/verify-wasm.mjs`). It builds the WASM, compiles `fixtures/capture.json`, asserts
-  the canonical bundle/report/keyframes, and renders a PNG through the byte renderer. The
+  only after stop, success mapping, secure-context rejection, over-limit compiled output
+  before parse, worker/WASM/instantiation failure, worker termination, and no upload. Test the
+  v2 review through `createEmbedReviewSession`: compile-gated opening, exact ordered frame
+  Blobs, marker-driven raw fallback label and compiled vs raw file names, zero frames, the optional
+  `comments.txt` general-comments file (whitespace-only omitted, no upload), discard/URL
+  cleanup, failed ZIP retry, and stale completion after discard. Keep a v1 regression proving the raw
+  path is unchanged, keeps raw-only labels, and is never relabeled as compiled.
+- Keep the real-WASM test opt-in as `embed:verify` (`scripts/verify-wasm.mjs`). It builds the
+  WASM and checks golden parity for `fixtures/capture.json` (bundle and keyframes) and
+  `fixtures/form-capture.json` (report), asserts that a sensitive form-fixture marker is
+  absent from the compiled output, and renders a PNG through the byte renderer. The
   inline-worker test skips when `public/embed/compiler-v2.wasm` is absent. Extend these
   rather than adding a WASM build to `test`, `check`, or root `pnpm check`.
 - Add a host-page smoke test over a loopback secure context that loads `/embed/v2.js` with
