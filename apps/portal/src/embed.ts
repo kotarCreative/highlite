@@ -1,19 +1,13 @@
 import { createHighlite } from '@highlite/sdk';
 import {
-  bootstrapEmbed,
   currentEmbedScript,
   fetchEmbedConfig,
   mountEmbedDownloadUi,
+  startEmbedRuntime,
   warnEmbed,
 } from './lib/embed-runtime';
 
-const RUNTIME_FLAG = '__highliteEmbedRuntimeStarted__';
-
-type EmbedGlobal = typeof globalThis & {
-  [RUNTIME_FLAG]?: boolean;
-};
-
-async function start(): Promise<void> {
+function start(): void {
   if (typeof isSecureContext === 'boolean' && !isSecureContext) {
     warnEmbed('Capture requires HTTPS or a loopback development origin.');
     return;
@@ -25,17 +19,17 @@ async function start(): Promise<void> {
     return;
   }
 
-  const controller = await bootstrapEmbed(script, {
-    fetchConfig: fetchEmbedConfig,
-    createCapture: (options) => createHighlite(options),
-    warn: warnEmbed,
+  // The shared runtime claim suppresses duplicate v1/v2 starts; this promise
+  // never rejects, and a failed boot releases the claim for a reinserted script.
+  void startEmbedRuntime({
+    script,
+    deps: {
+      fetchConfig: fetchEmbedConfig,
+      createCapture: (options) => createHighlite(options),
+      warn: warnEmbed,
+    },
+    onController: (controller) => mountEmbedDownloadUi(controller),
   });
-
-  if (controller) mountEmbedDownloadUi(controller);
 }
 
-const runtimeGlobal = globalThis as EmbedGlobal;
-if (!runtimeGlobal[RUNTIME_FLAG]) {
-  runtimeGlobal[RUNTIME_FLAG] = true;
-  void start();
-}
+start();

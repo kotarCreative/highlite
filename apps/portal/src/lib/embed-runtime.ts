@@ -1,4 +1,5 @@
-import type { HighliteController, HighliteOptions } from '@highlite/sdk';
+import type { HighliteController, HighliteOptions, Processor } from '@highlite/sdk';
+import type { EmbedCompileStatusSource } from './embed-compile-status';
 import {
   buildEmbedConfigUrl,
   isSupportedPortalOrigin,
@@ -11,6 +12,10 @@ import {
 
 export const EMBED_MICROPHONE_ATTRIBUTE = 'data-highlite-microphone';
 export const EMBED_CONFIG_TIMEOUT_MS = 8_000;
+export const EMBED_CONFIG_MAX_ATTEMPTS = 3;
+
+/** Backoff between transient config attempts; length is `MAX_ATTEMPTS - 1`. */
+const EMBED_CONFIG_RETRY_DELAYS_MS = [250, 750] as const;
 
 const EMBED_CONTEXT_VALUE_LIMIT = 140;
 
@@ -23,7 +28,11 @@ export interface EmbedScriptLike {
 export interface EmbedBootstrapDependencies {
   fetchConfig: (portalOrigin: string, publicKey: string) => Promise<EmbedConfig | null>;
   createCapture: (options: HighliteOptions) => HighliteController;
+  /** v2 only; v1 omits this and keeps the SDK's raw ZIP export. */
+  processor?: Processor;
   warn?: (message: string) => void;
+  /** Test seam for retry backoff; defaults to `setTimeout`. */
+  wait?: (delayMs: number) => Promise<void>;
 }
 
 export interface EmbedSessionOptions {
@@ -63,8 +72,23 @@ export function readEmbedPortalOrigin(script: EmbedScriptLike): string | null {
 }
 
 /**
+ * A retryable configuration failure: the network rejected, the request timed
+ * out, or the portal answered 503. Permanent failures (unknown key, mismatched
+ * origin, 4xx, malformed body) resolve to `null` instead.
+ */
+class EmbedConfigTransientError extends Error {
+  constructor() {
+    super('Embed configuration is temporarily unavailable.');
+    this.name = 'EmbedConfigTransientError';
+  }
+}
+
+/**
  * Fetch public metadata without credentials. Browser CORS sends the embedding
  * site's real Origin; the route compares it exactly with the configured origin.
+ *
+ * Throws `EmbedConfigTransientError` for transient failures so the caller can
+ * retry a bounded number of times. Everything a retry cannot fix returns `null`.
  */
 export async function fetchEmbedConfig(
   portalOrigin: string,
@@ -79,20 +103,32 @@ export async function fetchEmbedConfig(
     typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
       ? AbortSignal.timeout(EMBED_CONFIG_TIMEOUT_MS)
       : undefined;
+  const url = buildEmbedConfigUrl(portalOrigin, publicKey);
 
-  const response = await fetchImpl(buildEmbedConfigUrl(portalOrigin, publicKey), {
-    method: 'GET',
-    mode: 'cors',
-    credentials: 'omit',
-    cache: 'no-store',
-    redirect: 'error',
-    referrerPolicy: 'no-referrer',
-    ...(signal ? { signal } : {}),
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      ...(signal ? { signal } : {}),
+    });
+  } catch {
+    throw new EmbedConfigTransientError();
+  }
 
+  if (response.status === 503) throw new EmbedConfigTransientError();
   if (!response.ok) return null;
 
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new EmbedConfigTransientError();
+  }
   if (!text) return null;
 
   let payload: unknown;
@@ -226,6 +262,41 @@ export function bindEmbedSession(
   };
 }
 
+type EmbedConfigLoad =
+  | { status: 'ok'; config: EmbedConfig }
+  | { status: 'missing' }
+  | { status: 'failed' };
+
+function waitForEmbedRetry(delayMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+/**
+ * Load public config, retrying only transient failures. The retry budget is
+ * consumed by network rejections, timeouts, and HTTP 503; a bad key, origin,
+ * 4xx, or malformed body stops immediately because repeating it cannot help.
+ */
+async function loadEmbedConfig(
+  deps: EmbedBootstrapDependencies,
+  portalOrigin: string,
+  publicKey: string,
+): Promise<EmbedConfigLoad> {
+  const wait = deps.wait ?? waitForEmbedRetry;
+
+  for (let attempt = 1; attempt <= EMBED_CONFIG_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const config = await deps.fetchConfig(portalOrigin, publicKey);
+      return config ? { status: 'ok', config } : { status: 'missing' };
+    } catch (error) {
+      if (!(error instanceof EmbedConfigTransientError)) return { status: 'failed' };
+      if (attempt >= EMBED_CONFIG_MAX_ATTEMPTS) return { status: 'failed' };
+      await wait(EMBED_CONFIG_RETRY_DELAYS_MS[attempt - 1] ?? 0);
+    }
+  }
+
+  return { status: 'failed' };
+}
+
 /**
  * Bootstrap the public embed from a validated script tag. Returns `null` when
  * the key, origin, or metadata is missing so nothing can capture without a
@@ -250,30 +321,90 @@ export async function bootstrapEmbed(
     return null;
   }
 
-  let config: EmbedConfig | null;
-  try {
-    config = await deps.fetchConfig(portalOrigin, publicKey);
-  } catch {
-    deps.warn?.('Embed configuration could not be loaded.');
+  const loaded = await loadEmbedConfig(deps, portalOrigin, publicKey);
+  if (loaded.status !== 'ok') {
+    deps.warn?.(
+      loaded.status === 'missing'
+        ? 'Embed configuration is unavailable for this site.'
+        : 'Embed configuration could not be loaded.',
+    );
     return null;
   }
 
-  if (!config) {
-    deps.warn?.('Embed configuration is unavailable for this site.');
-    return null;
-  }
-
-  const metadata = sanitizeEmbedMetadata(config.metadata);
+  const metadata = sanitizeEmbedMetadata(loaded.config.metadata);
   if (!metadata) {
     deps.warn?.('Embed configuration metadata is invalid.');
     return null;
   }
 
+  const options = createEmbedCaptureOptions({
+    microphone: readEmbedMicrophoneOptIn(script),
+  });
   const controller = deps.createCapture(
-    createEmbedCaptureOptions({ microphone: readEmbedMicrophoneOptIn(script) }),
+    deps.processor ? { ...options, processor: deps.processor } : options,
   );
   bindEmbedSession(controller, metadata);
   return controller;
+}
+
+/**
+ * Document-wide claim shared by the v1 and v2 bundles through `globalThis`.
+ * A start that wins the claim holds it for the lifetime of the page; a start
+ * that produces no controller releases it so a reinserted valid script can
+ * recover without ever creating a second capture.
+ */
+export interface EmbedRuntimeScope {
+  __highliteEmbedRuntimeClaim__?: boolean;
+}
+
+export interface EmbedRuntimeStartOptions {
+  script: EmbedScriptLike;
+  deps: EmbedBootstrapDependencies;
+  /** Invoked once for the winning start; errors are contained here. */
+  onController?: (controller: HighliteController) => void;
+  /** Defaults to `globalThis`; inject a fresh object in tests. */
+  scope?: EmbedRuntimeScope;
+}
+
+function defaultEmbedRuntimeScope(): EmbedRuntimeScope {
+  return globalThis as unknown as EmbedRuntimeScope;
+}
+
+function releaseEmbedClaim(scope: EmbedRuntimeScope): void {
+  delete scope.__highliteEmbedRuntimeClaim__;
+}
+
+/**
+ * Start at most one embed runtime per document. Duplicate v1/v2 starts return
+ * `null` before fetching or creating a capture, and this never rejects: startup
+ * failures are warned and release the claim when no controller was created.
+ */
+export async function startEmbedRuntime(
+  options: EmbedRuntimeStartOptions,
+): Promise<HighliteController | null> {
+  const scope = options.scope ?? defaultEmbedRuntimeScope();
+  if (scope.__highliteEmbedRuntimeClaim__) return null;
+  scope.__highliteEmbedRuntimeClaim__ = true;
+
+  let controller: HighliteController | null = null;
+  try {
+    controller = await bootstrapEmbed(options.script, options.deps);
+    if (!controller) {
+      releaseEmbedClaim(scope);
+      return null;
+    }
+
+    try {
+      options.onController?.(controller);
+    } catch {
+      options.deps.warn?.('Embed interface could not be initialized.');
+    }
+    return controller;
+  } catch {
+    if (!controller) releaseEmbedClaim(scope);
+    options.deps.warn?.('Embed runtime could not start.');
+    return controller;
+  }
 }
 
 /** The deferred script that is currently executing, with a conservative fallback. */
@@ -297,15 +428,30 @@ export interface EmbedDownloadUi {
   destroy(): void;
 }
 
+export interface EmbedDownloadUiOptions {
+  doc?: Document;
+  /**
+   * v2 only. When present, the control mirrors the on-device compiler status
+   * and labels a fallback ZIP as a raw capture instead of a compiled bundle.
+   */
+  compileStatus?: EmbedCompileStatusSource;
+}
+
 /**
  * The SDK intentionally does not ship a ZIP button in its floating toolbar.
  * Mount a small, isolated download control that appears once a bundle is ready
  * and calls the SDK's own `export()` (which includes `embed` context).
+ *
+ * Without `compileStatus` (the installed v1 runtime) this keeps the original
+ * raw-capture download behavior. With it (v2), the control distinguishes a
+ * canonical compiled bundle from an explicit, labelled raw fallback.
  */
 export function mountEmbedDownloadUi(
   controller: Pick<HighliteController, 'export' | 'on' | 'off'>,
-  doc: Document = document,
+  options: EmbedDownloadUiOptions = {},
 ): EmbedDownloadUi {
+  const doc = options.doc ?? document;
+  const compile = options.compileStatus;
   const host = doc.createElement('div');
   host.setAttribute('data-highlite-embed-download', '');
   host.style.position = 'fixed';
@@ -373,6 +519,7 @@ export function mountEmbedDownloadUi(
   saveLink.style.pointerEvents = 'auto';
 
   let downloadUrl: string | null = null;
+  let captureComplete = false;
 
   const clearSaveLink = (): void => {
     if (downloadUrl !== null) {
@@ -389,12 +536,38 @@ export function mountEmbedDownloadUi(
     status.hidden = !text;
   };
 
+  const isCompiling = (): boolean => {
+    const phase = compile?.get().phase;
+    return phase === 'starting' || phase === 'compiling' || phase === 'rendering';
+  };
+
+  const setButton = (label: string, ariaLabel: string): void => {
+    button.textContent = label;
+    button.setAttribute('aria-label', ariaLabel);
+  };
+
+  const setSaveLabel = (compiled: boolean): void => {
+    saveLink.textContent = compile ? (compiled ? 'Save compiled ZIP' : 'Save raw ZIP') : 'Save ZIP';
+    saveLink.download = compile
+      ? compiled
+        ? 'highlite-session-compiled.zip'
+        : 'highlite-session-raw.zip'
+      : 'highlite-session.zip';
+  };
+
   const onClick = (): void => {
     if (button.disabled) return;
+    const compiled = compile?.get().phase === 'ready';
     clearSaveLink();
     button.disabled = true;
-    button.textContent = 'Preparing download…';
-    setStatus('Building the ZIP on this device. Nothing is uploaded.');
+    setButton('Preparing download…', 'Prepare the Highlite ZIP for saving');
+    setStatus(
+      compile
+        ? compiled
+          ? 'Building the compiled ZIP on this device. Nothing is uploaded.'
+          : 'Building the raw ZIP on this device. It is not compiled.'
+        : 'Building the ZIP on this device. Nothing is uploaded.',
+    );
 
     void controller
       .export({ download: false })
@@ -403,11 +576,18 @@ export function mountEmbedDownloadUi(
         saveLink.href = downloadUrl;
         saveLink.hidden = false;
         saveLink.style.display = 'inline-block';
-        button.textContent = 'Prepare again';
-        setStatus('ZIP ready. Save it to keep the capture on this device.');
+        setSaveLabel(compiled);
+        setButton('Prepare again', 'Prepare the Highlite ZIP again');
+        setStatus(
+          compile
+            ? compiled
+              ? 'Compiled ZIP ready. Save it to keep the bundle on this device.'
+              : 'Raw ZIP ready. It is not a compiled bundle.'
+            : 'ZIP ready. Save it to keep the capture on this device.',
+        );
       })
       .catch(() => {
-        button.textContent = 'Try again';
+        setButton('Try again', 'Try preparing the Highlite ZIP again');
         setStatus('The ZIP could not be prepared. Try again.');
       })
       .finally(() => {
@@ -415,26 +595,81 @@ export function mountEmbedDownloadUi(
       });
   };
 
+  const onCompileStatus = (): void => {
+    if (!compile || host.hidden) return;
+    const current = compile.get();
+    setStatus(current.message);
+    button.disabled = !captureComplete || isCompiling();
+    if (current.phase === 'ready') {
+      setButton(
+        'Download compiled capture',
+        'Download the compiled Highlite capture as a ZIP file',
+      );
+    } else if (current.phase === 'failed') {
+      setButton(
+        'Download raw capture (not compiled)',
+        'Download the raw Highlite capture; it is not compiled',
+      );
+    } else {
+      setButton('Compiling…', 'The Highlite compiler is running on this device');
+    }
+  };
+
+  const onProcessingStarted = (): void => {
+    if (!compile) return;
+    captureComplete = false;
+    host.hidden = false;
+    clearSaveLink();
+    onCompileStatus();
+  };
+
   const onComplete = (): void => {
+    captureComplete = true;
     host.hidden = false;
     clearSaveLink();
     button.disabled = false;
-    button.textContent = 'Download capture';
-    setStatus('Capture ready. Download the ZIP to keep it.');
+
+    if (!compile) {
+      setButton('Download capture', 'Download Highlite capture as a ZIP file');
+      setSaveLabel(false);
+      setStatus('Capture ready. Download the ZIP to keep it.');
+      return;
+    }
+
+    if (compile.get().phase === 'ready') {
+      setButton(
+        'Download compiled capture',
+        'Download the compiled Highlite capture as a ZIP file',
+      );
+      setSaveLabel(true);
+      setStatus('Compiled bundle ready. Download the ZIP to keep it.');
+      return;
+    }
+
+    setButton(
+      'Download raw capture (not compiled)',
+      'Download the raw Highlite capture; it is not compiled',
+    );
+    setSaveLabel(false);
+    setStatus('The compiler did not finish. This ZIP is the raw capture, not a compiled bundle.');
   };
 
   const onRecordingStarted = (): void => {
     // Do not offer a previous session's ZIP while a new capture is running.
+    captureComplete = false;
     host.hidden = true;
     clearSaveLink();
     button.disabled = false;
-    button.textContent = 'Download capture';
+    setButton('Download capture', 'Download Highlite capture as a ZIP file');
+    setSaveLabel(false);
     setStatus('');
   };
 
+  const unsubscribeStatus = compile?.subscribe(onCompileStatus);
   button.addEventListener('click', onClick);
   controller.on('recording-started', onRecordingStarted);
   controller.on('processing-complete', onComplete);
+  if (compile) controller.on('processing-started', onProcessingStarted);
   panel.append(status, button, saveLink);
   shadow.append(panel);
   (doc.body ?? doc.documentElement).append(host);
@@ -442,10 +677,12 @@ export function mountEmbedDownloadUi(
   return {
     show: onComplete,
     destroy: () => {
+      unsubscribeStatus?.();
       clearSaveLink();
       button.removeEventListener('click', onClick);
       controller.off('recording-started', onRecordingStarted);
       controller.off('processing-complete', onComplete);
+      if (compile) controller.off('processing-started', onProcessingStarted);
       host.remove();
     },
   };

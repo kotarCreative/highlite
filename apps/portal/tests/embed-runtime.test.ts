@@ -1,18 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { HighliteController, HighliteOptions } from '@highlite/sdk';
+import type { HighliteController, HighliteOptions, Processor } from '@highlite/sdk';
 import { EMBED_METADATA_MAX_VALUE_LENGTH } from '../src/lib/embed';
 import {
   bindEmbedSession,
   bootstrapEmbed,
   createEmbedCaptureOptions,
   decodeEmbedContextValue,
+  EMBED_CONFIG_MAX_ATTEMPTS,
   encodeEmbedContextValue,
   fetchEmbedConfig,
   readEmbedMicrophoneOptIn,
   readEmbedPortalOrigin,
   readEmbedScriptKey,
   recordEmbedMetadata,
+  startEmbedRuntime,
 } from '../src/lib/embed-runtime';
+import type { EmbedBootstrapDependencies, EmbedRuntimeScope } from '../src/lib/embed-runtime';
 
 const KEY = `pk_${'c'.repeat(24)}`;
 
@@ -286,6 +289,40 @@ describe('bootstrapEmbed', () => {
     }
   });
 
+  it('forwards an optional v2 processor into the SDK capture options', async () => {
+    const fake = createFakeController();
+    const createCapture = vi.fn((options: HighliteOptions) => {
+      void options;
+      return fake.controller;
+    });
+    const processor: Processor = { process: vi.fn() };
+
+    await bootstrapEmbed(script, {
+      fetchConfig: vi.fn(async () => ({ metadata: {} })),
+      createCapture,
+      processor,
+    });
+
+    expect(createCapture).toHaveBeenCalledTimes(1);
+    expect(createCapture.mock.calls[0]![0].processor).toBe(processor);
+    expect(createCapture.mock.calls[0]![0].capture?.formValues).toBe(false);
+  });
+
+  it('does not attach a processor for the v1 raw runtime', async () => {
+    const fake = createFakeController();
+    const createCapture = vi.fn((options: HighliteOptions) => {
+      void options;
+      return fake.controller;
+    });
+
+    await bootstrapEmbed(script, {
+      fetchConfig: vi.fn(async () => ({ metadata: {} })),
+      createCapture,
+    });
+
+    expect(createCapture.mock.calls[0]![0].processor).toBeUndefined();
+  });
+
   it('honors an explicit microphone opt-in attribute', async () => {
     const fake = createFakeController();
     const createCapture = vi.fn((options: HighliteOptions) => {
@@ -338,5 +375,319 @@ describe('script parsing', () => {
     expect(readEmbedMicrophoneOptIn(script('TRUE'))).toBe(true);
     expect(readEmbedMicrophoneOptIn(script('false'))).toBe(false);
     expect(readEmbedMicrophoneOptIn(script('1'))).toBe(false);
+  });
+});
+
+function jsonConfigResponse(metadata: Record<string, string> = { plan: 'pro' }): Response {
+  return new Response(JSON.stringify({ metadata }), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const startupScript = {
+  src: 'https://portal.example.com/embed/v2.js',
+  dataset: { highliteKey: KEY },
+};
+
+describe('bootstrapEmbed transient retry', () => {
+  it('retries a network rejection and then creates exactly one capture', async () => {
+    const fake = createFakeController();
+    const wait = vi.fn(async () => {});
+    const createCapture = vi.fn((options: HighliteOptions) => {
+      void options;
+      return fake.controller;
+    });
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('Failed to fetch');
+      return jsonConfigResponse();
+    }) as typeof fetch;
+
+    const controller = await bootstrapEmbed(startupScript, {
+      fetchConfig: (origin, key) => fetchEmbedConfig(origin, key, fetchImpl),
+      createCapture,
+      wait,
+    });
+
+    expect(controller).toBe(fake.controller);
+    expect(calls).toBe(2);
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(createCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries HTTP 503 before succeeding', async () => {
+    const fake = createFakeController();
+    const wait = vi.fn(async () => {});
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return calls === 1 ? new Response('busy', { status: 503 }) : jsonConfigResponse();
+    }) as typeof fetch;
+
+    const controller = await bootstrapEmbed(startupScript, {
+      fetchConfig: (origin, key) => fetchEmbedConfig(origin, key, fetchImpl),
+      createCapture: () => fake.controller,
+      wait,
+    });
+
+    expect(controller).toBe(fake.controller);
+    expect(calls).toBe(2);
+    expect(wait).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a timed-out request', async () => {
+    const fake = createFakeController();
+    const wait = vi.fn(async () => {});
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        const timeout = new Error('The operation timed out.');
+        timeout.name = 'TimeoutError';
+        throw timeout;
+      }
+      return jsonConfigResponse();
+    }) as typeof fetch;
+
+    const controller = await bootstrapEmbed(startupScript, {
+      fetchConfig: (origin, key) => fetchEmbedConfig(origin, key, fetchImpl),
+      createCapture: () => fake.controller,
+      wait,
+    });
+
+    expect(controller).toBe(fake.controller);
+    expect(calls).toBe(2);
+    expect(wait).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops after the bounded attempts without creating a capture', async () => {
+    const wait = vi.fn(async () => {});
+    const warn = vi.fn();
+    const createCapture = vi.fn();
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+
+    const controller = await bootstrapEmbed(startupScript, {
+      fetchConfig: (origin, key) => fetchEmbedConfig(origin, key, fetchImpl),
+      createCapture,
+      warn,
+      wait,
+    });
+
+    expect(controller).toBeNull();
+    expect(calls).toBe(EMBED_CONFIG_MAX_ATTEMPTS);
+    expect(wait).toHaveBeenCalledTimes(EMBED_CONFIG_MAX_ATTEMPTS - 1);
+    expect(createCapture).not.toHaveBeenCalled();
+    for (const [message] of warn.mock.calls) {
+      expect(String(message)).not.toContain('Failed to fetch');
+    }
+  });
+
+  it('does not retry a permanent 4xx or malformed body', async () => {
+    const wait = vi.fn(async () => {});
+    const createCapture = vi.fn();
+    const responses = [new Response('nope', { status: 404 }), new Response('{not-json')];
+
+    for (const response of responses) {
+      const fetchImpl = vi.fn(async () => response) as unknown as typeof fetch;
+      const controller = await bootstrapEmbed(startupScript, {
+        fetchConfig: (origin, key) => fetchEmbedConfig(origin, key, fetchImpl),
+        createCapture,
+        wait,
+      });
+
+      expect(controller).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+
+    expect(wait).not.toHaveBeenCalled();
+    expect(createCapture).not.toHaveBeenCalled();
+  });
+
+  it('does not retry an unknown configuration adapter failure', async () => {
+    const wait = vi.fn(async () => {});
+    const fetchConfig = vi.fn(async () => {
+      throw new Error('Internal network detail');
+    });
+    const warn = vi.fn();
+
+    const controller = await bootstrapEmbed(startupScript, {
+      fetchConfig,
+      createCapture: vi.fn(),
+      warn,
+      wait,
+    });
+
+    expect(controller).toBeNull();
+    expect(fetchConfig).toHaveBeenCalledTimes(1);
+    expect(wait).not.toHaveBeenCalled();
+    for (const [message] of warn.mock.calls) {
+      expect(String(message)).not.toContain('Internal network detail');
+    }
+  });
+});
+
+describe('startEmbedRuntime', () => {
+  function createDeps(overrides: Partial<EmbedBootstrapDependencies> = {}) {
+    const fake = createFakeController();
+    const createCapture = vi.fn((options: HighliteOptions) => {
+      void options;
+      return fake.controller;
+    });
+    const fetchConfig = vi.fn(async () => ({ metadata: { plan: 'pro' } }));
+    return {
+      fake,
+      createCapture,
+      fetchConfig,
+      deps: { fetchConfig, createCapture, ...overrides } satisfies EmbedBootstrapDependencies,
+    };
+  }
+
+  it('lets only one concurrent v1/v2 start claim the document', async () => {
+    const scope: EmbedRuntimeScope = {};
+    const v1 = createDeps();
+    const v2 = createDeps();
+
+    const results = await Promise.all([
+      startEmbedRuntime({ scope, script: startupScript, deps: v1.deps }),
+      startEmbedRuntime({ scope, script: startupScript, deps: v2.deps }),
+    ]);
+
+    expect(results.filter((controller) => controller !== null)).toHaveLength(1);
+    expect(v1.fetchConfig.mock.calls.length + v2.fetchConfig.mock.calls.length).toBe(1);
+    expect(v1.createCapture.mock.calls.length + v2.createCapture.mock.calls.length).toBe(1);
+
+    const winner = v1.createCapture.mock.calls.length === 1 ? v1 : v2;
+    expect(winner.fake.listenerCount('recording-started')).toBe(1);
+    expect(winner.fake.listenerCount('processing-complete')).toBe(0);
+  });
+
+  it('holds the claim and ignores later starts once a controller exists', async () => {
+    const scope: EmbedRuntimeScope = {};
+    const first = createDeps();
+    const second = createDeps();
+
+    await expect(
+      startEmbedRuntime({ scope, script: startupScript, deps: first.deps }),
+    ).resolves.toBe(first.fake.controller);
+    await expect(
+      startEmbedRuntime({ scope, script: startupScript, deps: second.deps }),
+    ).resolves.toBeNull();
+
+    expect(second.fetchConfig).not.toHaveBeenCalled();
+    expect(second.createCapture).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim when boot yields no controller so a valid script can recover', async () => {
+    const scope: EmbedRuntimeScope = {};
+    const failed = createDeps({ fetchConfig: vi.fn(async () => null) });
+    const recovered = createDeps();
+
+    await expect(
+      startEmbedRuntime({ scope, script: startupScript, deps: failed.deps }),
+    ).resolves.toBeNull();
+    await expect(
+      startEmbedRuntime({ scope, script: startupScript, deps: recovered.deps }),
+    ).resolves.toBe(recovered.fake.controller);
+
+    expect(recovered.fetchConfig).toHaveBeenCalledTimes(1);
+    expect(recovered.createCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the claim after a permanently invalid script', async () => {
+    const scope: EmbedRuntimeScope = {};
+    const invalid = createDeps();
+
+    await expect(
+      startEmbedRuntime({
+        scope,
+        script: { src: startupScript.src, dataset: { highliteKey: 'pk_short' } },
+        deps: invalid.deps,
+      }),
+    ).resolves.toBeNull();
+    expect(invalid.fetchConfig).not.toHaveBeenCalled();
+
+    const recovered = createDeps();
+    await expect(
+      startEmbedRuntime({ scope, script: startupScript, deps: recovered.deps }),
+    ).resolves.toBe(recovered.fake.controller);
+  });
+
+  it('contains controller creation errors, releases the claim, and never rejects', async () => {
+    const scope: EmbedRuntimeScope = {};
+    const warn = vi.fn();
+    const createCapture = vi.fn(() => {
+      throw new Error('boom');
+    });
+
+    await expect(
+      startEmbedRuntime({
+        scope,
+        script: startupScript,
+        deps: {
+          fetchConfig: vi.fn(async () => ({ metadata: {} })),
+          createCapture,
+          warn,
+        },
+      }),
+    ).resolves.toBeNull();
+    for (const [message] of warn.mock.calls) {
+      expect(String(message)).not.toContain('boom');
+    }
+
+    const recovered = createDeps();
+    await expect(
+      startEmbedRuntime({ scope, script: startupScript, deps: recovered.deps }),
+    ).resolves.toBe(recovered.fake.controller);
+  });
+
+  it('keeps the claim when only the mounted interface fails', async () => {
+    const scope: EmbedRuntimeScope = {};
+    const first = createDeps();
+    const warn = vi.fn();
+
+    const controller = await startEmbedRuntime({
+      scope,
+      script: startupScript,
+      deps: { ...first.deps, warn },
+      onController: () => {
+        throw new Error('mount failure');
+      },
+    });
+
+    expect(controller).toBe(first.fake.controller);
+    expect(warn).toHaveBeenCalledWith('Embed interface could not be initialized.');
+
+    const second = createDeps();
+    await expect(
+      startEmbedRuntime({ scope, script: startupScript, deps: second.deps }),
+    ).resolves.toBeNull();
+    expect(second.createCapture).not.toHaveBeenCalled();
+  });
+
+  it('invokes the controller callback exactly once for the winning start', async () => {
+    const scope: EmbedRuntimeScope = {};
+    const first = createDeps();
+    const onController = vi.fn();
+
+    await startEmbedRuntime({
+      scope,
+      script: startupScript,
+      deps: first.deps,
+      onController,
+    });
+    await startEmbedRuntime({
+      scope,
+      script: startupScript,
+      deps: createDeps().deps,
+      onController,
+    });
+
+    expect(onController).toHaveBeenCalledTimes(1);
+    expect(onController).toHaveBeenCalledWith(first.fake.controller);
   });
 });

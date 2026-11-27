@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   EMBED_METADATA_MAX_ENTRIES,
   EMBED_METADATA_MAX_VALUE_LENGTH,
+  EMBED_SCRIPT_PATH,
+  EMBED_V1_SCRIPT_PATH,
   buildEmbedConfigUrl,
   createEmbedSnippet,
   isSupportedPortalOrigin,
@@ -14,15 +16,20 @@ import {
 const KEY = `pk_${'a'.repeat(24)}`;
 
 describe('createEmbedSnippet', () => {
+  it('defaults new snippets to v2 while keeping the installed v1 path served', () => {
+    expect(EMBED_SCRIPT_PATH).toBe('/embed/v2.js');
+    expect(EMBED_V1_SCRIPT_PATH).toBe('/embed/v1.js');
+  });
+
   it('builds the conventional deferred script tag', () => {
     expect(createEmbedSnippet('https://portal.example.com', KEY)).toBe(
-      `<script defer src="https://portal.example.com/embed/v1.js" data-highlite-key="${KEY}"></script>`,
+      `<script defer src="https://portal.example.com/embed/v2.js" data-highlite-key="${KEY}"></script>`,
     );
   });
 
   it('normalizes a trailing slash and preserves a loopback port', () => {
     expect(createEmbedSnippet('http://localhost:3000/', KEY)).toBe(
-      `<script defer src="http://localhost:3000/embed/v1.js" data-highlite-key="${KEY}"></script>`,
+      `<script defer src="http://localhost:3000/embed/v2.js" data-highlite-key="${KEY}"></script>`,
     );
   });
 

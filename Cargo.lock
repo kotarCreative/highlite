@@ -473,6 +473,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "highlite-compiler-wasm"
+version = "0.1.0"
+dependencies = [
+ "highlite-compiler",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "highlite-relay"
 version = "0.1.0"
 dependencies = [

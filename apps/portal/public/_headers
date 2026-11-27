@@ -1,0 +1,7 @@
+/embed/compiler-v2.wasm
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Cache-Control: public, max-age=0, must-revalidate
+  Content-Type: application/wasm
+  Cross-Origin-Resource-Policy: cross-origin
+  X-Content-Type-Options: nosniff

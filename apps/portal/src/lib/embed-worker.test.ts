@@ -1,0 +1,209 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createContext, runInContext } from 'node:vm';
+import { describe, expect, it } from 'vitest';
+import { createEmbedCompilerProcessor, type CompileRunner } from './embed-compiler';
+import { COMPILER_WORKER_SOURCE } from './embed-worker-source';
+
+const wasmPath = fileURLToPath(new URL('../../public/embed/compiler-v2.wasm', import.meta.url));
+const fixturePath = fileURLToPath(new URL('../../../../fixtures/capture.json', import.meta.url));
+const wasmAvailable = existsSync(wasmPath);
+
+const ONE_PIXEL_PNG = Uint8Array.from(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+);
+
+interface WorkerReply {
+  id: number;
+  ok: boolean;
+  payload?: Uint8Array | string;
+  error?: string;
+}
+
+function createWorkerHarness() {
+  let onmessage: ((event: { data: unknown }) => void) | undefined;
+  let resolveReply: ((reply: WorkerReply) => void) | undefined;
+  let fetchCount = 0;
+  const wasmBytes = readFileSync(wasmPath);
+
+  const self = {
+    get onmessage() {
+      return onmessage;
+    },
+    set onmessage(value: ((event: { data: unknown }) => void) | undefined) {
+      onmessage = value;
+    },
+    postMessage(reply: WorkerReply) {
+      const resolve = resolveReply;
+      resolveReply = undefined;
+      resolve?.(reply);
+    },
+  };
+
+  const fetchImpl = async () => {
+    fetchCount += 1;
+    return new Response(wasmBytes, { status: 200 });
+  };
+
+  const context = createContext({
+    self,
+    fetch: fetchImpl,
+    WebAssembly,
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    ArrayBuffer,
+    DataView,
+    Promise,
+    JSON,
+    Math,
+    Number,
+    String,
+    Error,
+    isFinite,
+    console,
+  });
+  runInContext(COMPILER_WORKER_SOURCE, context);
+
+  const send = (message: Record<string, unknown>): Promise<WorkerReply> => {
+    return new Promise((resolve, reject) => {
+      if (!onmessage) {
+        reject(new Error('Worker did not install an onmessage handler.'));
+        return;
+      }
+      resolveReply = resolve;
+      onmessage({ data: message });
+    });
+  };
+
+  return {
+    send,
+    fetchCount: () => fetchCount,
+  };
+}
+
+describe('inline compiler worker asset policy', () => {
+  it('revalidates the fixed wasm asset so a new compiler is not pinned', () => {
+    expect(COMPILER_WORKER_SOURCE).toContain("cache: 'no-cache'");
+    expect(COMPILER_WORKER_SOURCE).not.toContain('force-cache');
+  });
+});
+
+describe.skipIf(!wasmAvailable)('inline compiler worker source (real wasm)', () => {
+  it('instantiates the public wasm once and runs compile and render through the ABI', async () => {
+    const worker = createWorkerHarness();
+    const wasmUrl = 'https://portal.example.com/embed/compiler-v2.wasm';
+
+    const compiledReply = await worker.send({
+      id: 1,
+      type: 'compile',
+      wasmUrl,
+      input: readFileSync(fixturePath, 'utf8'),
+    });
+    expect(compiledReply.ok).toBe(true);
+    const compiled = JSON.parse(new TextDecoder().decode(compiledReply.payload as Uint8Array));
+    expect(compiled.schemaVersion).toBe('0.1.0');
+    expect(Array.isArray(compiled.keyframes)).toBe(true);
+    expect(typeof compiled.summary).toBe('string');
+
+    const renderReply = await worker.send({
+      id: 2,
+      type: 'render',
+      wasmUrl,
+      options: JSON.stringify({
+        crop: null,
+        annotations: [],
+        viewport: { x: 0, y: 0, width: 100, height: 100 },
+        atMs: 0,
+      }),
+      source: ONE_PIXEL_PNG,
+    });
+    expect(renderReply.ok).toBe(true);
+    const png = renderReply.payload as Uint8Array;
+    expect(Array.from(png.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    expect(worker.fetchCount()).toBe(1);
+  });
+
+  it('reports a compiler status as an error instead of returning it as output', async () => {
+    const worker = createWorkerHarness();
+    const reply = await worker.send({
+      id: 1,
+      type: 'compile',
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      input: 'not valid CompileInput JSON',
+    });
+
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toMatch(/status 2/);
+    expect(reply.error).toMatch(/Invalid CompileInput JSON/);
+  });
+
+  it('runs the full JS processor seam against the real compiler', async () => {
+    const wasmUrl = 'https://portal.example.com/embed/compiler-v2.wasm';
+    const worker = createWorkerHarness();
+    let nextId = 1;
+    const runner: CompileRunner = {
+      async compile(inputJson) {
+        const reply = await worker.send({
+          id: nextId++,
+          type: 'compile',
+          wasmUrl,
+          input: inputJson,
+        });
+        if (!reply.ok) throw new Error(reply.error ?? 'compile failed');
+        return JSON.parse(new TextDecoder().decode(reply.payload as Uint8Array));
+      },
+      async renderFrame(optionsJson, source) {
+        const reply = await worker.send({
+          id: nextId++,
+          type: 'render',
+          wasmUrl,
+          options: optionsJson,
+          source,
+        });
+        if (!reply.ok) throw new Error(reply.error ?? 'render failed');
+        return reply.payload as Uint8Array;
+      },
+      dispose() {},
+    };
+
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
+    const files: Record<string, Blob> = {};
+    for (const keyframe of fixture.manifest.keyframes as Array<{ imagePath: string }>) {
+      files[keyframe.imagePath] = new Blob([ONE_PIXEL_PNG], { type: 'image/png' });
+    }
+
+    const statuses: string[] = [];
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl,
+      createRunner: () => runner,
+      report: (status) => statuses.push(status.phase),
+    });
+
+    const bundle = await processor.process({ manifest: fixture.manifest, files });
+
+    expect(statuses).toEqual(['starting', 'compiling', 'rendering', 'ready']);
+    expect(bundle.manifest.keyframes).toHaveLength(4);
+    expect(bundle.manifest.keyframes.map((keyframe) => keyframe.imagePath)).toEqual([
+      'frames/frame-01.png',
+      'frames/frame-02.png',
+      'frames/frame-03.png',
+      'frames/frame-04.png',
+    ]);
+    expect(Object.keys(bundle.files).sort()).toEqual([
+      'analysis.json',
+      'frames/frame-01.png',
+      'frames/frame-02.png',
+      'frames/frame-03.png',
+      'frames/frame-04.png',
+      'report.json',
+    ]);
+    expect(bundle.summary.length).toBeGreaterThan(0);
+    expect(bundle.manifest.artifacts.contactSheet).toBeUndefined();
+    expect(worker.fetchCount()).toBe(1);
+  });
+});

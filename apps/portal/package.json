@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node scripts/build-embed.mjs && vite dev",
+    "dev": "node scripts/build-embed.mjs --dev && vite dev",
     "build": "node scripts/build-embed.mjs && vite build",
     "start": "vite preview",
     "preview": "vite preview",
@@ -13,6 +13,7 @@
     "test": "vitest run --passWithNoTests",
     "embed:build": "node scripts/build-embed.mjs",
     "embed:watch": "node scripts/build-embed.mjs --watch",
+    "embed:verify": "node scripts/verify-wasm.mjs",
     "cf-typegen": "wrangler types",
     "codegen": "convex codegen --system-udfs --typecheck disable && tsr generate",
     "check": "pnpm typecheck && pnpm test"

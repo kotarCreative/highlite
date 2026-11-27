@@ -3,23 +3,40 @@
 `apps/portal` is the configuration portal for Highlite. It configures workspaces and
 per-origin browser embeds. **Captures never pass through the portal.**
 
-Read the root [`AGENTS.md`](../../AGENTS.md) and the portal [`README.md`](./README.md)
-before changing this app.
+Read the root [`AGENTS.md`](../../AGENTS.md), the portal [`README.md`](./README.md), and
+[Browser evidence compiler](../../docs/browser-evidence-compiler.md) before changing this
+app. The last document owns the v2 local-compile contract, CSP, failure semantics, seams,
+and launch risks.
 
 ## Product boundary
 
-- The standalone browser SDK is installed through a **versioned** script snippet.
-- Capture starts only from an explicit user gesture, such as a click.
-- A capture exports locally as a ZIP. There is no upload endpoint, relay ingest,
-  background sync, or compilation request from the portal in this milestone.
-- Do not redesign `crates/highlite-compiler`, `fixtures/`, or the capture/compile
-  contract for portal work.
+- The portal generates a **versioned v2** script snippet by default. The v2 runtime captures
+  with the standalone SDK, then compiles the finished capture locally with the canonical
+  Rust compiler built to WebAssembly. `/embed/v1.js` remains the legacy **raw** runtime for
+  existing snippets; it exports the SDK ZIP without compiling in the browser.
+- Compilation happens on the device after an explicit stop, inside a Blob Worker. There is
+  no portal compile endpoint, capture upload, relay ingest, backend compiler, or
+  capture-artifact storage in this milestone.
+- The canonical compiler (`crates/highlite-compiler`) owns keyframe selection, crop planning,
+  annotation burning, report ordering, and summary text. Do not fork those rules into the
+  browser runtime or a JavaScript compiler.
+- Capture starts only from an explicit user gesture, such as a click. Do not load or run the
+  compiler before stop.
+- After a full v2 bundle is ready, the review overlay shows the final local frame images and
+  offers exactly two decisions: save `highlite-session-compiled.zip` locally, or discard.
+  On a surfaced failure it must label the result **Raw capture — not compiled**, offer
+  **Save raw ZIP** as `highlite-session-raw.zip`, and keep the v1 `highlite-session.zip`
+  behavior unchanged. Nothing is uploaded or downloaded before the user activates the save
+  link, and discard releases the SDK bundle and revokes object URLs.
+- Do not redesign `crates/highlite-compiler`, `fixtures/`, or the capture/compile contract for
+  portal work. Treat the existing compiler CLI/bundle pipeline as canonical; the browser
+  build is another adapter around the same pure compile step.
 - Convex persists workspace and per-origin embed configuration only. Never store
-  screenshots, audio, narration, transcripts, DOM snapshots, form values, or ZIP
-  contents there.
+  screenshots, audio, narration, transcripts, DOM snapshots, form values, compiled output,
+  or ZIP contents there.
 
-If a task needs a capture pipeline, server upload, or compiler changes, stop and get an
-explicit scope change first.
+If a task needs a capture upload, hosted compilation, artifact hosting, or a compiler
+contract change, stop and get an explicit scope change first.
 
 ### Capture privacy
 
@@ -27,11 +44,21 @@ explicit scope change first.
   form-value collection; it does not blur, mask, or redact captured pixels.
 - **The browser chooses the tab, window, or screen.** The portal cannot silently select or
   switch the capture surface.
-- **Captures are memory-only until export.** Do not add persistence, background upload, or
-  server storage. Reloading or navigating away can discard an unexported session.
+- **Captures and compiled evidence are memory-only until download.** Do not add
+  persistence, background upload, server storage, or an artifact CDN. Reloading or
+  navigating away can discard an unexported session.
 - **Microphone is off unless the site opts in** with `data-highlite-microphone="true"`.
   Never enable it silently or imply narration is available without that opt-in.
-- **Generated artifact-level privacy is future scope.** Compiled bundles and capture ZIP
+- **No browser speech-to-text.** v2 compiles only what the capture already contains. If the
+  manifest has no transcript, narration remains audio; transcription stays a separate
+  compiler/CLI step. Do not imply the browser produced a transcript.
+- **Structured value and URL policy is not generalized PII detection.**
+  `crates/highlite-compiler/src/sanitize.rs` is the single enforcement point: it drops
+  uncaptured form values and option labels and strips credentials, query strings, and
+  fragments from known URL fields on a derived manifest copy. It leaves free-form text,
+  context values, and the raw capture alone. This is deterministic structured-data hygiene;
+  it does not anonymize pixels, free text, or arbitrary PII.
+- **Compiled artifact-level privacy is future scope.** Compiled bundles and capture ZIP
   contents have no portal storage or hosting in this milestone. If ingest or artifact
   hosting is accepted later, treat artifact-level privacy as a separate requirement.
 
@@ -66,11 +93,32 @@ pnpm --filter @highlite/portal cf-typegen
 pnpm --filter @highlite/portal typecheck
 pnpm --filter @highlite/portal test
 pnpm --filter @highlite/portal check
+pnpm --filter @highlite/portal embed:build
+pnpm --filter @highlite/portal embed:verify
 pnpm --filter @highlite/portal codegen
 pnpm --filter @highlite/portal exec convex dev
 ```
 
 `preview` and `start` both run `vite preview`; neither is a production server.
+
+A working v2 browser compiler needs the Rust `wasm32-unknown-unknown` target:
+
+```sh
+rustup target add wasm32-unknown-unknown
+```
+
+Use the distribution's equivalent standard-library package when Rust is package-managed.
+`build`, `embed:build`, `embed:verify`, and `deploy:dry-run` need the target; `dev` warns and
+can start with JS only, but v2 cannot compile. `typecheck`, `test`, `check`, and root
+`pnpm check` must not build the WASM and must not require the target. Keep any real-WASM
+parity test opt-in; `pnpm --filter @highlite/portal embed:verify` is the opt-in
+compile-and-render check.
+
+`scripts/build-embed.mjs` builds both JS runtimes, then `scripts/build-wasm.mjs` selects the
+workspace wasm cdylib and copies it to `public/embed/compiler-v2.wasm`. `--skip-wasm` or
+`HIGHLITE_ALLOW_MISSING_WASM=1` builds only the JS bundles for layout work, not a working v2
+compiler. `CARGO` selects the cargo binary; `HIGHLITE_WASM_PACKAGE` overrides the selected
+wasm crate only when necessary.
 
 The Better Auth component schema is generated, not written by hand. Use the installed
 `auth` CLI, which is pinned with `better-auth` at 1.7.28:
@@ -112,7 +160,12 @@ of them runs `deploy:dry-run` or `cf-typegen`. Never print `.env.local`, secret 
 - `convex/betterAuth/` is the locally installed Better Auth component. Its schema and
   lifecycle belong to Better Auth; do not add app tables for users, sessions, members,
   invitations, accounts, or verification.
-- Do not put capture payloads, ZIP blobs, or media in the portal.
+- `src/embed-v2.ts` is the v2 entry; `src/embed.ts` is the legacy v1 entry. Both share
+  `src/lib/embed-runtime.ts`. The v2-only processor, status store, worker source, and archive
+  mapping live in `src/lib/embed-compiler.ts`, `embed-compile-status.ts`, and
+  `embed-worker-source.ts`; the v2 post-capture review and local save/discard decisions live
+  in `src/lib/embed-review.ts`. Keep them out of the v1 entry.
+- Do not put capture payloads, ZIP blobs, compiled evidence, or media in the portal.
 
 ## Module seams
 
@@ -127,6 +180,17 @@ adapters behind it. Put the seam where behavior changes, not merely where files 
 - **Shared embed policy has one owner.** `convex/lib/embedPolicy.ts` owns origin, public
   key, and bounded metadata rules. `convex/lib/validation.ts` and `src/lib/embed.ts` adapt
   its typed results to their own error types.
+- **The browser compiler is one deep module.** `src/lib/embed-compiler.ts` exposes the SDK
+  `Processor`: raw capture in, compiled bundle or `EmbedCompileError` out. Lazy WASM
+  loading, Blob Worker creation and termination, buffer transfer, input validation, archive
+  path rewriting, and output mapping stay behind it; `EMBED_COMPILER_LIMITS` owns the byte,
+  frame, and timeout bounds. `CompileRunner` isolates the worker transport;
+  `createWorkerCompileRunner` and `src/lib/embed-worker-source.ts` own the worker and Rust
+  ABI. `crates/highlite-compiler-wasm` is a thin, buffer-bounded ABI that calls the
+  canonical crate; do not add a second renderer or a JavaScript compiler. Components must
+  not depend on worker messages, `WebAssembly` objects, or asset URLs. The canonical Rust
+  compiler owns the evidence rules; do not restate selection, cropping, annotation, report,
+  or summary logic in TypeScript.
 - **Adapters translate at the edge.** `src/features/backend/errors.ts` maps `ConvexError`
   codes to copy; Convex handlers map validation failures to `appError` codes. Do not let
   transport shapes (`ConvexError`, fetch responses, Better Auth session objects) leak past
@@ -319,15 +383,31 @@ Rules:
   changing Wrangler configuration or bindings.
 - Capture requires a secure context: HTTPS, or `http://localhost`, `http://127.0.0.1`, or
   `http://[::1]` for development. Never present arbitrary plain HTTP as supported.
-- Use exact CSP entries, never `*`: `script-src` and `connect-src` allow the portal origin
-  for `/embed/v1.js` and `/api/embed-config`; add the Convex deployment origin only for
-  the portal's own pages. The Convex browser client uses a WebSocket, so portal-page
-  `connect-src` also includes the matching `wss://` origin (`ws://127.0.0.1:3210` for
-  local). `frame-src` allows the portal origin when framed; the portal's `frame-ancestors`
-  lists the exact configured embed origins.
-- The SDK injects inline shadow DOM styles. Use an appropriate `style-src` strategy
-  (hashes or a scoped policy), not broadly recommended `unsafe-inline`. Nonce-only hosts
-  must put the nonce on the embed script tag; the generated snippet does not provide one.
+- Use exact CSP entries, never `*`: `script-src` allows the portal origin for
+  `/embed/v2.js` (and legacy `/embed/v1.js`), and `connect-src` allows it for
+  `/api/embed-config`. For v2, `script-src` also needs the narrow `'wasm-unsafe-eval'`
+  WebAssembly permission and the host needs `worker-src blob:` for the Blob Worker. Do not
+  recommend or add `unsafe-eval`. A host that cannot allow `'wasm-unsafe-eval'` cannot run
+  v2 compilation; it must choose v1 explicitly rather than receive a silent fallback.
+- Add the Convex deployment origin only for the portal's own pages. The Convex browser
+  client uses a WebSocket, so portal-page `connect-src` also includes the matching `wss://`
+  origin (`ws://127.0.0.1:3210` for local). `frame-src` allows the portal origin when
+  framed; the portal's `frame-ancestors` lists the exact configured embed origins.
+- Serve `/embed/compiler-v2.wasm` as `application/wasm` with the wildcard CORS and
+  revalidation cache policy (`Cache-Control: public, max-age=0, must-revalidate`; never
+  immutable) in the tracked `public/_headers`. Vite dev uses `no-cache`, and Vite preview
+  mirrors the revalidation and CORS headers; the stable path must be able to pick up a new
+  compiler build. It is public code, not capture data. Keep the public config route's
+  exact-origin `Access-Control-Allow-Origin` rule separate from the static asset. Do not add
+  wildcard CORS to the config route.
+- WASM load, worker creation, instantiation, CSP rejection, and compiler errors must surface
+  as a known failure. Never label a raw capture or ZIP as compiled, and never fall back
+  silently to v1, JavaScript compilation, or a remote compiler.
+- The SDK and the v2 review overlay inject inline shadow DOM styles. Use an appropriate
+  `style-src` strategy (hashes or a scoped policy) that covers both, not broadly recommended
+  `unsafe-inline`. Nonce-only hosts must put the nonce on the embed script tag; the generated
+  snippet does not provide one. A nonce does not replace `'wasm-unsafe-eval'` or
+  `worker-src blob:`.
 
 ## Generated and managed files
 
@@ -335,8 +415,9 @@ Rules:
   `_generated/ai/guidelines.md`), the generated Better Auth component schema
   (`convex/betterAuth/schema.ts`, plus any generated schema split), and
   `worker-configuration.d.ts` from `cf-typegen`.
-- Ignore build outputs: `public/embed/v1.js`, `public/embed/v1.js.map`, `dist/`,
-  `.output/`, and `.wrangler/`.
+- Ignore build outputs under `public/embed/`: the generated v1 and v2 runtimes, their
+  source maps, and `compiler-v2.wasm`; plus `dist/`, `.output/`, and `.wrangler/`.
+  Do not commit or hand-edit browser compiler artifacts.
 - Never hand-edit either category. Regenerate with `codegen`, `cf-typegen`, or the
   installed `auth` CLI and let the build recreate outputs. Do not hand-write organization,
   member, invitation, or verification tables.
@@ -372,6 +453,21 @@ or generated guidelines.
   `{ metadata }` or `null`, never a tenant object.
 - Test origin normalization: HTTPS, loopback HTTP, paths, queries, credentials, and
   non-loopback HTTP rejection.
+- Test the v2 browser compiler through its compile interface with a fake compiler: lazy load
+  only after stop, success mapping, secure-context rejection, worker/WASM/instantiation
+  failure, worker termination, and no upload. Test the v2 review through
+  `createEmbedReviewSession`: compile-gated opening, exact ordered frame Blobs, compiled vs
+  raw copy/file names, zero frames, discard/URL cleanup, failed ZIP retry, and stale
+  completion after discard. Keep a v1 regression proving the raw path is unchanged and never
+  relabeled as compiled.
+- Keep the real-WASM test opt-in as `embed:verify`
+  (`scripts/verify-wasm.mjs`). It builds the WASM, compiles `fixtures/capture.json`, asserts
+  the canonical bundle/report/keyframes, and renders a PNG through the byte renderer. The
+  inline-worker test skips when `public/embed/compiler-v2.wasm` is absent. Extend these
+  rather than adding a WASM build to `test`, `check`, or root `pnpm check`.
+- Add a host-page smoke test over a loopback secure context that loads `/embed/v2.js` with
+  the documented CSP, confirms the compiler loads only after stop, and confirms a blocked
+  `worker-src`/`'wasm-unsafe-eval'` policy surfaces a failure rather than a silent fallback.
 - `convex-test` is a mock and does not enforce every real backend or Better Auth session
   behavior. Smoke-test the real flow in a browser before calling auth or tenancy work done.
 
@@ -385,5 +481,9 @@ or generated guidelines.
   cross-tenant fetch by `_id` alone, and no role trusted from a token claim.
 - No hand-written Better Auth organization/member/invitation/verification tables or
   lifecycle, and no hand-edited generated schema.
-- No capture content, ZIPs, or secrets in Convex; public metadata stays public-safe.
+- No capture content, ZIPs, compiled evidence, or secrets in Convex; public metadata stays
+  public-safe.
+- v2 compiles through the canonical Rust compiler and fails visibly; v1 raw behavior is
+  unchanged; neither path uploads a capture or claims pixel redaction, browser ASR, or
+  generalized PII detection.
 - No deployment, production key, cloud resource, or bypass was introduced implicitly.

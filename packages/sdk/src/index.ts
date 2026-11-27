@@ -125,6 +125,8 @@ export interface HighliteController {
   on<K extends HighliteEventName>(event: K, handler: HighliteEventHandler<K>): this;
   off<K extends HighliteEventName>(event: K, handler: HighliteEventHandler<K>): this;
   export(options?: { download?: boolean }): Promise<Blob>;
+  /** Release a stopped session's in-memory capture. It cannot be exported afterwards. */
+  discard(): Promise<void>;
   upload(): Promise<RelayUploadResult>;
   destroy(): Promise<void>;
 }
@@ -273,6 +275,7 @@ class Highlite implements HighliteController {
   #audioBlob: Blob | undefined;
   #audioOffsetMs: number | undefined;
   #bundle: HighliteBundle | undefined;
+  #discardAfterStop = false;
   #startPromise: Promise<void> | undefined;
   #interactionAttached = false;
   #scrollTimer: number | undefined;
@@ -464,6 +467,15 @@ class Highlite implements HighliteController {
     this.#bundle = bundle;
     this.#state = 'stopped';
     this.#toolbar?.setComplete();
+
+    // A discard requested while processing must win over the late completion,
+    // before a review UI or caller can surface the bundle.
+    if (this.#discardAfterStop) {
+      this.#discardAfterStop = false;
+      this.#releaseStoppedCapture();
+      return bundle;
+    }
+
     this.#emit('processing-complete', { bundle });
     try {
       await this.#options.onComplete?.(bundle);
@@ -572,6 +584,35 @@ class Highlite implements HighliteController {
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
     return archive;
+  }
+
+  /**
+   * Drop a stopped session's bundle, files, audio, annotations, and timeline.
+   * The controller returns to idle so a later `start()` can capture again.
+   *
+   * Discarding while starting or recording cancels the capture. Processing
+   * cannot be interrupted safely, so a discard request is applied when the
+   * current processing pass resolves and before `processing-complete` fires.
+   */
+  async discard(): Promise<void> {
+    if (this.#state === 'destroyed') return;
+    if (this.#state === 'starting' || this.#state === 'recording') {
+      await this.cancel();
+      return;
+    }
+    if (this.#state === 'processing') {
+      this.#discardAfterStop = true;
+      return;
+    }
+    if (this.#state !== 'stopped') return;
+    this.#releaseStoppedCapture();
+  }
+
+  #releaseStoppedCapture(): void {
+    this.#bundle = undefined;
+    this.#resetSession();
+    this.#state = 'idle';
+    this.#toolbar?.setCancelled();
   }
 
   async upload(): Promise<RelayUploadResult> {

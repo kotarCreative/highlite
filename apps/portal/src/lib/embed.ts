@@ -3,7 +3,7 @@
  *
  * This module is intentionally dependency-free and framework-free so the same
  * rules are used by the portal configuration UI, the public HTTP route, and the
- * bundled `embed/v1.js` runtime. Origin, metadata, and public-key policy lives
+ * bundled `embed/v2.js` runtime. Origin, metadata, and public-key policy lives
  * in `convex/lib/embedPolicy.ts`; this file adapts it to browser-friendly
  * return values and thrown/`null` errors.
  */
@@ -26,7 +26,11 @@ export {
   EMBED_PUBLIC_KEY_PATTERN,
 } from '../../convex/lib/embedPolicy';
 
-export const EMBED_SCRIPT_PATH = '/embed/v1.js';
+/** New snippets use v2, the on-device compiled runtime. */
+export const EMBED_SCRIPT_PATH = '/embed/v2.js';
+/** Installed sites keep loading the raw-export v1 runtime from this path. */
+export const EMBED_V1_SCRIPT_PATH = '/embed/v1.js';
+export const EMBED_COMPILER_WASM_PATH = '/embed/compiler-v2.wasm';
 export const EMBED_CONFIG_PATH = '/api/embed-config';
 
 /**
