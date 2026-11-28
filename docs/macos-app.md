@@ -188,17 +188,23 @@ choose a window; there is no background screen monitoring, focused-window query,
 Accessibility dependency. Screen Recording permission is managed by macOS in
 **System Settings → Privacy & Security → Screen Recording**.
 
-The review window previews the PNG, accepts one highlight rectangle drawn directly on
-the image, and requires a short note. Saving builds a two-entry ZIP (`manifest.json` and
-`capture.png`) and sends it to the local relay's existing `POST /v1/sessions` ingest
-endpoint with the stored ingest token. The relay then compiles it through the same
-manifest/keyframe pipeline as a browser capture. The app deletes its temporary screenshot
-after uploading; the still path does not embed a website, record microphone audio, read
-the page DOM, or call Jira/OpenCode/provider APIs itself.
+The review window previews the PNG and offers the browser SDK's full annotation set:
+freehand, circle, arrow, and highlight. The annotation toolbar sits directly beneath the
+preview so the tools are visible at the bottom of the captured image as soon as the
+system selection finishes. Draw any number of annotations directly on the image, switch
+tools between strokes, and use **Undo** or **Clear** to revise them. A
+short note is required. Saving builds a two-entry ZIP (`manifest.json` and `capture.png`)
+and sends it to the local relay's existing `POST /v1/sessions` ingest endpoint with the
+stored ingest token. The relay then compiles it through the same manifest/keyframe
+pipeline as a browser capture. The app deletes its temporary screenshot after uploading;
+the still path does not embed a website, record microphone audio, read the page DOM, or
+call Jira/OpenCode/provider APIs itself.
 
 The note becomes the session title and the target label used by the compiled summary.
-The relay sees the unflattened screenshot plus the normalized annotation, so the
-canonical compiler remains the only annotation renderer.
+The relay sees the unflattened screenshot plus the normalized annotations, so the
+canonical compiler remains the only annotation renderer. All annotations are attached to
+the single still keyframe in draw order and are burned into it together, matching the
+browser capture contract.
 
 ### Native screen recording (macOS 15+)
 
@@ -211,20 +217,46 @@ limits the recording to one chosen window or display.
 
 Stopping finalizes an MP4 and opens a native review window. The recorder also stops itself
 at its 45-second or 48-MiB budget and opens the same review. The window plays the movie
-with AVKit, shows the still poster for an optional highlight rectangle, requires a note,
-and uploads only after **Save to Highlite**. The ZIP is additive to the still contract:
+in an AVPlayerLayer-backed view, exposes play/pause and a scrubber, and can capture the
+current frame as its own keyframe. The poster and every captured frame use the browser
+SDK's freehand, circle,
+arrow, and highlight tools with Undo and Clear. A note is required, and the archive is
+uploaded only after **Save to Highlite**. The ZIP is additive to the still contract:
 
 ```text
-manifest.json       durationMs, poster keyframe, target, optional annotation
-poster.png          still poster used as the keyframe image
+manifest.json       durationMs, poster and captured-frame keyframes, target, annotations
+poster.png          still poster used as the first keyframe at 0 ms
+moment-NNN.png      one frame per reviewed moment, when the user captured any
 recording.mp4       full movie
 recording.m4a       only when microphone audio was enabled
 ```
 
 The manifest identifies the media as `artifacts.video = "recording.mp4"` and optional
-`artifacts.audio`. A poster highlight is stored as a normalized annotation and burned
-into the compiled keyframe, matching the still-capture pipeline. The app does not launch
-a downstream Jira, OpenCode, or provider action; configured relay recipes react to the
+`artifacts.audio`. Captured frames must be at least half a second from the poster and
+from each other, matching the compiler's duplicate-frame rule, so each reviewed moment
+survives compilation. Annotations
+are stored as normalized geometry, attached to the keyframe they were drawn on, and burned
+into that keyframe by the canonical compiler. Multi-frame manifests give each annotation a
+short fade so it does not bleed into later keyframes.
+
+While capture is running, Highlite keeps a floating annotation bar at the bottom of the
+selected window or display and a transparent drawing surface over that same region. The
+bar shows **REC** and elapsed time, an **Annotate** toggle, all four annotation tools,
+**Undo**, **Clear**, and a **Stop** button. The drawing surface is click-through until
+**Annotate** is chosen, so ordinary recording leaves pointer behavior unchanged. Choose
+**Done** to return to normal clicks. Each completed stroke is timestamped from the start
+of capture; when recording stops, Highlite extracts the matching movie frames and adds
+them as annotated keyframes in the normal review. Strokes drawn within the compiler's
+half-second duplicate-frame window share one keyframe, and the planner keeps the keyframe
+count inside the compiler budget.
+
+The floating bar and drawing surface set `sharingType = .none`, but macOS treats that as a
+legacy hint, so a display recording can still include the visible ink or bar. A window-only
+recording does not include them because the overlay is not one of the captured window's
+own windows. The persisted keyframes remain the authoritative annotation record in either
+case. The live overlay supports the system picker's one-display and one-window modes; it
+does not use the picker's multi-window or application modes. The app does not launch a
+downstream Jira, OpenCode, or provider action; configured relay recipes react to the
 ingested session as they do for any capture.
 
 One screen flow is active at a time. The still-capture picker and review, recording
@@ -272,8 +304,10 @@ apps/macos/
       OpenCodeLocator.swift
       AppSettings.swift
       JSONValue.swift
+      NativeCaptureAnnotation.swift
       NativeCaptureBundle.swift
       NativeCaptureCommand.swift
+      NativeLiveAnnotation.swift
       NativeRecordingBundle.swift
       NativeRecordingTempStore.swift
     HighliteMenuBar/
@@ -282,12 +316,16 @@ apps/macos/
       AppModel.swift
       NativeCaptureDraft.swift
       NativeCaptureService.swift
+      NativeLiveAnnotationSession.swift
       NativeRecordingController.swift
       NativeRecordingDraft.swift
       Views/
+        AnnotationCanvas.swift
         CaptureReviewView.swift
+        NativeLiveAnnotationBar.swift
         RecordingReviewView.swift
         RecordingSetupView.swift
+        RecordingVideoView.swift
   Tests/HighliteMenuBarCoreTests/
   README.md
 ```
@@ -330,16 +368,25 @@ After launching from `dist/Highlite.app`:
 9. Inspect `/v1/activity` and confirm no prompt text, drafts, capture summaries, or
    credentials appear.
 10. Choose **Capture Screen…**, grant Screen Recording if macOS asks, capture a region,
-    draw one highlight, enter a note, and save. Confirm the new session appears in
-    Sessions with the note as its title, and that a bundle downloads with a rendered
-    keyframe containing the highlight. Cancel a second capture from the system UI and
-    confirm no session is created.
+    draw a freehand stroke, a circle, an arrow, and a highlight (using Undo and Clear at
+    least once), enter a note, and save. Confirm the new session appears in Sessions with
+    the note as its title, and that a bundle downloads with one keyframe containing all
+    four annotation kinds. Cancel a second capture from the system UI and confirm no
+    session is created.
 11. Choose **Record Screen…**. Confirm microphone audio is off by default. Pick one
     window or display from the system picker and confirm the menu bar shows **● REC**
-    and **Stop Recording**. Stop, play the movie in the review window, mark the poster,
-    enter a note, and save. Confirm the new session and a bundle whose manifest names
-    `recording.mp4` and whose ZIP contains the movie, poster, and manifest. Repeat with
-    the microphone switch on and confirm macOS asks for permission and the ZIP adds
+    and **Stop Recording**. Confirm a floating bar also appears at the bottom of the
+    chosen window or display with **REC** elapsed time, **Annotate**, the four tools,
+    **Undo**, **Clear**, and **Stop**. Leave **Annotate** off and confirm ordinary clicks
+    reach the recorded app. Choose **Annotate**, draw a stroke over the content, choose
+    **Done**, then stop from the bar. In review, confirm the live stroke appears as an
+    extra annotated keyframe (or a short "Adding live annotation keyframe" status first),
+    then pause the movie at another moment, choose **Add frame from playhead**, draw with
+    more than one tool, and annotate the poster too. Enter a note and save. Confirm the
+    new session and a bundle whose manifest names `recording.mp4`, lists the live moment
+    plus `moment-NNN.png` keyframes in addition to the poster, and whose ZIP contains
+    the movie, every frame, and manifest. Repeat with the microphone switch on and confirm
+    macOS asks for permission and the ZIP adds
     `recording.m4a`. Confirm there is no system-audio track.
 12. With a recording active, confirm **Capture Screen…** and **Record Screen…** cannot
     start a second flow. Cancel a recording review and confirm the temporary
@@ -357,8 +404,11 @@ After launching from `dist/Highlite.app`:
 - Native still capture has no microphone, DOM, browser embed, or background monitoring.
   Native recording captures one window or display and an optional microphone track; it
   never records system audio, DOM, or other windows, and only one screen flow can run at
-  a time. Relay-side tests cover copying the referenced video and audio artifacts into
-  the compiled bundle.
+  a time. The live annotation bar and transparent drawing surface are presentation-only;
+  `sharingType = .none` is a best-effort exclusion hint, so a display recording may
+  contain the visible overlay even though the saved keyframes remain authoritative.
+  Relay-side tests cover copying the referenced video and audio artifacts into the
+  compiled bundle.
 - Existing OpenCode sessions only; no creation of new sessions.
 - No exactly-once OpenCode delivery. Ambiguous submissions become `submit-unknown` and
   must be checked manually.

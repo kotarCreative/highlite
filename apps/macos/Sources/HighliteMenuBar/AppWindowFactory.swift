@@ -28,13 +28,17 @@ enum AppWindowLayout {
     static let reviewMinimumContentSize = NSSize(width: 780, height: 660)
 
     static let captureContentSize = NSSize(width: 960, height: 760)
-    static let captureMinimumContentSize = NSSize(width: 720, height: 600)
+    // The annotation tool row sits at the bottom of the preview; keep enough
+    // height that the image, toolbar, note, and footer remain visible.
+    static let captureMinimumContentSize = NSSize(width: 720, height: 660)
 
     static let recordingSetupContentSize = NSSize(width: 580, height: 500)
     static let recordingSetupMinimumContentSize = NSSize(width: 540, height: 460)
 
-    static let recordingReviewContentSize = NSSize(width: 1_000, height: 820)
-    static let recordingReviewMinimumContentSize = NSSize(width: 820, height: 700)
+    static let recordingReviewContentSize = NSSize(width: 1_080, height: 900)
+    // The annotation tool row and playback transport sit above the note; keep
+    // enough height for the video, annotated frame, note, and footer.
+    static let recordingReviewMinimumContentSize = NSSize(width: 900, height: 760)
 }
 
 @MainActor

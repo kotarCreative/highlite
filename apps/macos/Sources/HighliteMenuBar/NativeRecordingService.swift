@@ -3,6 +3,7 @@ import Combine
 import CoreGraphics
 import CoreMedia
 import Foundation
+import HighliteMenuBarCore
 import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
@@ -41,10 +42,19 @@ public enum NativeRecordingLimits {
     public static let progressIntervalSeconds: TimeInterval = 0.5
     /// How long to wait for `recordingOutputDidStartRecording`.
     public static let startTimeoutSeconds: TimeInterval = 8
-    /// How long to wait for `recordingOutputDidFinishRecording` after stop.
+    /// How long to wait for the finalized movie to become readable after stop.
     public static let finishTimeoutSeconds: TimeInterval = 15
+    /// How often to probe the finalized movie when the finish notification is
+    /// late or never arrives.
+    public static let finalizationPollIntervalSeconds: TimeInterval = 0.1
     /// How long cancel waits for the muxer to release its file.
     public static let cancellationDrainTimeoutSeconds: TimeInterval = 5
+    /// How long a stopped stream and recording output stay retained after a
+    /// session ends. ScreenCaptureKit can deliver its terminal delegate
+    /// callbacks after `stopCapture()` returns; releasing the objects first
+    /// would leave the framework holding freed objects. The grace period is
+    /// bounded so a stopped capture does not live for the rest of the process.
+    public static let captureRetirementSeconds: TimeInterval = 15
 }
 
 public enum NativeRecordingError: LocalizedError, Equatable {
@@ -149,7 +159,7 @@ public struct NativeRecordingResult: Sendable {
     /// Private (mode 0700) directory containing every artifact below.
     public let directoryURL: URL
     /// H.264 MP4 written by `SCRecordingOutput`. This URL is only published
-    /// after the recorder's finish callback has fired.
+    /// after the movie on disk is readable by AVFoundation.
     public let movieURL: URL
     /// Separate AAC/M4A narration track extracted from the movie when present.
     public let audioURL: URL?
@@ -217,8 +227,10 @@ public extension NativeRecordingServiceDelegate {
 /// 1. `start(includeMicrophone:)` presents the picker and returns after capture
 ///    has actually started.
 /// 2. Progress arrives through `progress` or the delegate.
-/// 3. `stop()` finalizes the movie and returns artifacts once the recorder's
-///    finish callback has fired.
+/// 3. `stop()` finalizes the movie and returns artifacts once the file on disk
+///    is stable and readable; the finish callback is not required. The stopped
+///    stream and recording output stay retained briefly so late framework
+///    callbacks never target deallocated objects.
 /// 4. `cancel()` tears down capture and deletes the private temporary directory.
 ///
 /// The service has no global event monitors. It only registers a picker
@@ -242,6 +254,10 @@ public final class NativeRecordingService: NSObject, ObservableObject {
     @Published public private(set) var state: State = .idle
     @Published public private(set) var progress: NativeRecordingProgress = .zero
     @Published public private(set) var lastResult: NativeRecordingResult?
+    /// The window or display rectangle that ScreenCaptureKit is capturing.
+    /// The live annotation bar uses it to sit over the recording area; it is
+    /// read-only and does not participate in the capture lifecycle.
+    @Published public private(set) var captureArea: NativeRecordingCaptureArea?
     public private(set) var lastError: NativeRecordingError?
     public private(set) var microphoneRequested = false
 
@@ -250,9 +266,19 @@ public final class NativeRecordingService: NSObject, ObservableObject {
     /// actor and are not dropped while the service is alive.
     public weak var delegate: (any NativeRecordingServiceDelegate)?
 
+    /// A stopped capture pair kept alive briefly for ScreenCaptureKit's late
+    /// delegate callbacks. The service owns these references, not the stream.
+    private struct RetiredCapture {
+        let id: UUID
+        let stream: SCStream
+        let recordingOutput: SCRecordingOutput
+    }
+
     private let picker = SCContentSharingPicker.shared
     private var stream: SCStream?
     private var recordingOutput: SCRecordingOutput?
+    private var retiredCaptures: [RetiredCapture] = []
+    private var stopGate = NativeRecordingStopGate()
     private var workingDirectory: URL?
     private var finalizationTask: Task<NativeRecordingResult, Error>?
 
@@ -329,8 +355,8 @@ public final class NativeRecordingService: NSObject, ObservableObject {
         }
     }
 
-    /// Stops capture. The returned movie is only available after the recorder
-    /// reports that it finished writing the MP4.
+    /// Stops capture. The returned movie is only available after the finalized
+    /// MP4 on disk is stable and readable by AVFoundation.
     public func stop() async throws -> NativeRecordingResult {
         if state == .finished, let lastResult {
             return lastResult
@@ -401,12 +427,10 @@ public final class NativeRecordingService: NSObject, ObservableObject {
                     timeout: NativeRecordingLimits.cancellationDrainTimeoutSeconds
                 )
             }
-            releaseCaptureObjects()
+            retireCaptureObjects()
             cleanupWorkingDirectory()
         }
 
-        stream = nil
-        recordingOutput = nil
         state = .idle
         progress = .zero
         lastResult = nil
@@ -485,6 +509,11 @@ public final class NativeRecordingService: NSObject, ObservableObject {
             throw NativeRecordingError.temporaryDirectoryFailed("No workspace is available.")
         }
 
+        captureArea = NativeRecordingCaptureArea(
+            contentRect: filter.contentRect,
+            pointPixelScale: CGFloat(filter.pointPixelScale)
+        )
+
         let dimensions = videoDimensions(for: filter)
         var configuration = SCStreamConfiguration()
         configuration.width = dimensions.width
@@ -512,7 +541,10 @@ public final class NativeRecordingService: NSObject, ObservableObject {
             configuration.captureMicrophone = false
         }
 
-        let movieURL = directory.appendingPathComponent("recording.mp4", isDirectory: false)
+        let movieURL = directory.appendingPathComponent(
+            NativeRecordingFile.movieFileName,
+            isDirectory: false
+        )
         let recordingConfiguration = SCRecordingOutputConfiguration()
         recordingConfiguration.outputURL = movieURL
         recordingConfiguration.outputFileType = .mp4
@@ -532,6 +564,7 @@ public final class NativeRecordingService: NSObject, ObservableObject {
         // start/failure callbacks while `startCapture()` is still suspended.
         self.recordingOutput = recordingOutput
         self.stream = stream
+        stopGate.reset()
 
         do {
             try stream.addRecordingOutput(recordingOutput)
@@ -646,51 +679,61 @@ public final class NativeRecordingService: NSObject, ObservableObject {
             throw NativeRecordingError.temporaryDirectoryFailed("No workspace is available.")
         }
 
+        let movieURL = directory.appendingPathComponent(
+            NativeRecordingFile.movieFileName,
+            isDirectory: false
+        )
         let reportedDuration = recordingOutput
             .map { CMTimeGetSeconds($0.recordedDuration) } ?? 0
 
         var stopFailureDescription: String?
-        if streamStoppedBySystem, !recordingDidFinish {
-            // A system stop usually finalizes the recorder on its own. Asking
-            // SCK to remove the output is a best-effort nudge for the cases
-            // where the finish callback is late.
-            if let stream = stream, let recordingOutput = recordingOutput {
+        if streamStoppedBySystem {
+            // The stream already stopped on its own. Ask the recorder to
+            // release the file handle, but treat that as best effort: the
+            // movie on disk is the source of truth.
+            if !recordingDidFinish,
+               let stream = stream,
+               let recordingOutput = recordingOutput {
                 try? stream.removeRecordingOutput(recordingOutput)
             }
-        }
-        if let stream = stream, !streamStoppedBySystem {
+        } else if let stream = stream,
+                  stopGate.beginStop(streamAlreadyStopped: false) {
+            // The gate makes this the only `stopCapture()` in the session, so
+            // failure or cancellation teardown cannot start a second stop
+            // while this one is still finishing. `recordingDidFinish` is not a
+            // substitute for a stream stop: the recorder can finish on its own
+            // while the stream is still delivering frames, and the retired pair
+            // must never be released while capture is still running.
             do {
                 try await stream.stopCapture()
             } catch {
-                // A system stop can make this call fail after the movie is
-                // already complete. The finish callback is authoritative.
-                stopFailureDescription = error.localizedDescription
+                // The stream can already be torn down even when no system
+                // stop was observed. Do not surface the framework error here;
+                // it may be malformed, and the file is authoritative.
+                stopFailureDescription = "The capture stream did not stop cleanly."
             }
         }
 
-        if streamStoppedBySystem, !recordingDidFinish {
-            // The stream may have stopped between the two checks above.
-            if let stream = stream, let recordingOutput = recordingOutput {
-                try? stream.removeRecordingOutput(recordingOutput)
-            }
-        }
-
-        try await waitForRecordingFinish(
-            timeout: NativeRecordingLimits.finishTimeoutSeconds
-        )
-
-        stream = nil
-        recordingOutput = nil
+        // Keep the stream and recording output alive while the movie is
+        // finalized. ScreenCaptureKit can deliver its terminal callbacks after
+        // `stopCapture()` returns, and releasing the objects first would leave
+        // the framework with freed objects. They are retired below, after the
+        // file is usable, and then held for a bounded grace period.
         monitorTask?.cancel()
         monitorTask = nil
 
-        let movieURL = directory.appendingPathComponent("recording.mp4", isDirectory: false)
+        // `stopCapture()` asks the recorder to finish. The MP4 is normally
+        // written by the time it returns, but the
+        // `recordingOutputDidFinishRecording` notification may be delayed or
+        // absent. Wait for a stable, finalized file instead of blocking on
+        // that callback.
+        let asset = try await waitForFinalizedMovie(at: movieURL)
+
         let fileSize = try movieFileSize(at: movieURL)
         guard fileSize < NativeRecordingLimits.maximumMovieBytes else {
             throw NativeRecordingError.movieTooLarge(actualBytes: fileSize)
         }
 
-        let asset = AVURLAsset(url: movieURL)
         let duration = try await asset.load(.duration)
         let durationSeconds = CMTimeGetSeconds(duration)
         let wallSeconds = recordingStartDate.map { Date().timeIntervalSince($0) } ?? 0
@@ -765,6 +808,8 @@ public final class NativeRecordingService: NSObject, ObservableObject {
             warnings: warnings
         )
 
+        retireCaptureObjects()
+
         workingDirectory = nil
         lastResult = result
         lastError = nil
@@ -807,6 +852,43 @@ public final class NativeRecordingService: NSObject, ObservableObject {
                 }
                 self?.handleFinishTimeout()
             }
+        }
+    }
+
+    /// Waits until the finalized movie is on disk and AVFoundation can open
+    /// its container, then returns that asset. This deliberately does not wait
+    /// for `recordingOutputDidFinishRecording`, which may be delayed or skipped
+    /// after `stopCapture()` even when the file was written successfully.
+    private func waitForFinalizedMovie(at url: URL) async throws -> AVURLAsset {
+        let deadline = Date().addingTimeInterval(
+            NativeRecordingLimits.finishTimeoutSeconds
+        )
+        var stability = NativeRecordingFileStability()
+
+        while true {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+            let size = Int64(values?.fileSize ?? 0)
+            let isStable = stability.observe(fileSize: size)
+
+            if isStable,
+               NativeRecordingFile.looksLikeFinalizedMovie(at: url) {
+                // The header and a stable size are necessary but not
+                // sufficient: confirm AVFoundation can open the container.
+                let asset = AVURLAsset(url: url)
+                if let isPlayable = try? await asset.load(.isPlayable), isPlayable {
+                    return asset
+                }
+            }
+
+            if Date() >= deadline {
+                throw NativeRecordingError.finishTimedOut
+            }
+            try await Task.sleep(
+                nanoseconds: UInt64(
+                    NativeRecordingLimits.finalizationPollIntervalSeconds
+                        * 1_000_000_000
+                )
+            )
         }
     }
 
@@ -989,20 +1071,21 @@ public final class NativeRecordingService: NSObject, ObservableObject {
         }
     }
 
-    private func handleRecordingFailure(
-        _ output: SCRecordingOutput,
-        error: Error
-    ) {
+    private func handleRecordingFailure(_ output: SCRecordingOutput) {
         guard output === recordingOutput else {
             return
         }
 
-        recordingFailure = error
+        // Do not dereference the framework's error. A malformed NSError at
+        // ScreenCaptureKit teardown is a suspected crash source, so avoid
+        // touching it before app code can surface anything. When a stop is
+        // already underway, the file-on-disk path remains the source of truth.
+        let recordingError = NativeRecordingError.recordingFailed(
+            "The screen recorder reported a failure."
+        )
+        recordingFailure = recordingError
         finishTimeoutTask?.cancel()
         finishTimeoutTask = nil
-        let recordingError = NativeRecordingError.recordingFailed(
-            error.localizedDescription
-        )
 
         if let finishContinuation = finishContinuation {
             self.finishContinuation = nil
@@ -1020,27 +1103,28 @@ public final class NativeRecordingService: NSObject, ObservableObject {
         }
     }
 
-    private func handleStreamStopped(_ stoppedStream: SCStream, error: Error) {
+    private func handleStreamStopped(_ stoppedStream: SCStream) {
         guard stoppedStream === stream else {
             return
         }
 
         streamStoppedBySystem = true
+        let stopMessage = "macOS ended the capture."
 
         switch state {
         case .recording:
-            pendingStopWarning = error.localizedDescription
+            pendingStopWarning = stopMessage
             _ = beginFinalization(reason: .screenCaptureStopped)
         case .preparing:
             if let startContinuation = startContinuation {
                 self.startContinuation = nil
                 startContinuation.resume(
-                    throwing: NativeRecordingError.recordingStopped(error.localizedDescription)
+                    throwing: NativeRecordingError.recordingStopped(stopMessage)
                 )
             }
             Task { @MainActor [weak self] in
                 await self?.failSession(
-                    NativeRecordingError.recordingStopped(error.localizedDescription)
+                    NativeRecordingError.recordingStopped(stopMessage)
                 )
             }
         case .idle, .choosingContent, .stopping, .cancelling, .finished, .failed:
@@ -1151,15 +1235,48 @@ public final class NativeRecordingService: NSObject, ObservableObject {
         finishTimeoutTask = nil
     }
 
+    /// Stops the stream once for failure or cancellation teardown. If the
+    /// finalization path already asked it to stop, this is a no-op.
     private func stopStreamForCleanup() async {
-        if let stream = stream, !streamStoppedBySystem {
-            try? await stream.stopCapture()
+        guard !streamStoppedBySystem,
+              let stream = stream,
+              stopGate.beginStop(streamAlreadyStopped: false)
+        else {
+            return
         }
+        try? await stream.stopCapture()
     }
 
-    private func releaseCaptureObjects() {
-        stream = nil
-        recordingOutput = nil
+    /// Moves the capture objects out of the live session without deallocating
+    /// them. ScreenCaptureKit may still deliver `recordingOutputDidFinishRecording`
+    /// or `stream(_:didStopWithError:)` after `stopCapture()` returns, so the
+    /// stopped pair stays strongly referenced for a bounded grace period.
+    private func retireCaptureObjects() {
+        guard let stream = stream, let recordingOutput = recordingOutput else {
+            self.stream = nil
+            self.recordingOutput = nil
+            return
+        }
+
+        self.stream = nil
+        self.recordingOutput = nil
+
+        let retired = RetiredCapture(
+            id: UUID(),
+            stream: stream,
+            recordingOutput: recordingOutput
+        )
+        retiredCaptures.append(retired)
+
+        let retiredID = retired.id
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(
+                nanoseconds: UInt64(
+                    NativeRecordingLimits.captureRetirementSeconds * 1_000_000_000
+                )
+            )
+            self?.retiredCaptures.removeAll { $0.id == retiredID }
+        }
     }
 
     private func failSession(_ error: NativeRecordingError) async {
@@ -1191,7 +1308,7 @@ public final class NativeRecordingService: NSObject, ObservableObject {
         }
 
         await stopStreamForCleanup()
-        releaseCaptureObjects()
+        retireCaptureObjects()
         cleanupWorkingDirectory()
 
         if !failureNotified {
@@ -1231,7 +1348,7 @@ public final class NativeRecordingService: NSObject, ObservableObject {
                 timeout: NativeRecordingLimits.cancellationDrainTimeoutSeconds
             )
         }
-        releaseCaptureObjects()
+        retireCaptureObjects()
         cleanupWorkingDirectory()
 
         state = .idle
@@ -1248,8 +1365,10 @@ public final class NativeRecordingService: NSObject, ObservableObject {
         finishContinuation = nil
         stream = nil
         recordingOutput = nil
+        stopGate.reset()
         workingDirectory = nil
         finalizationTask = nil
+        captureArea = nil
 
         recordingStarted = false
         recordingDidFinish = false
@@ -1383,8 +1502,11 @@ extension NativeRecordingService: SCRecordingOutputDelegate {
         _ recordingOutput: SCRecordingOutput,
         didFailWithError error: Error
     ) {
+        // `error` is intentionally not captured or inspected. See
+        // `handleRecordingFailure` for the suspected ScreenCaptureKit
+        // teardown issue.
         Task { @MainActor [weak self] in
-            self?.handleRecordingFailure(recordingOutput, error: error)
+            self?.handleRecordingFailure(recordingOutput)
         }
     }
 
@@ -1402,8 +1524,10 @@ extension NativeRecordingService: SCRecordingOutputDelegate {
 @available(macOS 15.0, *)
 extension NativeRecordingService: SCStreamDelegate {
     public nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        // Do not capture `error`: dereferencing a malformed ScreenCaptureKit
+        // NSError at stream teardown is a suspected crash path.
         Task { @MainActor [weak self] in
-            self?.handleStreamStopped(stream, error: error)
+            self?.handleStreamStopped(stream)
         }
     }
 }
