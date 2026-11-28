@@ -17,7 +17,7 @@ struct DashboardPaletteColor {
     }
 }
 
-/// Semantic tokens mirroring `crates/highlite-relay/src/ui-theme.css`.
+/// Semantic tokens mirroring `packages/sdk/src/theme.ts`.
 ///
 /// The highlighter accents stay vivid in both appearances, so text placed on
 /// them uses `actionInk` rather than a light foreground. Status colors remain

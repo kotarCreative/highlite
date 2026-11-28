@@ -1,7 +1,7 @@
 # Native macOS menu bar app
 
 `apps/macos` is a Swift Package Manager app that supervises a local Highlite relay and
-opens the relay's dashboard. It is a native loopback client, not a replacement for the
+opens its own native dashboard. It is a native loopback client, not a replacement for the
 relay or the browser SDK. SwiftUI/AppKit live in the executable target; Foundation,
 Security, and relay logic live in `HighliteMenuBarCore` so they can be tested without a
 window server.
@@ -81,9 +81,9 @@ The app generates 32-byte hex read and ingest tokens on first run. It writes:
 ```
 
 Startup uses `--env-file`, `--bind 127.0.0.1:<port>`, `--data-dir`, and `--config-dir`.
-It does not pass `--ui`, because the dashboard is part of the app's client flow. The
-initial relay environment allowlists the local demo development origin for browser
-ingest:
+It does not request a relay-served UI; there is none. The dashboard is part of the app's
+native client flow. The initial relay environment allowlists the local demo development
+origin for browser ingest:
 
 ```sh
 HIGHLITE_RELAY_ALLOWED_HOSTS=127.0.0.1:<port>
@@ -412,4 +412,5 @@ After launching from `dist/Highlite.app`:
 - Existing OpenCode sessions only; no creation of new sessions.
 - No exactly-once OpenCode delivery. Ambiguous submissions become `submit-unknown` and
   must be checked manually.
-- The web relay UI stays Jira-only; OpenCode configuration lives in the native app.
+- The relay has no served web UI; Jira and OpenCode configuration live in the native app or
+  the relay's loopback HTTP routes.
