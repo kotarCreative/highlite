@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { ArrowRight, LoaderCircle, UserPlus } from 'lucide-react';
+import { ArrowRight, LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 
@@ -103,7 +103,7 @@ export function SignUpPage({ invitationId }: SignUpPageProps) {
   return (
     <AuthShell
       title={safeInvitationId ? 'Create an account to join' : 'Create an account'}
-      description="Verify your email, then start a workspace or join one your team already configured."
+      description="Verify your email to start or join a workspace."
     >
       {signedInUser ? (
         <Card className="gap-4">
@@ -122,7 +122,7 @@ export function SignUpPage({ invitationId }: SignUpPageProps) {
               }}
             >
               <ArrowRight aria-hidden="true" className="size-4" />
-              {safeInvitationId ? 'Continue to invitation' : 'Open the portal'}
+              {safeInvitationId ? 'Continue to invitation' : 'Continue'}
             </Button>
             <Button asChild variant="outline">
               <Link to="/">Back to home</Link>
@@ -138,21 +138,11 @@ export function SignUpPage({ invitationId }: SignUpPageProps) {
           description={
             safeInvitationId
               ? 'Verify your address, then return here to accept the workspace invitation.'
-              : 'Verify your address before signing in to the portal.'
+              : 'Verify your address, then sign in.'
           }
         />
       ) : (
         <Card className="gap-5">
-          <CardHeader className="gap-2">
-            <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
-              <UserPlus aria-hidden="true" className="size-5" />
-            </div>
-            <CardTitle className="font-serif text-xl">Start with an email</CardTitle>
-            <CardDescription>
-              We’ll send a verification link. No capture data is ever part of your account.
-            </CardDescription>
-          </CardHeader>
-
           <CardContent>
             <form className="space-y-4" onSubmit={handleSubmit} noValidate>
               <div className="space-y-2">

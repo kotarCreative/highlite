@@ -106,7 +106,7 @@ impl Tray for HighliteTray {
         items.push(MenuItem::Separator);
         items.push(
             StandardItem {
-                label: "Open Dashboard".to_owned(),
+                label: "Show Status".to_owned(),
                 enabled: true,
                 activate: Box::new(|this: &mut Self| this.shared.push_action(Action::Show)),
                 ..Default::default()

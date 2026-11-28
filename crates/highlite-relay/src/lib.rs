@@ -24,7 +24,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
@@ -61,11 +61,17 @@ mod recipe_http;
 #[cfg(test)]
 mod recipe_tests;
 mod recipes;
+mod reviewed_archive;
+mod reviewed_sessions;
 
 const MANIFEST_SCHEMA_VERSION: &str = "0.1.0";
 const MAX_PATH_COMPONENTS: usize = 16;
 const MAX_RUN_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_PIPELINE_TIMEOUT_SECONDS: u64 = 300;
+/// A capture may include one optional root `comments.txt` for the session owner.
+/// The relay preserves it verbatim inside the compiled bundle.
+const COMMENTS_FILE_NAME: &str = "comments.txt";
+const MAX_COMMENTS_BYTES: usize = 8 * 1024;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -87,7 +93,6 @@ pub struct RelayConfig {
     pub parakeet: Option<NativeParakeetConfig>,
     pub language: Option<String>,
     pub keep_uploads: bool,
-    pub ui: bool,
     pub allow_pipelines: bool,
     pub pipelines_file: Option<PathBuf>,
     pub pipeline_concurrency: usize,
@@ -205,6 +210,7 @@ impl RelayConfig {
 struct AppState {
     config: Arc<RelayConfig>,
     compile_slots: Arc<Semaphore>,
+    reviewed_slots: Arc<Semaphore>,
     run_slots: Arc<Semaphore>,
     pipelines: Arc<Vec<Pipeline>>,
     in_flight: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -289,6 +295,18 @@ pub struct SessionMetadata {
     pub bundle_url: String,
 }
 
+/// Authenticated session detail. It flattens the stored metadata used by the
+/// list and webhook payloads, then adds the optional owner-supplied comments
+/// that are read from the compiled bundle.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDetail {
+    #[serde(flatten)]
+    pub session: SessionMetadata,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookDelivery {
@@ -367,6 +385,30 @@ impl Drop for InFlightGuard {
     }
 }
 
+impl InFlightGuard {
+    /// Claim a namespaced identity. v1 and v2 share the same set but never the
+    /// same key, so the same session id can be processed by both paths.
+    fn acquire(
+        set: &Arc<Mutex<std::collections::HashSet<String>>>,
+        id: String,
+    ) -> Result<Self, UploadError> {
+        let mut guard = set
+            .lock()
+            .map_err(|_| UploadError::internal("the relay could not track the upload"))?;
+        if !guard.insert(id.clone()) {
+            return Err(UploadError::new(
+                StatusCode::CONFLICT,
+                "this session is already being processed",
+            ));
+        }
+        drop(guard);
+        Ok(Self {
+            set: set.clone(),
+            id,
+        })
+    }
+}
+
 struct TempCapture {
     path: PathBuf,
 }
@@ -393,11 +435,13 @@ pub fn build_app(config: RelayConfig) -> Result<Router, String> {
     }
     let state = AppState {
         compile_slots: Arc::new(Semaphore::new(config.concurrency)),
+        reviewed_slots: Arc::new(Semaphore::new(config.concurrency)),
         run_slots: Arc::new(Semaphore::new(config.pipeline_concurrency)),
         pipelines: Arc::new(pipelines),
         in_flight: Arc::new(Mutex::new(std::collections::HashSet::new())),
         config: Arc::new(config),
     };
+    reviewed_sessions::recover(&state.config.data_dir)?;
 
     let api = Router::new()
         .merge(recipe_http::routes())
@@ -419,13 +463,11 @@ pub fn build_app(config: RelayConfig) -> Result<Router, String> {
             require_api_token,
         ));
 
-    let mut app = Router::new().route("/healthz", get(health));
-    if state.config.ui {
-        app = app.route("/", get(ui_index));
-    }
+    let app = Router::new().route("/healthz", get(health));
 
     Ok(app
         .merge(api)
+        .merge(reviewed_sessions::routes(state.clone()))
         .layer(middleware::from_fn_with_state(state.clone(), guard_request))
         .with_state(state))
 }
@@ -438,28 +480,13 @@ fn create_data_dirs(root: &Path) -> Result<(), String> {
         "downloads",
         "uploads",
         "runs",
+        "v2/sessions",
+        "v2/staging",
     ] {
         fs::create_dir_all(root.join(child))
             .map_err(|error| format!("could not create {}: {error}", root.join(child).display()))?;
     }
     Ok(())
-}
-
-fn render_ui() -> String {
-    include_str!("ui.html")
-        .replace("/* highlite:theme */", include_str!("ui-theme.css"))
-        .replace(
-            "/* highlite:components */",
-            include_str!("ui-components.css"),
-        )
-        .replace(
-            "/* highlite:ui-components */",
-            include_str!("ui-components.js"),
-        )
-}
-
-async fn ui_index() -> Html<String> {
-    Html(render_ui())
 }
 
 async fn health() -> impl IntoResponse {
@@ -589,16 +616,9 @@ async fn guard_request(State(state): State<AppState>, request: Request, next: Ne
                 .authority()
                 .map(|authority| authority.as_str().to_owned())
         });
-    let origin_allowed = match origin.as_deref() {
-        Some(origin) => {
-            origin_is_allowed(origin, &state.config.allowed_origins)
-                || (state.config.ui
-                    && host
-                        .as_deref()
-                        .is_some_and(|host| origin_matches_host(origin, host)))
-        }
-        None => false,
-    };
+    let origin_allowed = origin
+        .as_deref()
+        .is_some_and(|origin| origin_is_allowed(origin, &state.config.allowed_origins));
 
     if origin.is_some() && !origin_allowed {
         return error_response(StatusCode::FORBIDDEN, "origin is not allowed");
@@ -629,15 +649,6 @@ fn origin_is_allowed(origin: &str, allowed: &[String]) -> bool {
     allowed
         .iter()
         .any(|candidate| candidate.trim_end_matches('/').eq_ignore_ascii_case(origin))
-}
-
-/// The bundled UI talks to the relay from the same origin. Browsers still send an
-/// `Origin` header on its POSTs, so let the UI's own origin through without
-/// requiring operators to allowlist their own local address.
-fn origin_matches_host(origin: &str, host: &str) -> bool {
-    origin
-        .split_once("://")
-        .is_some_and(|(_, authority)| authority.eq_ignore_ascii_case(host.trim()))
 }
 
 fn host_is_allowed(host: Option<&str>, allowed: &[String]) -> bool {
@@ -702,18 +713,21 @@ async fn require_api_token(
 }
 
 fn bearer_is_valid(headers: &HeaderMap, tokens: &[String]) -> bool {
-    let Some(value) = headers
+    bearer_token(headers).is_some_and(|token| token_matches(token, tokens))
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers
         .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return false;
-    };
-    let Some((scheme, token)) = value.split_once(' ') else {
-        return false;
-    };
+        .and_then(|value| value.to_str().ok())?;
+    let (scheme, token) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("Bearer") || token.is_empty() {
-        return false;
+        return None;
     }
+    Some(token)
+}
+
+fn token_matches(token: &str, tokens: &[String]) -> bool {
     tokens.iter().fold(false, |matched, candidate| {
         matched | bool::from(token.as_bytes().ct_eq(candidate.as_bytes()))
     })
@@ -920,9 +934,100 @@ async fn get_session(State(state): State<AppState>, RoutePath(id): RoutePath<Str
         return error_response(StatusCode::NOT_FOUND, "session not found");
     };
     match read_metadata(&state.config.data_dir, &id) {
-        Ok(metadata) => (StatusCode::OK, Json(metadata)).into_response(),
+        Ok(metadata) => {
+            let comments = if metadata.status == SessionStatus::Ready {
+                read_bundle_comments(&state.config.data_dir, &id)
+            } else {
+                None
+            };
+            (
+                StatusCode::OK,
+                Json(SessionDetail {
+                    session: metadata,
+                    comments,
+                }),
+            )
+                .into_response()
+        }
         Err(_) => error_response(StatusCode::NOT_FOUND, "session not found"),
     }
+}
+
+/// Read owner comments only when they are a relay-written bundle file.
+///
+/// A historical capture may have referenced a media artifact whose basename is
+/// `comments.txt`. That media is not owner comments, so the compiled manifest is
+/// checked first and the file is read with the same bound used at ingest.
+fn read_bundle_comments(data_dir: &Path, session_id: &str) -> Option<String> {
+    let bundle_dir = data_dir.join("bundles").join(session_id);
+    match bundle_manifest_uses_comments_name(&bundle_dir) {
+        Some(false) => {}
+        // A missing or unparseable compiled manifest is not provenance for a
+        // relay-written comments file, so never expose it.
+        Some(true) | None => return None,
+    }
+    let path = bundle_dir.join(COMMENTS_FILE_NAME);
+    let mut file = fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_COMMENTS_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    (&mut file)
+        .take(MAX_COMMENTS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_COMMENTS_BYTES {
+        return None;
+    }
+    let comments = String::from_utf8(bytes).ok()?;
+    if comments.trim().is_empty() {
+        None
+    } else {
+        Some(comments)
+    }
+}
+
+/// Detect historical media that the compiler copied into the bundle root under
+/// the reserved comments name. Only manifest-referenced artifacts and keyframes
+/// are considered; other bundle text cannot shadow the owner comments.
+///
+/// `None` means the compiled manifest is unavailable or unreadable, which is
+/// also not provenance for a comments file. `Some(true)` means historical media
+/// owns the reserved name.
+fn bundle_manifest_uses_comments_name(bundle_dir: &Path) -> Option<bool> {
+    const MAX_INSPECTED_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+    let mut file = fs::File::open(bundle_dir.join("manifest.json")).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_INSPECTED_MANIFEST_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    (&mut file)
+        .take(MAX_INSPECTED_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_INSPECTED_MANIFEST_BYTES {
+        return None;
+    }
+    let manifest = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let media_names = manifest["artifacts"]
+        .as_object()
+        .into_iter()
+        .flat_map(|artifacts| artifacts.values())
+        .chain(
+            manifest["keyframes"]
+                .as_array()
+                .into_iter()
+                .flat_map(|keyframes| keyframes.iter())
+                .map(|keyframe| &keyframe["imagePath"]),
+        );
+    Some(
+        media_names
+            .filter_map(Value::as_str)
+            .filter_map(|path| Path::new(path).file_name())
+            .any(|name| name.eq_ignore_ascii_case(COMMENTS_FILE_NAME)),
+    )
 }
 
 async fn get_bundle(State(state): State<AppState>, RoutePath(id): RoutePath<String>) -> Response {
@@ -1282,7 +1387,7 @@ fn collect_runs(data_dir: &Path, session_id: Option<&str>) -> Vec<PipelineRun> {
 }
 
 fn process_upload(state: &AppState, bytes: Bytes) -> Result<UploadOutcome, UploadError> {
-    let (capture, manifest) = extract_capture(&state.config, &bytes)?;
+    let (capture, manifest, comments) = extract_capture(&state.config, &bytes)?;
     let session_id = manifest.session_id.clone();
 
     if let Ok(existing) = read_metadata(&state.config.data_dir, &session_id)
@@ -1332,7 +1437,14 @@ fn process_upload(state: &AppState, bytes: Bytes) -> Result<UploadOutcome, Uploa
     let _ = fs::remove_dir_all(&bundle_dir);
     let _ = fs::remove_file(&download_path);
 
-    match compile_upload(state, &manifest, &capture.path, &bundle_dir, &download_path) {
+    match compile_upload(
+        state,
+        &manifest,
+        &capture.path,
+        &bundle_dir,
+        &download_path,
+        comments.as_deref(),
+    ) {
         Ok(summary) => {
             let metadata = SessionMetadata {
                 session_id: session_id.clone(),
@@ -1601,6 +1713,7 @@ fn compile_upload(
     capture_dir: &Path,
     bundle_dir: &Path,
     download_path: &Path,
+    comments: Option<&str>,
 ) -> Result<String, UploadError> {
     let mut manifest = manifest.clone();
     if manifest.transcript.is_empty()
@@ -1631,10 +1744,45 @@ fn compile_upload(
     let mut compiled = compile_capture(&input);
     let written = write_bundle(&mut compiled, capture_dir, bundle_dir, &state.config.bundle)
         .map_err(|error| UploadError::unprocessable(error.to_string()))?;
+    write_bundle_comments(bundle_dir, comments)?;
     zip_directory(bundle_dir, download_path).map_err(|error| {
         UploadError::internal(format!("could not package the compiled bundle: {error}"))
     })?;
     Ok(written.summary)
+}
+
+/// Reserve the root `comments.txt` name only when the owner supplied comments.
+///
+/// The compiler copies manifest-referenced audio/video into the bundle root using
+/// the artifact basename. A capture whose media basename matches `comments.txt`
+/// (in any case) would collide with the relay-written comments. Reject that only
+/// when comments are present so historical captures with such media, but no
+/// comments, still compile and download unchanged.
+fn write_bundle_comments(bundle_dir: &Path, comments: Option<&str>) -> Result<(), UploadError> {
+    let Some(comments) = comments else {
+        return Ok(());
+    };
+    let entries = fs::read_dir(bundle_dir).map_err(|error| {
+        UploadError::internal(format!("could not inspect the compiled bundle: {error}"))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            UploadError::internal(format!("could not inspect the compiled bundle: {error}"))
+        })?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(COMMENTS_FILE_NAME))
+        {
+            return Err(UploadError::unprocessable(
+                "the capture uses the reserved bundle file name comments.txt",
+            ));
+        }
+    }
+    fs::write(bundle_dir.join(COMMENTS_FILE_NAME), comments.as_bytes()).map_err(|error| {
+        UploadError::internal(format!("could not store the session comments: {error}"))
+    })?;
+    Ok(())
 }
 
 enum TranscriptionOutcome {
@@ -1712,7 +1860,7 @@ fn push_unique_warning(warnings: &mut Vec<String>, message: &str) {
 fn extract_capture(
     config: &RelayConfig,
     bytes: &[u8],
-) -> Result<(TempCapture, HighliteManifest), UploadError> {
+) -> Result<(TempCapture, HighliteManifest, Option<String>), UploadError> {
     let path = config.data_dir.join("inbox").join(temp_name("capture"));
     fs::create_dir_all(&path)
         .map_err(|error| UploadError::internal(format!("could not create inbox: {error}")))?;
@@ -1725,6 +1873,7 @@ fn extract_capture(
     }
     let mut files = 0usize;
     let mut extracted = 0u64;
+    let mut comments_entry: Option<PathBuf> = None;
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -1753,6 +1902,14 @@ fn extract_capture(
             return Err(UploadError::bad_request(
                 "the archive contains a symbolic link",
             ));
+        }
+        if is_root_comments_path(&relative) {
+            if comments_entry.is_some() {
+                return Err(UploadError::bad_request(
+                    "the archive must contain at most one comments.txt",
+                ));
+            }
+            comments_entry = Some(relative.clone());
         }
         let remaining = config.max_uncompressed_bytes.saturating_sub(extracted);
         if remaining == 0 {
@@ -1799,7 +1956,57 @@ fn extract_capture(
     }
     checked_session_id(&manifest.session_id)
         .ok_or_else(|| UploadError::bad_request("manifest.json has an invalid sessionId"))?;
-    Ok((capture, manifest))
+    let comments = match comments_entry {
+        Some(relative) => read_capture_comments(&capture.path.join(relative))?,
+        None => None,
+    };
+    Ok((capture, manifest, comments))
+}
+
+fn is_root_comments_path(path: &Path) -> bool {
+    path.components().count() == 1
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(COMMENTS_FILE_NAME))
+}
+
+fn read_capture_comments(path: &Path) -> Result<Option<String>, UploadError> {
+    let mut file = fs::File::open(path).map_err(|error| {
+        UploadError::internal(format!("could not inspect the session comments: {error}"))
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        UploadError::internal(format!("could not inspect the session comments: {error}"))
+    })?;
+    if !metadata.is_file() {
+        return Err(UploadError::unprocessable(
+            "comments.txt must be a regular file",
+        ));
+    }
+    if metadata.len() > MAX_COMMENTS_BYTES as u64 {
+        return Err(UploadError::unprocessable(
+            "comments.txt must be at most 8192 bytes",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    (&mut file)
+        .take(MAX_COMMENTS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            UploadError::internal(format!("could not read the session comments: {error}"))
+        })?;
+    if bytes.len() > MAX_COMMENTS_BYTES {
+        return Err(UploadError::unprocessable(
+            "comments.txt must be at most 8192 bytes",
+        ));
+    }
+    let comments = String::from_utf8(bytes)
+        .map_err(|_| UploadError::unprocessable("comments.txt must be valid UTF-8"))?;
+    if comments.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(comments))
+    }
 }
 
 fn safe_relative_path(path: &Path) -> bool {
@@ -1979,7 +2186,6 @@ pub fn config_from_args(args: &[String]) -> Result<RelayConfig, String> {
     let mut bind_override: Option<String> = None;
     let mut data_dir_override: Option<PathBuf> = None;
     let mut config_dir_override: Option<PathBuf> = None;
-    let mut ui_override: Option<bool> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -2012,7 +2218,6 @@ pub fn config_from_args(args: &[String]) -> Result<RelayConfig, String> {
                     args.get(index).ok_or("--config-dir needs a value")?,
                 ));
             }
-            "--ui" => ui_override = Some(true),
             flag if flag.starts_with('-') => {
                 return Err(format!(
                     "unknown option: {flag}; put relay settings in an env file and pass --env-file"
@@ -2046,14 +2251,13 @@ pub fn config_from_args(args: &[String]) -> Result<RelayConfig, String> {
                 .to_owned(),
         );
     }
-    config_from_values(values, bind_override, data_dir_override, ui_override)
+    config_from_values(values, bind_override, data_dir_override)
 }
 
 fn config_from_values(
     values: HashMap<String, String>,
     bind_override: Option<String>,
     data_dir_override: Option<PathBuf>,
-    ui_override: Option<bool>,
 ) -> Result<RelayConfig, String> {
     let lookup = |name: &str| values.get(name).cloned();
     let bind = bind_override
@@ -2099,10 +2303,6 @@ fn config_from_values(
         "HIGHLITE_RELAY_KEEP_UPLOADS",
         false,
     )?;
-    let ui = match ui_override {
-        Some(value) => value,
-        None => env_bool(lookup("HIGHLITE_RELAY_UI"), "HIGHLITE_RELAY_UI", false)?,
-    };
     let allow_pipelines = env_bool(
         lookup("HIGHLITE_RELAY_ALLOW_PIPELINES"),
         "HIGHLITE_RELAY_ALLOW_PIPELINES",
@@ -2196,7 +2396,6 @@ fn config_from_values(
         parakeet,
         language: lookup("HIGHLITE_RELAY_LANGUAGE"),
         keep_uploads,
-        ui,
         allow_pipelines,
         pipelines_file,
         pipeline_concurrency: usize::try_from(pipeline_concurrency).unwrap_or(usize::MAX),
@@ -2410,7 +2609,7 @@ fn default_hosts_from_bind(bind: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, header};
@@ -2419,7 +2618,7 @@ mod tests {
     use tempfile::TempDir;
     use tower::ServiceExt;
 
-    fn minimal_manifest(session_id: &str) -> HighliteManifest {
+    pub(crate) fn minimal_manifest(session_id: &str) -> HighliteManifest {
         serde_json::from_value(json!({
             "schemaVersion": "0.1.0",
             "sessionId": session_id,
@@ -2439,77 +2638,46 @@ mod tests {
     }
 
     pub(super) fn capture_zip(session_id: &str) -> Vec<u8> {
-        let manifest = minimal_manifest(session_id);
+        zip_capture_manifest(&minimal_manifest(session_id), &[])
+    }
+
+    pub(crate) fn zip_capture_manifest(
+        manifest: &HighliteManifest,
+        files: &[(&str, &[u8])],
+    ) -> Vec<u8> {
         let mut bytes = Cursor::new(Vec::new());
         {
             let mut writer = ZipWriter::new(&mut bytes);
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer.start_file("manifest.json", options).unwrap();
             writer
-                .start_file(
-                    "manifest.json",
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-                )
+                .write_all(serde_json::to_string(manifest).unwrap().as_bytes())
                 .unwrap();
-            writer
-                .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
-                .unwrap();
+            for (name, contents) in files {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(contents).unwrap();
+            }
             writer.finish().unwrap();
         }
         bytes.into_inner()
     }
 
+    fn capture_zip_with_files(session_id: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+        zip_capture_manifest(&minimal_manifest(session_id), files)
+    }
+
     pub(super) fn capture_zip_with_video(session_id: &str, video: &[u8]) -> Vec<u8> {
         let mut manifest = minimal_manifest(session_id);
         manifest.artifacts.video = Some("recording.mp4".to_owned());
-        let mut bytes = Cursor::new(Vec::new());
-        {
-            let mut writer = ZipWriter::new(&mut bytes);
-            writer
-                .start_file(
-                    "manifest.json",
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-                )
-                .unwrap();
-            writer
-                .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
-                .unwrap();
-            writer
-                .start_file(
-                    "recording.mp4",
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-                )
-                .unwrap();
-            writer.write_all(video).unwrap();
-            writer.finish().unwrap();
-        }
-        bytes.into_inner()
+        zip_capture_manifest(&manifest, &[("recording.mp4", video)])
     }
 
     pub(super) fn capture_zip_with_audio(session_id: &str, audio: &[u8]) -> Vec<u8> {
         let mut manifest = minimal_manifest(session_id);
         manifest.artifacts.audio = Some("audio.wav".to_owned());
         manifest.audio_offset_ms = Some(250);
-        let mut bytes = Cursor::new(Vec::new());
-        {
-            let mut writer = ZipWriter::new(&mut bytes);
-            writer
-                .start_file(
-                    "manifest.json",
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-                )
-                .unwrap();
-            writer
-                .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
-                .unwrap();
-            writer
-                .start_file(
-                    "audio.wav",
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-                )
-                .unwrap();
-            writer.write_all(audio).unwrap();
-            writer.finish().unwrap();
-        }
-        bytes.into_inner()
+        zip_capture_manifest(&manifest, &[("audio.wav", audio)])
     }
 
     #[cfg(unix)]
@@ -2525,7 +2693,7 @@ mod tests {
         fs::set_permissions(path, permissions).unwrap();
     }
 
-    async fn upload_capture(app: Router, zip: Vec<u8>) -> Response {
+    pub(crate) async fn upload_capture(app: Router, zip: Vec<u8>) -> Response {
         let mut upload = request(Method::POST, "/v1/sessions", Body::from(zip));
         upload.headers_mut().insert(
             AUTHORIZATION,
@@ -2535,6 +2703,23 @@ mod tests {
             .headers_mut()
             .insert(CONTENT_TYPE, HeaderValue::from_static("application/zip"));
         app.oneshot(upload).await.unwrap()
+    }
+
+    pub(crate) fn read_request(uri: &str) -> Request<Body> {
+        let mut request = request(Method::GET, uri, Body::empty());
+        request.headers_mut().insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer read-secret"),
+        );
+        request
+    }
+
+    fn zip_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("valid ZIP");
+        let mut entry = archive.by_name(name).ok()?;
+        let mut contents = Vec::new();
+        entry.read_to_end(&mut contents).expect("read ZIP entry");
+        Some(contents)
     }
 
     fn bundle_manifest(config: &RelayConfig, session_id: &str) -> Value {
@@ -2566,7 +2751,6 @@ mod tests {
             parakeet: None,
             language: None,
             keep_uploads: false,
-            ui: false,
             allow_pipelines: false,
             pipelines_file: None,
             pipeline_concurrency: 1,
@@ -2576,7 +2760,7 @@ mod tests {
         }
     }
 
-    fn test_app(temp: &TempDir) -> (Router, RelayConfig) {
+    pub(crate) fn test_app(temp: &TempDir) -> (Router, RelayConfig) {
         let config = test_config(temp);
         let app = build_app(config.clone()).expect("app should build");
         (app, config)
@@ -2842,6 +3026,405 @@ mod tests {
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/zip"
+        );
+    }
+
+    #[tokio::test]
+    async fn exposes_root_comments_only_in_authenticated_detail_and_bundle() {
+        let temp = TempDir::new().unwrap();
+        let (app, config) = test_app(&temp);
+        let comments = "Primary action: click Save\nFollow-up: verify the saved state.\n";
+        let response = upload_capture(
+            app.clone(),
+            capture_zip_with_files("session-comments", &[("comments.txt", comments.as_bytes())]),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let ingest: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(ingest["sessionId"], "session-comments");
+        assert!(
+            ingest.get("comments").is_none(),
+            "the ingest response must not expose comments"
+        );
+
+        let stored: Value = serde_json::from_slice(
+            &fs::read(config.data_dir.join("sessions/session-comments.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            stored.get("comments").is_none(),
+            "the session record must not expose comments to lists or webhooks"
+        );
+
+        let response = app
+            .clone()
+            .oneshot(read_request("/v1/sessions"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let list: Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            list["sessions"][0].get("comments").is_none(),
+            "the session list must not expose comments"
+        );
+
+        // The read token is required: an ingest token cannot read session detail.
+        let mut ingest_detail =
+            request(Method::GET, "/v1/sessions/session-comments", Body::empty());
+        ingest_detail.headers_mut().insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer ingest-secret"),
+        );
+        assert_eq!(
+            app.clone().oneshot(ingest_detail).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let response = app
+            .clone()
+            .oneshot(read_request("/v1/sessions/session-comments"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let detail: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(detail["sessionId"], "session-comments");
+        assert_eq!(detail["comments"], comments);
+
+        let response = app
+            .oneshot(read_request("/v1/sessions/session-comments/bundle.zip"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            zip_entry(&body, "comments.txt").expect("comments.txt in the bundle"),
+            comments.as_bytes()
+        );
+    }
+
+    #[tokio::test]
+    async fn omits_blank_comments_from_detail_and_bundle() {
+        let temp = TempDir::new().unwrap();
+        let (app, config) = test_app(&temp);
+        for (session_id, comments) in [
+            ("session-empty-comments", b"".as_slice()),
+            ("session-whitespace-comments", b" \n\t\r\n".as_slice()),
+        ] {
+            let response = upload_capture(
+                app.clone(),
+                capture_zip_with_files(session_id, &[("comments.txt", comments)]),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+
+            let response = app
+                .clone()
+                .oneshot(read_request(&format!("/v1/sessions/{session_id}")))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let detail: Value = serde_json::from_slice(&body).unwrap();
+            assert!(
+                detail.get("comments").is_none(),
+                "blank comments must not appear in detail"
+            );
+
+            let response = app
+                .clone()
+                .oneshot(read_request(&format!(
+                    "/v1/sessions/{session_id}/bundle.zip"
+                )))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert!(
+                zip_entry(&body, "comments.txt").is_none(),
+                "blank comments must not produce a bundle file"
+            );
+            assert!(
+                !config
+                    .data_dir
+                    .join("bundles")
+                    .join(session_id)
+                    .join("comments.txt")
+                    .exists()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn enforces_comments_size_and_encoding_limits() {
+        let temp = TempDir::new().unwrap();
+        let (app, _) = test_app(&temp);
+
+        let largest = "a".repeat(MAX_COMMENTS_BYTES);
+        let response = upload_capture(
+            app.clone(),
+            capture_zip_with_files(
+                "session-comments-boundary",
+                &[("comments.txt", largest.as_bytes())],
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let response = app
+            .clone()
+            .oneshot(read_request("/v1/sessions/session-comments-boundary"))
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let detail: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            detail["comments"].as_str().unwrap().len(),
+            MAX_COMMENTS_BYTES
+        );
+
+        let oversized = "a".repeat(MAX_COMMENTS_BYTES + 1);
+        let response = upload_capture(
+            app.clone(),
+            capture_zip_with_files(
+                "session-comments-oversized",
+                &[("comments.txt", oversized.as_bytes())],
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let response = upload_capture(
+            app.clone(),
+            capture_zip_with_files(
+                "session-comments-invalid-utf8",
+                &[("comments.txt", b"not valid: \xff")],
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn rejects_a_case_insensitive_media_collision_with_comments() {
+        let temp = TempDir::new().unwrap();
+        let (app, config) = test_app(&temp);
+        let mut manifest = minimal_manifest("session-comments-collision");
+        manifest.artifacts.video = Some("media/Comments.TXT".to_owned());
+        let zip = zip_capture_manifest(
+            &manifest,
+            &[
+                ("media/Comments.TXT", b"video bytes"),
+                ("comments.txt", b"owner comments"),
+            ],
+        );
+
+        let response = upload_capture(app, zip).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            !config
+                .data_dir
+                .join("downloads/session-comments-collision.zip")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn accepts_legacy_media_named_comments_without_supplied_comments() {
+        let temp = TempDir::new().unwrap();
+        let (app, config) = test_app(&temp);
+        let mut manifest = minimal_manifest("session-legacy-comments-media");
+        manifest.artifacts.video = Some("media/Comments.TXT".to_owned());
+        let zip = zip_capture_manifest(&manifest, &[("media/Comments.TXT", b"video bytes")]);
+
+        let response = upload_capture(app.clone(), zip).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(
+            config
+                .data_dir
+                .join("downloads/session-legacy-comments-media.zip")
+                .exists()
+        );
+
+        // The media file is not owner comments, even on a case-insensitive
+        // filesystem where a comments.txt lookup could find it.
+        let response = app
+            .oneshot(read_request("/v1/sessions/session-legacy-comments-media"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let detail: Value = serde_json::from_slice(&body).unwrap();
+        assert!(detail.get("comments").is_none());
+    }
+
+    #[tokio::test]
+    async fn ignores_bundle_comments_that_are_not_from_a_ready_session() {
+        let temp = TempDir::new().unwrap();
+        let (app, config) = test_app(&temp);
+        let bundle_dir = config.data_dir.join("bundles/session-failed-comments");
+        fs::create_dir_all(&bundle_dir).unwrap();
+        fs::write(bundle_dir.join(COMMENTS_FILE_NAME), b"private").unwrap();
+        fs::write(
+            config
+                .data_dir
+                .join("sessions/session-failed-comments.json"),
+            serde_json::to_vec(&json!({
+                "sessionId": "session-failed-comments",
+                "status": "failed",
+                "receivedAtMs": 1,
+                "bytes": 1,
+                "error": "compile failed",
+                "statusUrl": "/v1/sessions/session-failed-comments",
+                "bundleUrl": "/v1/sessions/session-failed-comments/bundle.zip"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let response = app
+            .oneshot(read_request("/v1/sessions/session-failed-comments"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let detail: Value = serde_json::from_slice(&body).unwrap();
+        assert!(detail.get("comments").is_none());
+    }
+
+    #[tokio::test]
+    async fn bounds_and_checks_provenance_of_bundle_comments() {
+        let temp = TempDir::new().unwrap();
+        let (app, config) = test_app(&temp);
+        for id in [
+            "session-oversized-comments",
+            "session-media-provenance",
+            "session-manifestless-comments",
+        ] {
+            fs::create_dir_all(config.data_dir.join("bundles").join(id)).unwrap();
+            fs::write(
+                config.data_dir.join("sessions").join(format!("{id}.json")),
+                serde_json::to_vec(&json!({
+                    "sessionId": id,
+                    "status": "ready",
+                    "receivedAtMs": 1,
+                    "bytes": 1,
+                    "statusUrl": format!("/v1/sessions/{id}"),
+                    "bundleUrl": format!("/v1/sessions/{id}/bundle.zip")
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        fs::write(
+            config
+                .data_dir
+                .join("bundles/session-oversized-comments/manifest.json"),
+            serde_json::to_vec(&json!({ "artifacts": {} })).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            config
+                .data_dir
+                .join("bundles/session-oversized-comments/comments.txt"),
+            "a".repeat(MAX_COMMENTS_BYTES + 1),
+        )
+        .unwrap();
+        fs::write(
+            config
+                .data_dir
+                .join("bundles/session-media-provenance/comments.txt"),
+            b"historical media",
+        )
+        .unwrap();
+        fs::write(
+            config
+                .data_dir
+                .join("bundles/session-media-provenance/manifest.json"),
+            serde_json::to_vec(&json!({
+                "artifacts": { "video": "media/Comments.TXT" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            config
+                .data_dir
+                .join("bundles/session-manifestless-comments/comments.txt"),
+            b"no provenance",
+        )
+        .unwrap();
+
+        for id in [
+            "session-oversized-comments",
+            "session-media-provenance",
+            "session-manifestless-comments",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(read_request(&format!("/v1/sessions/{id}")))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let detail: Value = serde_json::from_slice(&body).unwrap();
+            assert!(
+                detail.get("comments").is_none(),
+                "{id} must not expose comments from an untrusted or oversized file"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_the_first_successful_comments_on_a_duplicate_upload() {
+        let temp = TempDir::new().unwrap();
+        let (app, config) = test_app(&temp);
+        let first = capture_zip_with_files(
+            "session-deduped-comments",
+            &[("comments.txt", b"first submission")],
+        );
+        assert_eq!(
+            upload_capture(app.clone(), first).await.status(),
+            StatusCode::CREATED
+        );
+
+        let second = capture_zip_with_files(
+            "session-deduped-comments",
+            &[("comments.txt", b"second submission")],
+        );
+        let response = upload_capture(app.clone(), second).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .clone()
+            .oneshot(read_request("/v1/sessions/session-deduped-comments"))
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let detail: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(detail["comments"], "first submission");
+
+        let response = app
+            .oneshot(read_request(
+                "/v1/sessions/session-deduped-comments/bundle.zip",
+            ))
+            .await
+            .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            zip_entry(&body, "comments.txt").unwrap(),
+            b"first submission"
+        );
+        assert_eq!(
+            fs::read(
+                config
+                    .data_dir
+                    .join("bundles/session-deduped-comments/comments.txt")
+            )
+            .unwrap(),
+            b"first submission"
         );
     }
 
@@ -3208,42 +3791,136 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serves_the_sessions_ui_when_enabled() {
+    async fn serves_no_root_html_or_ui_assets() {
         let temp = TempDir::new().unwrap();
-        let mut config = test_config(&temp);
-        config.ui = true;
-        let app = build_app(config).expect("app should build");
-        let response = app
-            .oneshot(request(Method::GET, "/", Body::empty()))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let html = String::from_utf8(body.to_vec()).unwrap();
-        assert!(html.contains("Highlite sessions"));
-        assert!(html.contains("--color-highlight-yellow: #efff3d"));
-        assert!(html.contains(".wizard-shell"));
-        assert!(html.contains(include_str!("ui-components.js").trim()));
-        assert!(!html.contains("/* highlite:theme */"));
-        assert!(!html.contains("/* highlite:components */"));
-        assert!(!html.contains("/* highlite:ui-components */"));
+        let (app, _) = test_app(&temp);
+        for path in [
+            "/",
+            "/ui.html",
+            "/ui-components.css",
+            "/ui-components.js",
+            "/ui-theme.css",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request(Method::GET, path, Body::empty()))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            assert!(
+                !response
+                    .headers()
+                    .get(CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.starts_with("text/html")),
+                "{path} served an HTML content type"
+            );
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let body = String::from_utf8_lossy(&body);
+            assert!(!body.contains("<html"), "{path} served HTML");
+            assert!(
+                !body.contains("Highlite sessions"),
+                "{path} served the removed UI"
+            );
+            assert!(!body.contains("read-secret"), "{path} leaked a token");
+        }
     }
 
     #[tokio::test]
-    async fn allows_same_origin_requests_from_the_ui() {
+    async fn browser_origins_require_an_exact_allowlist_entry() {
         let temp = TempDir::new().unwrap();
         let mut config = test_config(&temp);
-        config.ui = true;
         config.allowed_hosts = vec!["relay.test".to_owned()];
         config.allowed_origins = Vec::new();
         let app = build_app(config).expect("app should build");
+
+        // The relay's own host is not implicitly trusted as a browser origin.
+        let mut same_host = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/sessions")
+            .header(HOST, "relay.test")
+            .header(ORIGIN, "http://relay.test")
+            .body(Body::from(capture_zip("session-same-origin")))
+            .unwrap();
+        same_host.headers_mut().insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer ingest-secret"),
+        );
+        same_host
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+        let response = app.oneshot(same_host).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(
+            response
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+
+        // Only the exact allowlisted origin receives CORS headers.
+        let temp = TempDir::new().unwrap();
+        let mut config = test_config(&temp);
+        config.allowed_origins = vec!["https://app.test".to_owned()];
+        let app = build_app(config).expect("app should build");
+
+        let response = app
+            .clone()
+            .oneshot(request(Method::OPTIONS, "/v1/sessions", Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+            "https://app.test"
+        );
+        assert!(
+            response
+                .headers()
+                .get(VARY)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains("Origin"))
+        );
+
+        let mut denied = request(Method::GET, "/healthz", Body::empty());
+        denied
+            .headers_mut()
+            .insert(ORIGIN, HeaderValue::from_static("https://evil.test"));
+        let response = app.oneshot(denied).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(
+            response
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn native_requests_without_origin_are_not_cors_restricted() {
+        let temp = TempDir::new().unwrap();
+        let (app, _) = test_app(&temp);
+
+        let health = Request::builder()
+            .method(Method::GET)
+            .uri("/healthz")
+            .header(HOST, "relay.test")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(health).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
 
         let mut upload = Request::builder()
             .method(Method::POST)
             .uri("/v1/sessions")
             .header(HOST, "relay.test")
-            .header(ORIGIN, "http://relay.test")
-            .body(Body::from(capture_zip("session-ui")))
+            .body(Body::from(capture_zip("session-native")))
             .unwrap();
         upload.headers_mut().insert(
             AUTHORIZATION,
@@ -3322,7 +3999,10 @@ mod tests {
         let mut upload = request(
             Method::POST,
             "/v1/sessions",
-            Body::from(capture_zip("session-webhook")),
+            Body::from(capture_zip_with_files(
+                "session-webhook",
+                &[("comments.txt", b"webhook-private-comment")],
+            )),
         );
         upload.headers_mut().insert(
             AUTHORIZATION,
@@ -3358,6 +4038,14 @@ mod tests {
         assert_eq!(payload["event"], "session.ready");
         assert_eq!(payload["sessionId"], "session-webhook");
         assert!(payload["session"]["webhook"].is_null());
+        assert!(
+            payload["session"].get("comments").is_none(),
+            "webhook metadata must not expose comments"
+        );
+        assert!(
+            !String::from_utf8_lossy(&body).contains("webhook-private-comment"),
+            "webhook body must not contain the comments"
+        );
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
@@ -3403,7 +4091,6 @@ mod tests {
             ("HIGHLITE_RELAY_MAX_FILES".to_owned(), "55".to_owned()),
             ("HIGHLITE_RELAY_CONCURRENCY".to_owned(), "3".to_owned()),
             ("HIGHLITE_RELAY_KEEP_UPLOADS".to_owned(), "yes".to_owned()),
-            ("HIGHLITE_RELAY_UI".to_owned(), "true".to_owned()),
             (
                 "HIGHLITE_RELAY_PIPELINES_FILE".to_owned(),
                 "/tmp/pipelines.json".to_owned(),
@@ -3454,7 +4141,7 @@ mod tests {
                 "1200".to_owned(),
             ),
         ]);
-        let config = config_from_values(values, None, None, None).expect("config should parse");
+        let config = config_from_values(values, None, None).expect("config should parse");
         assert_eq!(config.bind, "0.0.0.0:9999");
         assert_eq!(config.data_dir, PathBuf::from("/tmp/relay"));
         assert_eq!(config.config_dir, PathBuf::from("private-config"));
@@ -3473,7 +4160,6 @@ mod tests {
         assert_eq!(config.max_files, 55);
         assert_eq!(config.concurrency, 3);
         assert!(config.keep_uploads);
-        assert!(config.ui);
         assert!(!config.allow_pipelines);
         assert_eq!(
             config.pipelines_file,
@@ -3526,7 +4212,7 @@ mod tests {
             ("HIGHLITE_RELAY_LANGUAGE".to_owned(), "en".to_owned()),
         ]);
 
-        let config = config_from_values(values, None, None, None).expect("config should parse");
+        let config = config_from_values(values, None, None).expect("config should parse");
         assert!(config.transcriber_command.is_none());
         assert_eq!(
             config.parakeet,
@@ -3556,7 +4242,7 @@ mod tests {
 
         let values = load_env_files(&[path]).expect("env file should load");
         let config =
-            config_from_values(values, None, None, None).expect("config should parse the env file");
+            config_from_values(values, None, None).expect("config should parse the env file");
 
         let parakeet = config
             .parakeet
@@ -3603,7 +4289,7 @@ mod tests {
         ]);
 
         let temp = TempDir::new().unwrap();
-        let config = config_from_values(values, None, Some(temp.path().to_path_buf()), None)
+        let config = config_from_values(values, None, Some(temp.path().to_path_buf()))
             .expect("a partial native install must not block startup");
         assert_eq!(
             config.parakeet,
@@ -3659,7 +4345,7 @@ mod tests {
             ),
         ]);
 
-        let config = config_from_values(values, None, None, None)
+        let config = config_from_values(values, None, None)
             .expect("the explicit command should take precedence");
         assert_eq!(
             config.transcriber_command.as_deref(),
@@ -3690,7 +4376,7 @@ mod tests {
             ("HIGHLITE_RELAY_FFMPEG".to_owned(), "/opt/ffmpeg".to_owned()),
         ]);
 
-        let config = config_from_values(values, None, None, None)
+        let config = config_from_values(values, None, None)
             .expect("a blank command must not make the config invalid");
         assert!(config.transcriber_command.is_none());
         assert!(config.parakeet.is_some());
@@ -3702,7 +4388,7 @@ mod tests {
             ),
             ("HIGHLITE_ASR_COMMAND".to_owned(), String::new()),
         ]);
-        let config = config_from_values(only_blank, None, None, None)
+        let config = config_from_values(only_blank, None, None)
             .expect("a blank ASR command must not be treated as explicit");
         assert!(config.transcriber_command.is_none());
         assert!(config.parakeet.is_none());
@@ -3748,6 +4434,9 @@ mod tests {
             config_from_args(&["--webhook-url".to_owned(), "https://hooks.test".to_owned()])
                 .unwrap_err();
         assert!(error.contains("env file"));
+
+        let error = config_from_args(&["--ui".to_owned()]).unwrap_err();
+        assert!(error.contains("unknown option"));
     }
 
     #[test]

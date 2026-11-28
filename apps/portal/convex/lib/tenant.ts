@@ -178,3 +178,20 @@ export async function requireAdminForExpectedOrg(
 ): Promise<TenantAuth> {
   return assertAdmin(assertExpectedOrg(await requireTenant(ctx), expectedOrgId));
 }
+
+/**
+ * Admin/owner-only read where a stale organization assertion is a switching
+ * state, not an error. The tenant still comes from the live session and current
+ * membership; `null` only means the caller must wait for the active
+ * organization to match the UI's assertion before configuration is returned.
+ */
+export async function requireAdminForExpectedOrgOrNull(
+  ctx: TenantCtx,
+  expectedOrgId: string,
+): Promise<TenantAuth | null> {
+  const tenant = await requireTenant(ctx);
+  if (!tenantMatchesExpectedOrg(tenant, expectedOrgId)) {
+    return null;
+  }
+  return assertAdmin(tenant);
+}

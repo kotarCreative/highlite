@@ -1,12 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import {
-  ArrowRight,
-  Download,
-  KeyRound,
-  MousePointerClick,
-  ShieldCheck,
-  Sparkles,
-} from 'lucide-react';
+import { ArrowRight, Eye, MousePointerClick, Send, Sparkles } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,18 +9,18 @@ import { BrandWordmark, Eyebrow, MarkerUnderline } from '@/features/portal/brand
 const features = [
   {
     icon: MousePointerClick,
-    title: 'Capture in the page',
-    copy: 'The browser recorder starts from an explicit click. No background capture, no hidden upload.',
+    title: 'Record in the page',
+    copy: 'Start from the page where the bug happens. The session keeps frames, steps, and notes together.',
   },
   {
-    icon: KeyRound,
-    title: 'Register exact origins',
-    copy: 'Issue a publishable key for each site. The embed only answers on the origin you configured.',
+    icon: Eye,
+    title: 'Review the capture',
+    copy: 'Check the frames, add comments, and make sure the session tells the story clearly.',
   },
   {
-    icon: ShieldCheck,
-    title: 'Keep proof local',
-    copy: 'Screenshots, narration, and form context stay in the browser until someone downloads a ZIP.',
+    icon: Send,
+    title: 'Send it to your team',
+    copy: 'Send the finished capture to your workspace, or save a local copy.',
   },
 ];
 
@@ -47,7 +40,7 @@ export function SignedOutLanding() {
               <Link to="/sign-in">Sign in</Link>
             </Button>
             <Button asChild size="sm">
-              <Link to="/sign-up">Get started</Link>
+              <Link to="/sign-up">Create account</Link>
             </Button>
           </div>
         </div>
@@ -56,31 +49,26 @@ export function SignedOutLanding() {
       <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-12 sm:px-6 lg:py-20">
         <div className="grid items-center gap-14 lg:grid-cols-[1.05fr_0.95fr]">
           <section>
-            <Eyebrow>Bug reports with a paper trail</Eyebrow>
+            <Eyebrow>Bug reports with context</Eyebrow>
             <h1 className="mt-4 max-w-2xl font-serif text-4xl font-semibold tracking-tight text-balance text-foreground sm:text-5xl xl:text-6xl">
               <MarkerUnderline>Capture the moment. Share the proof.</MarkerUnderline>
             </h1>
             <p className="mt-5 max-w-xl text-base leading-7 text-muted-foreground sm:text-lg">
-              Highlite is a browser recorder for bug reports and walkthroughs. Configure it for your
-              team’s sites, then let people capture right where the problem happens.
+              Highlite records browser sessions for bug reports and walkthroughs. Capture the
+              problem in context, review the session, and send it to your team.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Button asChild size="lg" variant="highlight">
                 <Link to="/sign-in">
-                  Sign in to the portal
+                  Sign in
                   <ArrowRight aria-hidden="true" className="size-4" />
                 </Link>
               </Button>
               <Button asChild size="lg" variant="outline">
-                <Link to="/sign-up">Create an account</Link>
+                <Link to="/sign-up">Create account</Link>
               </Button>
             </div>
-
-            <p className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
-              <Download aria-hidden="true" className="size-3.5" />
-              Nothing is uploaded. Captures export locally as a ZIP.
-            </p>
           </section>
 
           <section aria-label="Example capture review" className="relative mx-auto w-full max-w-lg">
@@ -96,8 +84,8 @@ export function SignedOutLanding() {
                     Capture preview
                   </Badge>
                   <Badge variant="outline" className="gap-1.5 font-normal">
-                    <ShieldCheck aria-hidden="true" className="size-3" />
-                    Stored locally
+                    <Eye aria-hidden="true" className="size-3" />
+                    Reviewed
                   </Badge>
                 </div>
                 <CardTitle className="font-serif text-xl">
@@ -134,14 +122,11 @@ export function SignedOutLanding() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <p className="text-xs font-medium text-foreground">Ready to share</p>
-                    <p className="text-xs text-muted-foreground">ZIP created in the browser</p>
-                  </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-muted-foreground">Send to your team’s workspace</p>
                   <Button type="button" size="sm" disabled>
-                    <Download aria-hidden="true" className="size-4" />
-                    Download ZIP
+                    <Send aria-hidden="true" className="size-4" />
+                    Send capture
                   </Button>
                 </div>
               </CardContent>
@@ -168,13 +153,6 @@ export function SignedOutLanding() {
           ))}
         </section>
       </main>
-
-      <footer className="relative z-10 border-t border-border/60">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-1 px-4 py-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p>Highlite Portal</p>
-          <p>Browser capture only. No capture upload endpoint.</p>
-        </div>
-      </footer>
     </div>
   );
 }

@@ -12,13 +12,20 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAcceptInvitationRouteImport } from './routes/_app/accept-invitation'
+import { Route as AppAdminRouteImport } from './routes/_app/admin'
 import { Route as AppResetPasswordRouteImport } from './routes/_app/reset-password'
+import { Route as AppSessionsRouteImport } from './routes/_app/sessions'
 import { Route as AppSignInRouteImport } from './routes/_app/sign-in'
 import { Route as AppSignUpRouteImport } from './routes/_app/sign-up'
 import { Route as AppVerifyEmailRouteImport } from './routes/_app/verify-email'
 import { Route as AppWorkspaceRouteImport } from './routes/_app/workspace'
 import { Route as ApiEmbedConfigRouteImport } from './routes/api.embed-config'
+import { Route as ApiSessionsRouteImport } from './routes/api.sessions'
+import { Route as AppSessionsSessionIdRouteImport } from './routes/_app/sessions_.$sessionId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
+import { Route as ApiSessionsIdRouteImport } from './routes/api.sessions.$id'
+import { Route as ApiSessionsIdBundleDotzipRouteImport } from './routes/api.sessions.$id.bundle[.]zip'
+import { Route as ApiSessionsIdFramesFrameRouteImport } from './routes/api.sessions.$id.frames.$frame'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -34,9 +41,19 @@ const AppAcceptInvitationRoute = AppAcceptInvitationRouteImport.update({
   path: '/accept-invitation',
   getParentRoute: () => AppRoute,
 } as any)
+const AppAdminRoute = AppAdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppResetPasswordRoute = AppResetPasswordRouteImport.update({
   id: '/reset-password',
   path: '/reset-password',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSessionsRoute = AppSessionsRouteImport.update({
+  id: '/sessions',
+  path: '/sessions',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSignInRoute = AppSignInRouteImport.update({
@@ -64,87 +81,157 @@ const ApiEmbedConfigRoute = ApiEmbedConfigRouteImport.update({
   path: '/api/embed-config',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiSessionsRoute = ApiSessionsRouteImport.update({
+  id: '/api/sessions',
+  path: '/api/sessions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppSessionsSessionIdRoute = AppSessionsSessionIdRouteImport.update({
+  id: '/sessions_/$sessionId',
+  path: '/sessions/$sessionId',
+  getParentRoute: () => AppRoute,
+} as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiSessionsIdRoute = ApiSessionsIdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => ApiSessionsRoute,
+} as any)
+const ApiSessionsIdBundleDotzipRoute =
+  ApiSessionsIdBundleDotzipRouteImport.update({
+    id: '/bundle.zip',
+    path: '/bundle.zip',
+    getParentRoute: () => ApiSessionsIdRoute,
+  } as any)
+const ApiSessionsIdFramesFrameRoute =
+  ApiSessionsIdFramesFrameRouteImport.update({
+    id: '/frames/$frame',
+    path: '/frames/$frame',
+    getParentRoute: () => ApiSessionsIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/accept-invitation': typeof AppAcceptInvitationRoute
+  '/admin': typeof AppAdminRoute
   '/reset-password': typeof AppResetPasswordRoute
+  '/sessions': typeof AppSessionsRoute
   '/sign-in': typeof AppSignInRoute
   '/sign-up': typeof AppSignUpRoute
   '/verify-email': typeof AppVerifyEmailRoute
   '/workspace': typeof AppWorkspaceRoute
   '/api/embed-config': typeof ApiEmbedConfigRoute
+  '/api/sessions': typeof ApiSessionsRouteWithChildren
+  '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
+  '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
+  '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
 }
 export interface FileRoutesByTo {
   '/accept-invitation': typeof AppAcceptInvitationRoute
+  '/admin': typeof AppAdminRoute
   '/reset-password': typeof AppResetPasswordRoute
+  '/sessions': typeof AppSessionsRoute
   '/sign-in': typeof AppSignInRoute
   '/sign-up': typeof AppSignUpRoute
   '/verify-email': typeof AppVerifyEmailRoute
   '/workspace': typeof AppWorkspaceRoute
   '/api/embed-config': typeof ApiEmbedConfigRoute
+  '/api/sessions': typeof ApiSessionsRouteWithChildren
   '/': typeof AppIndexRoute
+  '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
+  '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
+  '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/_app/accept-invitation': typeof AppAcceptInvitationRoute
+  '/_app/admin': typeof AppAdminRoute
   '/_app/reset-password': typeof AppResetPasswordRoute
+  '/_app/sessions': typeof AppSessionsRoute
   '/_app/sign-in': typeof AppSignInRoute
   '/_app/sign-up': typeof AppSignUpRoute
   '/_app/verify-email': typeof AppVerifyEmailRoute
   '/_app/workspace': typeof AppWorkspaceRoute
   '/api/embed-config': typeof ApiEmbedConfigRoute
+  '/api/sessions': typeof ApiSessionsRouteWithChildren
   '/_app/': typeof AppIndexRoute
+  '/_app/sessions_/$sessionId': typeof AppSessionsSessionIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
+  '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
+  '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/accept-invitation'
+    | '/admin'
     | '/reset-password'
+    | '/sessions'
     | '/sign-in'
     | '/sign-up'
     | '/verify-email'
     | '/workspace'
     | '/api/embed-config'
+    | '/api/sessions'
+    | '/sessions/$sessionId'
     | '/api/auth/$'
+    | '/api/sessions/$id'
+    | '/api/sessions/$id/bundle.zip'
+    | '/api/sessions/$id/frames/$frame'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/accept-invitation'
+    | '/admin'
     | '/reset-password'
+    | '/sessions'
     | '/sign-in'
     | '/sign-up'
     | '/verify-email'
     | '/workspace'
     | '/api/embed-config'
+    | '/api/sessions'
     | '/'
+    | '/sessions/$sessionId'
     | '/api/auth/$'
+    | '/api/sessions/$id'
+    | '/api/sessions/$id/bundle.zip'
+    | '/api/sessions/$id/frames/$frame'
   id:
     | '__root__'
     | '/_app'
     | '/_app/accept-invitation'
+    | '/_app/admin'
     | '/_app/reset-password'
+    | '/_app/sessions'
     | '/_app/sign-in'
     | '/_app/sign-up'
     | '/_app/verify-email'
     | '/_app/workspace'
     | '/api/embed-config'
+    | '/api/sessions'
     | '/_app/'
+    | '/_app/sessions_/$sessionId'
     | '/api/auth/$'
+    | '/api/sessions/$id'
+    | '/api/sessions/$id/bundle.zip'
+    | '/api/sessions/$id/frames/$frame'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   ApiEmbedConfigRoute: typeof ApiEmbedConfigRoute
+  ApiSessionsRoute: typeof ApiSessionsRouteWithChildren
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
@@ -171,11 +258,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAcceptInvitationRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/admin': {
+      id: '/_app/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AppAdminRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/reset-password': {
       id: '/_app/reset-password'
       path: '/reset-password'
       fullPath: '/reset-password'
       preLoaderRoute: typeof AppResetPasswordRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/sessions': {
+      id: '/_app/sessions'
+      path: '/sessions'
+      fullPath: '/sessions'
+      preLoaderRoute: typeof AppSessionsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/sign-in': {
@@ -213,6 +314,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiEmbedConfigRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/sessions': {
+      id: '/api/sessions'
+      path: '/api/sessions'
+      fullPath: '/api/sessions'
+      preLoaderRoute: typeof ApiSessionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/sessions_/$sessionId': {
+      id: '/_app/sessions_/$sessionId'
+      path: '/sessions/$sessionId'
+      fullPath: '/sessions/$sessionId'
+      preLoaderRoute: typeof AppSessionsSessionIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/auth/$': {
       id: '/api/auth/$'
       path: '/api/auth/$'
@@ -220,34 +335,88 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/sessions/$id': {
+      id: '/api/sessions/$id'
+      path: '/$id'
+      fullPath: '/api/sessions/$id'
+      preLoaderRoute: typeof ApiSessionsIdRouteImport
+      parentRoute: typeof ApiSessionsRoute
+    }
+    '/api/sessions/$id/bundle.zip': {
+      id: '/api/sessions/$id/bundle.zip'
+      path: '/bundle.zip'
+      fullPath: '/api/sessions/$id/bundle.zip'
+      preLoaderRoute: typeof ApiSessionsIdBundleDotzipRouteImport
+      parentRoute: typeof ApiSessionsIdRoute
+    }
+    '/api/sessions/$id/frames/$frame': {
+      id: '/api/sessions/$id/frames/$frame'
+      path: '/frames/$frame'
+      fullPath: '/api/sessions/$id/frames/$frame'
+      preLoaderRoute: typeof ApiSessionsIdFramesFrameRouteImport
+      parentRoute: typeof ApiSessionsIdRoute
+    }
   }
 }
 
 interface AppRouteChildren {
   AppAcceptInvitationRoute: typeof AppAcceptInvitationRoute
+  AppAdminRoute: typeof AppAdminRoute
   AppResetPasswordRoute: typeof AppResetPasswordRoute
+  AppSessionsRoute: typeof AppSessionsRoute
   AppSignInRoute: typeof AppSignInRoute
   AppSignUpRoute: typeof AppSignUpRoute
   AppVerifyEmailRoute: typeof AppVerifyEmailRoute
   AppWorkspaceRoute: typeof AppWorkspaceRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppSessionsSessionIdRoute: typeof AppSessionsSessionIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppAcceptInvitationRoute: AppAcceptInvitationRoute,
+  AppAdminRoute: AppAdminRoute,
   AppResetPasswordRoute: AppResetPasswordRoute,
+  AppSessionsRoute: AppSessionsRoute,
   AppSignInRoute: AppSignInRoute,
   AppSignUpRoute: AppSignUpRoute,
   AppVerifyEmailRoute: AppVerifyEmailRoute,
   AppWorkspaceRoute: AppWorkspaceRoute,
   AppIndexRoute: AppIndexRoute,
+  AppSessionsSessionIdRoute: AppSessionsSessionIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
+interface ApiSessionsIdRouteChildren {
+  ApiSessionsIdBundleDotzipRoute: typeof ApiSessionsIdBundleDotzipRoute
+  ApiSessionsIdFramesFrameRoute: typeof ApiSessionsIdFramesFrameRoute
+}
+
+const ApiSessionsIdRouteChildren: ApiSessionsIdRouteChildren = {
+  ApiSessionsIdBundleDotzipRoute: ApiSessionsIdBundleDotzipRoute,
+  ApiSessionsIdFramesFrameRoute: ApiSessionsIdFramesFrameRoute,
+}
+
+const ApiSessionsIdRouteWithChildren = ApiSessionsIdRoute._addFileChildren(
+  ApiSessionsIdRouteChildren,
+)
+
+interface ApiSessionsRouteChildren {
+  ApiSessionsIdRoute: typeof ApiSessionsIdRouteWithChildren
+}
+
+const ApiSessionsRouteChildren: ApiSessionsRouteChildren = {
+  ApiSessionsIdRoute: ApiSessionsIdRouteWithChildren,
+}
+
+const ApiSessionsRouteWithChildren = ApiSessionsRoute._addFileChildren(
+  ApiSessionsRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   ApiEmbedConfigRoute: ApiEmbedConfigRoute,
+  ApiSessionsRoute: ApiSessionsRouteWithChildren,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport

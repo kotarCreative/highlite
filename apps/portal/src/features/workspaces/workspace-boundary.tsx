@@ -18,7 +18,7 @@ export function PortalLoading() {
         <BrandWordmark />
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-          Loading your portal…
+          Loading Highlite…
         </div>
       </div>
     </div>
@@ -73,10 +73,10 @@ function AuthNotReady() {
   return (
     <ErrorNotice
       className="mx-auto max-w-xl"
-      title="We couldn’t confirm your workspace session"
-      description="Better Auth signed you in, but Convex has not accepted the session token yet. Reload once; if it keeps happening, ask an admin to verify the Better Auth and Convex deployment configuration."
+      title="We couldn’t confirm your session"
+      description="Your sign-in succeeded, but the workspace connection isn’t ready. Reload the page. If this keeps happening, ask an administrator to check the deployment."
       onRetry={() => window.location.reload()}
-      retryLabel="Reload portal"
+      retryLabel="Reload"
     />
   );
 }
@@ -143,7 +143,7 @@ function WorkspaceBootstrap({ orgId, onRetry }: { orgId: string; onRetry: () => 
   if (phase === 'changed') {
     return (
       <WorkspaceSwitching
-        detail="The signed organization changed before the workspace was prepared. Nothing was written to the previous workspace."
+        detail="The workspace changed before setup finished. Nothing was saved."
         onRetry={onRetry}
       />
     );

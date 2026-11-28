@@ -149,9 +149,9 @@ async function addOrganization(
 async function addMember(
   t: Test,
   options: { organizationId: string; userId: string; role?: string },
-): Promise<void> {
-  await t.run(async (ctx) => {
-    await ctx.runMutation(components.betterAuth.adapter.create, {
+): Promise<string> {
+  return await t.run(async (ctx) => {
+    const member = await ctx.runMutation(components.betterAuth.adapter.create, {
       input: {
         model: 'member',
         data: {
@@ -162,6 +162,7 @@ async function addMember(
         },
       },
     });
+    return member._id;
   });
 }
 
@@ -482,17 +483,23 @@ describe('tenant auth', () => {
     ).toBe('forbidden');
   });
 
-  test('members read, admins and owners write, and plain members cannot mutate', async () => {
+  test('only admins and owners read embed configuration; direct member reads are denied', async () => {
     const t = newTest();
-    const adminSeed = await seedTenant(t, { slug: 'write-admin', role: 'admin' });
-    const ownerSeed = await seedTenant(t, { slug: 'write-owner', role: 'owner' });
-    const memberSeed = await seedTenant(t, { slug: 'write-member', role: 'member' });
+    const adminSeed = await seedTenant(t, { slug: 'matrix-admin', role: 'admin' });
+    const ownerSeed = await seedTenant(t, { slug: 'matrix-owner', role: 'owner' });
+    const memberSeed = await seedTenant(t, { slug: 'matrix-member', role: 'member' });
 
+    await addMember(t, {
+      organizationId: adminSeed.orgId,
+      userId: ownerSeed.userId,
+      role: 'owner',
+    });
     await addMember(t, {
       organizationId: adminSeed.orgId,
       userId: memberSeed.userId,
       role: 'member',
     });
+    await setActiveOrganization(t, ownerSeed.sessionId, adminSeed.orgId);
     await setActiveOrganization(t, memberSeed.sessionId, adminSeed.orgId);
 
     const admin = t.withIdentity(
@@ -509,14 +516,28 @@ describe('tenant auth', () => {
       expectedOrgId: adminSeed.orgId,
       name: 'Admin',
       origin: 'https://admin.example.com',
-      metadata: {},
+      metadata: { role: 'admin' },
     });
+
+    // Admin and owner both see the same configuration.
     expect(
-      asList(await member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId })).map(
+      asList(await admin.query(api.embeds.list, { expectedOrgId: adminSeed.orgId })).map(
+        (embed) => embed._id,
+      ),
+    ).toEqual([adminEmbed]);
+    expect(
+      asList(await owner.query(api.embeds.list, { expectedOrgId: adminSeed.orgId })).map(
         (embed) => embed._id,
       ),
     ).toEqual([adminEmbed]);
 
+    // A current member is authenticated and tenant-valid, but site
+    // configuration and copy are admin-only in this MVP.
+    expect(await errorCode(member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }))).toBe(
+      'forbidden',
+    );
+
+    // Member writes remain denied, and the owner retains write access.
     expect(
       await errorCode(
         member.mutation(api.embeds.create, {
@@ -527,15 +548,109 @@ describe('tenant auth', () => {
         }),
       ),
     ).toBe('forbidden');
+    expect(
+      await errorCode(
+        member.mutation(api.embeds.remove, { id: adminEmbed, expectedOrgId: adminSeed.orgId }),
+      ),
+    ).toBe('forbidden');
 
     const ownerEmbed = await owner.mutation(api.embeds.create, {
-      expectedOrgId: ownerSeed.orgId,
+      expectedOrgId: adminSeed.orgId,
       name: 'Owner',
       origin: 'https://owner.example.com',
       metadata: {},
     });
     expect(ownerEmbed).toBeDefined();
-    expect(adminEmbed).toBeDefined();
+  });
+
+  test('promotion, demotion, and removal of a member revalidate on the next request', async () => {
+    const t = newTest();
+    const adminSeed = await seedTenant(t, { slug: 'matrix-change-admin', role: 'admin' });
+    const ownerSeed = await seedTenant(t, { slug: 'matrix-change-owner', role: 'owner' });
+    const memberSeed = await seedTenant(t, { slug: 'matrix-change-member', role: 'member' });
+
+    const ownerMemberId = await addMember(t, {
+      organizationId: adminSeed.orgId,
+      userId: ownerSeed.userId,
+      role: 'owner',
+    });
+    const changingMemberId = await addMember(t, {
+      organizationId: adminSeed.orgId,
+      userId: memberSeed.userId,
+      role: 'member',
+    });
+    await setActiveOrganization(t, memberSeed.sessionId, adminSeed.orgId);
+    await setActiveOrganization(t, ownerSeed.sessionId, adminSeed.orgId);
+
+    const member = t.withIdentity(
+      identity({ subject: memberSeed.userId, sessionId: memberSeed.sessionId }),
+    );
+
+    // A plain member cannot read site configuration.
+    expect(await errorCode(member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }))).toBe(
+      'forbidden',
+    );
+
+    // Promotion is effective on the next request, with no cached role.
+    await setMemberRole(t, changingMemberId, 'admin');
+    expect(await member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId })).toEqual([]);
+    expect(
+      await member.mutation(api.embeds.create, {
+        expectedOrgId: adminSeed.orgId,
+        name: 'Promoted',
+        origin: 'https://promoted.example.com',
+        metadata: {},
+      }),
+    ).toBeDefined();
+
+    // Demotion is effective on the next request for both read and write.
+    await setMemberRole(t, changingMemberId, 'member');
+    expect(await errorCode(member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }))).toBe(
+      'forbidden',
+    );
+    expect(
+      await errorCode(
+        member.mutation(api.embeds.create, {
+          expectedOrgId: adminSeed.orgId,
+          name: 'Demoted',
+          origin: 'https://demoted.example.com',
+          metadata: {},
+        }),
+      ),
+    ).toBe('forbidden');
+
+    // Removing membership fails closed even though the session still names the
+    // organization.
+    await setMemberRole(t, changingMemberId, 'admin');
+    await removeMember(t, changingMemberId);
+    expect(await errorCode(member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }))).toBe(
+      'forbidden',
+    );
+    expect(
+      await errorCode(
+        member.mutation(api.embeds.create, {
+          expectedOrgId: adminSeed.orgId,
+          name: 'Removed',
+          origin: 'https://removed.example.com',
+          metadata: {},
+        }),
+      ),
+    ).toBe('forbidden');
+
+    // Owner demotion semantics follow the same current-membership rule:
+    // owner -> admin keeps admin access, admin -> member loses it.
+    const owner = t.withIdentity(
+      identity({ subject: ownerSeed.userId, sessionId: ownerSeed.sessionId }),
+    );
+    await setMemberRole(t, ownerMemberId, 'admin');
+    expect(
+      asList(await owner.query(api.embeds.list, { expectedOrgId: adminSeed.orgId })),
+    ).toHaveLength(1);
+
+    await setMemberRole(t, ownerMemberId, 'member');
+    expect(await errorCode(owner.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }))).toBe(
+      'forbidden',
+    );
   });
 
   test('rejects stale organization assertions before any tenant read or write', async () => {
@@ -556,8 +671,8 @@ describe('tenant auth', () => {
     });
 
     // The authenticated session still says alpha while the UI has already
-    // switched its assertion to beta. Reads return null; writes fail before
-    // touching data.
+    // switched its assertion to beta. The stale read returns null before any
+    // configuration; writes fail before touching data.
     expect(
       await alphaAdminIdentity.query(api.embeds.list, { expectedOrgId: betaAdmin.orgId }),
     ).toBeNull();
@@ -638,8 +753,8 @@ describe('tenant auth', () => {
       ),
     ).toBe('forbidden');
 
-    // Switch the session's active organization. The old assertion is stale,
-    // while the new organization is independently validated.
+    // Switch the session's active organization. The old assertion is stale
+    // and returns null, while the new organization is independently validated.
     await setActiveOrganization(t, alphaAdmin.sessionId, betaOrgId);
     expect(
       await alphaAdminIdentity.query(api.embeds.list, { expectedOrgId: alphaAdmin.orgId }),
@@ -886,6 +1001,308 @@ describe('workspaces.current', () => {
   });
 });
 
+describe('workspaces.sessionViewerAccess', () => {
+  test('returns the literal true for owner, admin, and member in the live active organization', async () => {
+    const t = newTest();
+    const ownerSeed = await seedTenant(t, { slug: 'viewer-owner', role: 'owner' });
+    const adminSeed = await seedTenant(t, { slug: 'viewer-admin', role: 'admin' });
+    const memberSeed = await seedTenant(t, { slug: 'viewer-member', role: 'member' });
+
+    await addMember(t, {
+      organizationId: ownerSeed.orgId,
+      userId: adminSeed.userId,
+      role: 'admin',
+    });
+    await addMember(t, {
+      organizationId: ownerSeed.orgId,
+      userId: memberSeed.userId,
+      role: 'member',
+    });
+    await setActiveOrganization(t, adminSeed.sessionId, ownerSeed.orgId);
+    await setActiveOrganization(t, memberSeed.sessionId, ownerSeed.orgId);
+
+    for (const seed of [ownerSeed, adminSeed, memberSeed]) {
+      const caller = t.withIdentity(identity({ subject: seed.userId, sessionId: seed.sessionId }));
+      const result = await caller.query(api.workspaces.sessionViewerAccess, {
+        expectedOrgId: ownerSeed.orgId,
+      });
+      expect(result).toBe(true);
+    }
+  });
+
+  test('rejects missing, forged, expired, revoked, and unverified sessions', async () => {
+    const t = newTest();
+
+    expect(
+      await errorCode(t.query(api.workspaces.sessionViewerAccess, { expectedOrgId: 'org_alpha' })),
+    ).toBe('unauthenticated');
+
+    const alpha = await seedTenant(t, { slug: 'viewer-session-alpha', role: 'member' });
+    const beta = await seedTenant(t, { slug: 'viewer-session-beta', role: 'member' });
+
+    expect(
+      await errorCode(
+        t
+          .withIdentity(identity({ subject: alpha.userId }))
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: alpha.orgId }),
+      ),
+    ).toBe('unauthenticated');
+
+    // A real session id presented with a different subject is not accepted.
+    expect(
+      await errorCode(
+        t
+          .withIdentity(identity({ subject: beta.userId, sessionId: alpha.sessionId }))
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: beta.orgId }),
+      ),
+    ).toBe('unauthenticated');
+
+    const expired = await seedTenant(t, {
+      slug: 'viewer-expired',
+      role: 'member',
+      expiresAt: Date.now() - 1_000,
+    });
+    expect(
+      await errorCode(
+        t
+          .withIdentity(identity({ subject: expired.userId, sessionId: expired.sessionId }))
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: expired.orgId }),
+      ),
+    ).toBe('unauthenticated');
+
+    const unverified = await seedTenant(t, {
+      slug: 'viewer-unverified',
+      role: 'member',
+      emailVerified: false,
+    });
+    expect(
+      await errorCode(
+        t
+          .withIdentity(identity({ subject: unverified.userId, sessionId: unverified.sessionId }))
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: unverified.orgId }),
+      ),
+    ).toBe('unauthenticated');
+
+    // Signing out deletes the session while the signed JWT can still be
+    // replayed with the same session id.
+    await t.run(async (ctx) => {
+      await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+        input: { model: 'session', where: [{ field: '_id', value: alpha.sessionId }] },
+      });
+    });
+    expect(
+      await errorCode(
+        t
+          .withIdentity(identity({ subject: alpha.userId, sessionId: alpha.sessionId }))
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: alpha.orgId }),
+      ),
+    ).toBe('unauthenticated');
+
+    const deletedUser = await seedTenant(t, { slug: 'viewer-deleted-user', role: 'member' });
+    await t.run(async (ctx) => {
+      await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+        input: { model: 'user', where: [{ field: '_id', value: deletedUser.userId }] },
+      });
+    });
+    expect(
+      await errorCode(
+        t
+          .withIdentity(identity({ subject: deletedUser.userId, sessionId: deletedUser.sessionId }))
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: deletedUser.orgId }),
+      ),
+    ).toBe('unauthenticated');
+  });
+
+  test('rejects no active organization, revoked membership, deleted organization, and bad roles', async () => {
+    const t = newTest();
+
+    const noOrganization = await seedTenant(t, {
+      slug: 'viewer-no-org',
+      role: 'admin',
+      activeOrganization: false,
+    });
+    expect(
+      await errorCode(
+        t
+          .withIdentity(
+            identity({ subject: noOrganization.userId, sessionId: noOrganization.sessionId }),
+          )
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: noOrganization.orgId }),
+      ),
+    ).toBe('no_organization');
+
+    const removed = await seedTenant(t, { slug: 'viewer-removed', role: 'admin' });
+    await removeMember(t, removed.memberId);
+    expect(
+      await errorCode(
+        t
+          .withIdentity(identity({ subject: removed.userId, sessionId: removed.sessionId }))
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: removed.orgId }),
+      ),
+    ).toBe('forbidden');
+
+    const deletedOrganization = await seedTenant(t, {
+      slug: 'viewer-deleted-org',
+      role: 'admin',
+    });
+    await t.run(async (ctx) => {
+      await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+        input: {
+          model: 'organization',
+          where: [{ field: '_id', value: deletedOrganization.orgId }],
+        },
+      });
+    });
+    expect(
+      await errorCode(
+        t
+          .withIdentity(
+            identity({
+              subject: deletedOrganization.userId,
+              sessionId: deletedOrganization.sessionId,
+            }),
+          )
+          .query(api.workspaces.sessionViewerAccess, {
+            expectedOrgId: deletedOrganization.orgId,
+          }),
+      ),
+    ).toBe('forbidden');
+
+    const duplicate = await seedTenant(t, { slug: 'viewer-duplicate', role: 'admin' });
+    await addMember(t, {
+      organizationId: duplicate.orgId,
+      userId: duplicate.userId,
+      role: 'admin',
+    });
+    expect(
+      await errorCode(
+        t
+          .withIdentity(identity({ subject: duplicate.userId, sessionId: duplicate.sessionId }))
+          .query(api.workspaces.sessionViewerAccess, { expectedOrgId: duplicate.orgId }),
+      ),
+    ).toBe('forbidden');
+
+    for (const [index, role] of ['viewer', 'admin,admin', ''].entries()) {
+      const unsupported = await seedTenant(t, {
+        slug: `viewer-role-${index}`,
+        role,
+      });
+      expect(
+        await errorCode(
+          t
+            .withIdentity(
+              identity({ subject: unsupported.userId, sessionId: unsupported.sessionId }),
+            )
+            .query(api.workspaces.sessionViewerAccess, { expectedOrgId: unsupported.orgId }),
+        ),
+      ).toBe('forbidden');
+    }
+  });
+
+  test('never selects a tenant from expectedOrgId and enforces the switch pin', async () => {
+    const t = newTest();
+    const alpha = await seedTenant(t, { slug: 'viewer-switch-alpha', role: 'admin' });
+    const betaOrgId = await addOrganization(t, {
+      userId: alpha.userId,
+      slug: 'viewer-switch-beta',
+      role: 'admin',
+    });
+    const beta = await seedTenant(t, { slug: 'viewer-switch-other', role: 'admin' });
+
+    const caller = t.withIdentity(identity({ subject: alpha.userId, sessionId: alpha.sessionId }));
+
+    // The user is a member of both organizations, but only the active one is
+    // authorized. expectedOrgId is an equality pin, never a selector.
+    expect(
+      await errorCode(
+        caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: betaOrgId }),
+      ),
+    ).toBe('workspace_changed');
+    expect(
+      await caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: alpha.orgId }),
+    ).toBe(true);
+
+    await setActiveOrganization(t, alpha.sessionId, betaOrgId);
+    expect(
+      await errorCode(
+        caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: alpha.orgId }),
+      ),
+    ).toBe('workspace_changed');
+    expect(
+      await caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: betaOrgId }),
+    ).toBe(true);
+
+    // The other organization's assertion can never reach alpha's active tenant.
+    const other = t.withIdentity(identity({ subject: beta.userId, sessionId: beta.sessionId }));
+    expect(
+      await errorCode(
+        other.query(api.workspaces.sessionViewerAccess, { expectedOrgId: alpha.orgId }),
+      ),
+    ).toBe('workspace_changed');
+    expect(
+      await other.query(api.workspaces.sessionViewerAccess, { expectedOrgId: beta.orgId }),
+    ).toBe(true);
+  });
+
+  test('switching organizations grants only the newly active organization', async () => {
+    const t = newTest();
+    const alpha = await seedTenant(t, { slug: 'viewer-switch-in-alpha', role: 'member' });
+    const betaOrgId = await addOrganization(t, {
+      userId: alpha.userId,
+      slug: 'viewer-switch-in-beta',
+      role: 'member',
+    });
+    const caller = t.withIdentity(identity({ subject: alpha.userId, sessionId: alpha.sessionId }));
+
+    expect(
+      await caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: alpha.orgId }),
+    ).toBe(true);
+    expect(
+      await errorCode(
+        caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: betaOrgId }),
+      ),
+    ).toBe('workspace_changed');
+
+    await setActiveOrganization(t, alpha.sessionId, betaOrgId);
+    expect(
+      await errorCode(
+        caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: alpha.orgId }),
+      ),
+    ).toBe('workspace_changed');
+    expect(
+      await caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: betaOrgId }),
+    ).toBe(true);
+  });
+
+  test('revalidates role changes and membership revocation on the next request', async () => {
+    const t = newTest();
+    const seed = await seedTenant(t, { slug: 'viewer-role-change', role: 'member' });
+    const caller = t.withIdentity(identity({ subject: seed.userId, sessionId: seed.sessionId }));
+
+    expect(
+      await caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: seed.orgId }),
+    ).toBe(true);
+
+    await setMemberRole(t, seed.memberId, 'owner');
+    expect(
+      await caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: seed.orgId }),
+    ).toBe(true);
+
+    await setMemberRole(t, seed.memberId, 'admin');
+    expect(
+      await caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: seed.orgId }),
+    ).toBe(true);
+
+    await setMemberRole(t, seed.memberId, 'member');
+    await removeMember(t, seed.memberId);
+    expect(
+      await errorCode(
+        caller.query(api.workspaces.sessionViewerAccess, { expectedOrgId: seed.orgId }),
+      ),
+    ).toBe('forbidden');
+  });
+});
+
 describe('embeds', () => {
   async function alphaAdminFixture() {
     const t = newTest();
@@ -900,7 +1317,7 @@ describe('embeds', () => {
     return { t, admin, member, adminSeed, memberSeed };
   }
 
-  test('admins create embeds and members can view snippets', async () => {
+  test('admins create embeds and read the configuration, while members are denied', async () => {
     const { t, admin, member, adminSeed, memberSeed } = await alphaAdminFixture();
 
     const embedId = await admin.mutation(api.embeds.create, {
@@ -913,8 +1330,6 @@ describe('embeds', () => {
       },
     });
 
-    // A member of the same organization sees it, while a member of a different
-    // organization does not.
     await addMember(t, {
       organizationId: adminSeed.orgId,
       userId: memberSeed.userId,
@@ -922,7 +1337,7 @@ describe('embeds', () => {
     });
     await setActiveOrganization(t, memberSeed.sessionId, adminSeed.orgId);
 
-    const list = asList(await member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }));
+    const list = asList(await admin.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }));
     expect(list).toEqual([
       {
         _id: embedId,
@@ -937,6 +1352,12 @@ describe('embeds', () => {
       },
     ]);
 
+    // The member is a real current member of the same organization, but the
+    // list DTO contains site configuration and copy that this MVP restricts to
+    // admins and owners.
+    expect(await errorCode(member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }))).toBe(
+      'forbidden',
+    );
     expect(
       await errorCode(
         member.mutation(api.embeds.create, {

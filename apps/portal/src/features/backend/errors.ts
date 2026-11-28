@@ -18,8 +18,8 @@ export interface PortalError {
 
 const COPY: Record<PortalErrorCode, string> = {
   unauthenticated: 'Your session expired. Sign in again to continue.',
-  no_organization: 'Choose a workspace before changing embed settings.',
-  forbidden: 'Only workspace admins and owners can change embed settings.',
+  no_organization: 'Choose a workspace before changing site settings.',
+  forbidden: 'Only workspace owners and admins can change site settings.',
   invalid_name: 'Enter a valid name for this site.',
   invalid_origin:
     'Use a canonical website origin such as https://example.com. Plain HTTP is only supported for localhost.',

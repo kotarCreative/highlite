@@ -51,3 +51,29 @@ export const ensure = mutation({
     return await ensureWorkspace(ctx, tenant);
   },
 });
+
+/**
+ * Read-only authorization for the private Sessions viewer's server relay.
+ *
+ * The Worker passes the deployment's pinned organization ID as `expectedOrgId`;
+ * a browser assertion is validated separately by the relay. This query never
+ * selects a tenant from that argument: `requireTenantForExpectedOrg` resolves
+ * the live, email-verified Better Auth session and current member row first,
+ * then requires the pinned value to equal that active organization exactly.
+ *
+ * Every supported membership role (`owner`, `admin`, or `member`) may view and
+ * download relay sessions, so a valid membership returns the literal `true`.
+ * The query returns no workspace, member, relay, capture, or credential data;
+ * a missing or revoked session, absent active organization, absent membership,
+ * unsupported role, or stale pin fails closed with the shared error codes.
+ */
+export const sessionViewerAccess = query({
+  args: {
+    expectedOrgId: v.string(),
+  },
+  returns: v.literal(true),
+  handler: async (ctx, args) => {
+    await requireTenantForExpectedOrg(ctx, args.expectedOrgId);
+    return true as const;
+  },
+});

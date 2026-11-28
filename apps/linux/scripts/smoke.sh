@@ -99,13 +99,24 @@ HIGHLITE_RELAY_BIN="$relay" \
 app_pid=$!
 
 wait_for "relay readiness" bash -c "grep -q 'relay ready at' '$log'"
-wait_for "embedded dashboard load" bash -c "grep -q 'dashboard loaded' '$log'"
 port="$(port_from_log)"
 [[ -n "$port" ]] || fail "could not read relay port"
 kill -0 "$app_pid" 2>/dev/null || fail "shell exited during startup"
 
 health="$(curl -fsS --max-time 3 "http://127.0.0.1:$port/healthz")"
 grep -q '"status":"ok"' <<<"$health" || fail "unexpected health response"
+
+status_root="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$port/")"
+[[ "$status_root" == "404" ]] || fail "relay UI is still served at / (HTTP $status_root)"
+relay_pid="$(relay_child)"
+[[ -n "$relay_pid" ]] || fail "could not find the owned relay process"
+relay_cmdline="$(tr '\0' '\n' <"/proc/$relay_pid/cmdline")"
+if grep -qx -- '--ui' <<<"$relay_cmdline"; then
+  fail "shell passed --ui to the relay"
+fi
+if grep -q '^HIGHLITE_RELAY_UI=' "$config/relay.env"; then
+  fail "legacy HIGHLITE_RELAY_UI setting was written to relay.env"
+fi
 
 token="$(sed -n 's/^HIGHLITE_RELAY_READ_TOKEN=//p' "$config/relay.env" | tail -1)"
 [[ ${#token} -eq 64 ]] || fail "expected a generated 64-character read token"
@@ -143,7 +154,10 @@ fi
 
 layout="$(menu_layout)"
 grep -q 'Relay running' <<<"$layout" || fail "tray menu does not report a running relay"
-grep -q 'Open Dashboard' <<<"$layout" || fail "tray menu lacks Open Dashboard"
+grep -q 'Show Status' <<<"$layout" || fail "tray menu lacks Show Status"
+if grep -q 'Open Dashboard' <<<"$layout"; then
+  fail "tray menu still exposes Open Dashboard"
+fi
 grep -q 'Quit Highlite' <<<"$layout" || fail "tray menu lacks Quit Highlite"
 
 echo "Exercising tray Stop Relay..."
@@ -156,7 +170,6 @@ grep -q 'Relay stopped' <<<"$layout" || fail "tray menu did not report the stopp
 echo "Exercising tray Start Relay..."
 start_id="$(menu_id_for_label "$layout" 'Start Relay')" || fail "Start Relay menu item missing"
 ready_count_before="$(grep -c 'relay ready at' "$log")"
-dashboard_count_before="$(grep -c 'dashboard loaded' "$log")"
 busctl --user call "$sni" /MenuBar com.canonical.dbusmenu Event isvu "$start_id" clicked s "" 0
 wait_for "relay to restart" bash -c "pgrep -P $app_pid -x highlite-relay >/dev/null"
 for _ in $(seq 1 200); do
@@ -165,16 +178,11 @@ for _ in $(seq 1 200); do
   sleep 0.1
 done
 [[ "${ready_count_after:-0}" -gt "$ready_count_before" ]] || fail "relay did not report readiness after restart"
-for _ in $(seq 1 200); do
-  dashboard_count_after="$(grep -c 'dashboard loaded' "$log")"
-  [[ "$dashboard_count_after" -gt "$dashboard_count_before" ]] && break
-  sleep 0.1
-done
-[[ "${dashboard_count_after:-0}" -gt "$dashboard_count_before" ]] ||
-  fail "embedded dashboard did not reload after relay restart"
 new_port="$(port_from_log)"
 curl -fsS --max-time 3 "http://127.0.0.1:$new_port/healthz" | grep -q '"status":"ok"' ||
   fail "restarted relay is not healthy"
+status_root="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$new_port/")"
+[[ "$status_root" == "404" ]] || fail "relay UI appeared after restart (HTTP $status_root)"
 
 echo "Checking single-instance activation..."
 env HIGHLITE_DESKTOP_APP_ID="$app_id" \

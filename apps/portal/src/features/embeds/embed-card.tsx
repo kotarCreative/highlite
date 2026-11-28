@@ -1,18 +1,10 @@
-import {
-  ChevronDown,
-  ChevronUp,
-  ExternalLink,
-  Globe2,
-  KeyRound,
-  LoaderCircle,
-  Trash2,
-} from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, Globe2, LoaderCircle, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { toPortalError } from '@/features/backend/errors';
 import { EmbedSnippet } from '@/features/embeds/embed-snippet';
 import { embedHostname, formatEmbedDate } from '@/features/embeds/format';
@@ -67,36 +59,31 @@ export function EmbedCard({ embed, portalOrigin, isAdmin, highlighted, onRemove 
         highlighted ? 'gap-4 ring-2 ring-primary/35 ring-offset-2 ring-offset-background' : 'gap-4'
       }
     >
-      <CardHeader className="gap-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <CardTitle className="font-serif text-lg font-semibold break-words">
-                {embed.name}
-              </CardTitle>
-              {highlighted ? (
-                <Badge variant="highlight" className="font-normal">
-                  New
-                </Badge>
-              ) : null}
-            </div>
-            <a
-              href={embed.origin}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex max-w-full items-center gap-1.5 rounded-sm text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
-              aria-label={`Open ${embed.origin} in a new tab`}
-            >
-              <Globe2 aria-hidden="true" className="size-3.5 shrink-0" />
-              <span className="truncate font-mono">{embedHostname(embed.origin)}</span>
-              <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
-            </a>
-          </div>
-
-          <Badge variant="outline" className="gap-1.5 font-normal">
-            <KeyRound aria-hidden="true" className="size-3" />
-            Embed key
-          </Badge>
+      <CardHeader className="gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <CardTitle className="font-serif text-lg font-semibold break-words">
+            {embed.name}
+          </CardTitle>
+          {highlighted ? (
+            <Badge variant="highlight" className="font-normal">
+              New
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <a
+            href={embed.origin}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-sm underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+            aria-label={`Open ${embed.origin} in a new tab`}
+          >
+            <Globe2 aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="truncate font-mono">{embedHostname(embed.origin)}</span>
+            <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
+          </a>
+          <span aria-hidden="true">·</span>
+          <span>Added {formatEmbedDate(embed.createdAt)}</span>
         </div>
       </CardHeader>
 
@@ -189,7 +176,7 @@ export function EmbedCard({ embed, portalOrigin, isAdmin, highlighted, onRemove 
           <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
             <p className="text-sm font-medium text-foreground">Revoke this site?</p>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              The embed key stops bootstrapping immediately. This cannot be undone.
+              The install snippet stops working immediately. This can’t be undone.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
@@ -228,12 +215,6 @@ export function EmbedCard({ embed, portalOrigin, isAdmin, highlighted, onRemove 
           </Alert>
         ) : null}
       </CardContent>
-
-      <CardFooter className="border-t border-border/70 pt-3">
-        <p className="text-xs text-muted-foreground">
-          Registered {formatEmbedDate(embed.createdAt)}
-        </p>
-      </CardFooter>
     </Card>
   );
 }

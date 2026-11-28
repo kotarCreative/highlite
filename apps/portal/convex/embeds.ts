@@ -3,7 +3,7 @@ import { v } from 'convex/values';
 import { components } from './_generated/api';
 import { mutation, query } from './_generated/server';
 import { appError } from './lib/errors';
-import { requireAdminForExpectedOrg, requireTenant, tenantMatchesExpectedOrg } from './lib/tenant';
+import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
 import {
   generatePublicKey,
   isValidPublicKey,
@@ -27,8 +27,9 @@ const embedSummaryValidator = v.object({
 });
 
 /**
- * Embed snippets visible to every authenticated member of the active
- * organization. Admin/owner-only mutations control the returned configuration.
+ * Embed configuration is admin/owner-only in this MVP: the returned
+ * publishable keys, origins, and copy are site configuration. Plain members do
+ * not receive snippets or metadata through this query.
  */
 export const list = query({
   args: {
@@ -36,8 +37,8 @@ export const list = query({
   },
   returns: v.union(v.null(), v.array(embedSummaryValidator)),
   handler: async (ctx, args) => {
-    const tenant = await requireTenant(ctx);
-    if (!tenantMatchesExpectedOrg(tenant, args.expectedOrgId)) {
+    const tenant = await requireAdminForExpectedOrgOrNull(ctx, args.expectedOrgId);
+    if (tenant === null) {
       // A stale organization subscription result must never render. Null tells
       // the UI to wait for the authenticated session to match its assertion.
       return null;

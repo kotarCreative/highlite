@@ -7,10 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright-core';
 
 const exec = promisify(execFile);
-const tempRoot = existsSync('/tmp/opencode') ? '/tmp/opencode' : tmpdir();
+const READ_TOKEN = 'smoke-read';
+const INGEST_TOKEN = 'smoke-ingest';
+const PROVIDER_SECRET = 'smoke-provider-secret';
+const tempRoot =
+  process.env.HIGHLITE_SMOKE_TMPDIR ?? (existsSync('/tmp/opencode') ? '/tmp/opencode' : tmpdir());
 const root = await mkdtemp(join(tempRoot, 'highlite-providers-'));
 const configDir = join(root, 'config');
 const binary = fileURLToPath(
@@ -25,16 +28,36 @@ const { port } = reserve.address();
 await new Promise((resolve) => reserve.close(resolve));
 const address = `127.0.0.1:${port}`;
 let relay;
-let browser;
 
 async function cli(...args) {
   return exec(binary, ['providers', ...args, '--config-dir', configDir]);
 }
 
+async function api(path, { method = 'GET', token = READ_TOKEN, body, contentType } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const init = { method, headers };
+  if (body !== undefined) {
+    headers['Content-Type'] = contentType ?? 'application/json';
+    init.body = typeof body === 'string' ? body : JSON.stringify(body);
+  }
+  const response = await fetch(`http://${address}${path}`, init);
+  const text = await response.text();
+  assert.ok(!text.includes(PROVIDER_SECRET), `${method} ${path} echoed the provider secret`);
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = undefined;
+  }
+  return { status: response.status, json, text };
+}
+
 try {
+  // The relay is started without --ui: this smoke covers the CLI/HTTP contract only.
   relay = spawn(
     binary,
-    ['--bind', address, '--data-dir', join(root, 'data'), '--config-dir', configDir, '--ui'],
+    ['--bind', address, '--data-dir', join(root, 'data'), '--config-dir', configDir],
     {
       env: {
         ...Object.fromEntries(
@@ -42,8 +65,8 @@ try {
             ([name]) => !name.startsWith('HIGHLITE_RELAY_') && name !== 'HIGHLITE_ASR_COMMAND',
           ),
         ),
-        HIGHLITE_RELAY_INGEST_TOKEN: 'smoke-ingest',
-        HIGHLITE_RELAY_READ_TOKEN: 'smoke-read',
+        HIGHLITE_RELAY_INGEST_TOKEN: INGEST_TOKEN,
+        HIGHLITE_RELAY_READ_TOKEN: READ_TOKEN,
         HIGHLITE_RELAY_ALLOWED_HOSTS: address,
         HIGHLITE_RELAY_ALLOWED_ORIGINS: '',
         HIGHLITE_RELAY_ALLOW_PIPELINES: 'false',
@@ -70,96 +93,104 @@ try {
       }
     });
   });
-  browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
-    headless: true,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
-  });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  async function assertView(view) {
-    await page.waitForFunction(
-      (name) =>
-        location.hash === `#${name}` &&
-        document.querySelector(`[data-app-view="${name}"]`)?.hidden === false &&
-        document.querySelector(`nav a[href="#${name}"]`)?.getAttribute('aria-current') === 'page',
-      view,
-    );
-    assert.equal(new URL(page.url()).hash, `#${view}`);
-    assert.equal(await page.locator('[data-app-view]:visible').count(), 1);
-    assert.equal(await page.locator(`[data-app-view="${view}"]`).isVisible(), true);
-    assert.equal(await page.locator(`nav a[href="#${view}"][aria-current="page"]`).count(), 1);
-  }
-  async function navigate(view) {
-    await page
-      .getByRole('link', { name: view[0].toUpperCase() + view.slice(1), exact: true })
-      .click();
-    await assertView(view);
-  }
-  await page.goto(`http://${address}/#token=smoke-read`);
-  await assertView('sessions');
-  assert.ok(!page.url().includes('smoke-read'));
-  await navigate('providers');
-  await page.getByText('No providers configured.').waitFor();
-  await page.getByLabel('Connection name').fill('work');
-  await page.getByLabel('Default model').fill('smoke-model');
-  await page.getByLabel('API key', { exact: true }).fill('browser-secret-key');
-  await page.getByRole('button', { name: 'Save connection' }).click();
-  await page.getByText('Connection saved. Credentials have not been verified').waitFor();
-  assert.equal(await page.getByLabel('API key', { exact: true }).inputValue(), '');
-  let list = JSON.parse((await cli('list')).stdout);
-  assert.equal(list.defaultProvider, 'work');
-  assert.equal(list.providers[0].hasApiKey, true);
-  assert.ok(!(await cli('list')).stdout.includes('browser-secret-key'));
-  const row = page.locator('.provider-row').filter({ hasText: 'work' });
-  await row.getByRole('button', { name: 'Edit', exact: true }).click();
-  assert.equal(await page.getByLabel('API key', { exact: true }).inputValue(), '');
-  await page.getByLabel('Default model').fill('updated-model');
-  await page.getByRole('button', { name: 'Save connection' }).click();
-  await row.getByText('updated-model', { exact: false }).waitFor();
-  assert.ok(
-    (await readFile(join(configDir, 'providers.json'), 'utf8')).includes('browser-secret-key'),
-  );
-  await cli(
+
+  assert.equal((await api('/healthz', { token: undefined })).status, 200);
+  let list = await api('/v1/providers');
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.json, { enabled: true, providers: [], defaultProvider: null });
+  assert.equal((await api('/v1/providers', { token: INGEST_TOKEN })).status, 401);
+
+  // The local CLI writes the same central store the relay reads.
+  const connected = await cli(
     'connect',
-    'local',
+    'work',
     '--kind',
     'openai-compatible',
     '--model',
-    'local-model',
+    'smoke-model',
     '--base-url',
     'http://localhost:11434/v1',
     '--no-api-key',
-    '--default',
   );
-  await navigate('sessions');
-  await navigate('providers');
-  await page.getByText('local · Default', { exact: true }).waitFor();
-  await row.getByRole('button', { name: 'Use by default' }).click();
-  await page.getByText('Default provider updated.', { exact: true }).waitFor();
-  list = JSON.parse((await cli('list')).stdout);
-  assert.equal(list.defaultProvider, 'work');
-  const storage = await page.evaluate(() =>
-    JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }),
+  assert.match(connected.stderr, /Connection saved\./);
+  assert.ok(!connected.stdout.includes(PROVIDER_SECRET));
+  const cliList = JSON.parse(connected.stdout);
+  assert.equal(cliList.defaultProvider, 'work');
+  assert.deepEqual(cliList.providers[0], {
+    id: 'work',
+    kind: 'openai-compatible',
+    model: 'smoke-model',
+    baseUrl: 'http://localhost:11434/v1',
+    hasApiKey: false,
+  });
+
+  list = await api('/v1/providers');
+  assert.equal(list.status, 200);
+  assert.equal(list.json.defaultProvider, 'work');
+  assert.equal(list.json.providers.length, 1);
+  assert.equal(list.json.providers[0].hasApiKey, false);
+
+  // HTTP writes are visible to the CLI, and credentials never appear in either view.
+  const created = await api('/v1/providers/cloud', {
+    method: 'POST',
+    body: { kind: 'openai', model: 'cloud-model', apiKey: PROVIDER_SECRET },
+  });
+  assert.equal(created.status, 200, created.text);
+  assert.equal(created.json.defaultProvider, 'work');
+  assert.deepEqual(
+    created.json.providers.find((provider) => provider.id === 'cloud'),
+    {
+      id: 'cloud',
+      kind: 'openai',
+      model: 'cloud-model',
+      baseUrl: 'https://api.openai.com/v1',
+      hasApiKey: true,
+    },
   );
-  assert.ok(!storage.includes('browser-secret-key'));
-  assert.ok(!(await page.locator('body').innerText()).includes('browser-secret-key'));
-  page.once('dialog', (dialog) => dialog.accept());
-  await row.getByRole('button', { name: 'Disconnect', exact: true }).click();
-  await page.getByText('Connection removed.', { exact: true }).waitFor();
-  assert.ok(
-    !(await readFile(join(configDir, 'providers.json'), 'utf8')).includes('browser-secret-key'),
-  );
-  await page.setViewportSize({ width: 390, height: 844 });
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await page.getByRole('button', { name: 'Change token' }).click();
-  assert.equal(await page.locator('[data-app-view]:visible').count(), 0);
-  assert.equal(await page.locator('nav a[aria-current="page"]').count(), 0);
-  assert.deepEqual(errors, []);
-  process.stdout.write('Provider CLI/UI smoke test passed.\n');
+  const stored = await readFile(join(configDir, 'providers.json'), 'utf8');
+  assert.ok(stored.includes(PROVIDER_SECRET));
+  assert.ok(!(await cli('list')).stdout.includes(PROVIDER_SECRET));
+
+  const selected = await api('/v1/providers/cloud/default', { method: 'POST' });
+  assert.equal(selected.status, 200);
+  assert.equal(selected.json.defaultProvider, 'cloud');
+  assert.equal(JSON.parse((await cli('list')).stdout).defaultProvider, 'cloud');
+
+  await cli('default', 'work');
+  assert.equal((await api('/v1/providers')).json.defaultProvider, 'work');
+
+  const removed = await api('/v1/providers/cloud/disconnect', { method: 'POST' });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.json.defaultProvider, 'work');
+  assert.equal(removed.json.providers.length, 1);
+  assert.equal(removed.json.providers[0].id, 'work');
+  assert.ok(!(await readFile(join(configDir, 'providers.json'), 'utf8')).includes(PROVIDER_SECRET));
+
+  // Invalid input is rejected without reflecting the submitted key.
+  const invalid = await api('/v1/providers/broken', {
+    method: 'POST',
+    body: {
+      kind: 'invalid',
+      model: 'broken-model',
+      apiKey: PROVIDER_SECRET,
+    },
+  });
+  assert.equal(invalid.status, 400);
+  const wrongType = await api('/v1/providers/broken', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'openai', model: 'broken-model', apiKey: PROVIDER_SECRET }),
+    contentType: 'text/plain',
+  });
+  assert.equal(wrongType.status, 415);
+
+  // Disconnecting through the CLI leaves the HTTP view consistent.
+  await cli('disconnect', 'work');
+  list = await api('/v1/providers');
+  assert.equal(list.json.providers.length, 0);
+  assert.equal(list.json.defaultProvider, null);
+
+  process.stdout.write('Provider CLI/HTTP smoke test passed.\n');
 } finally {
-  await browser?.close();
   if (relay?.pid && relay.exitCode === null) {
     const exited = new Promise((resolve) => relay.once('exit', resolve));
     relay.kill('SIGTERM');

@@ -6,7 +6,7 @@ import { invitationSearch } from '@/features/auth/auth-links';
 export const Route = createFileRoute('/_app/sign-up')({
   validateSearch: (search: Record<string, unknown>) => invitationSearch(search.invitationId),
   head: () => ({
-    meta: [{ title: 'Create account · Highlite Portal' }],
+    meta: [{ title: 'Create account · Highlite' }],
   }),
   component: SignUpRoute,
 });

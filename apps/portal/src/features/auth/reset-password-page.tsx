@@ -1,18 +1,11 @@
 import { Link } from '@tanstack/react-router';
-import { ArrowRight, KeyRound, LoaderCircle, MailCheck } from 'lucide-react';
+import { ArrowRight, LoaderCircle, MailCheck } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { authErrorMessage } from '@/features/auth/auth-errors';
@@ -50,7 +43,7 @@ export function ResetPasswordPage({ token, errorCode }: ResetPasswordPageProps) 
       title={safeToken ? 'Choose a new password' : 'Reset your password'}
       description={
         safeToken
-          ? 'Your reset link is single-use. Choosing a new password signs out other sessions.'
+          ? 'Choose a new password for your account.'
           : 'Enter your account email and we’ll send a reset link if the account exists.'
       }
     >
@@ -100,17 +93,6 @@ function RequestResetForm({ errorCode }: { errorCode?: string }) {
 
   return (
     <Card className="gap-5">
-      <CardHeader className="gap-2">
-        <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
-          <KeyRound aria-hidden="true" className="size-5" />
-        </div>
-        <CardTitle className="font-serif text-xl">Forgot your password?</CardTitle>
-        <CardDescription>
-          Reset links are sent only to addresses with an account. The response is the same either
-          way.
-        </CardDescription>
-      </CardHeader>
-
       <CardContent className="space-y-4">
         {errorCode ? (
           <Alert variant="destructive">
@@ -131,7 +113,7 @@ function RequestResetForm({ errorCode }: { errorCode?: string }) {
             <MailCheck aria-hidden="true" />
             <AlertTitle>Check your inbox</AlertTitle>
             <AlertDescription>
-              If an account exists for that address, a reset link is on its way. The link expires.
+              If an account exists for that address, a reset link is on its way.
             </AlertDescription>
           </Alert>
         ) : (
@@ -224,14 +206,6 @@ function ResetPasswordForm({ token }: { token: string }) {
 
   return (
     <Card className="gap-5">
-      <CardHeader className="gap-2">
-        <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
-          <KeyRound aria-hidden="true" className="size-5" />
-        </div>
-        <CardTitle className="font-serif text-xl">Set a new password</CardTitle>
-        <CardDescription>Use at least 8 characters.</CardDescription>
-      </CardHeader>
-
       <CardContent className="space-y-4">
         {error ? (
           <Alert variant="destructive">
@@ -244,9 +218,7 @@ function ResetPasswordForm({ token }: { token: string }) {
           <Alert variant="success">
             <MailCheck aria-hidden="true" />
             <AlertTitle>Password updated</AlertTitle>
-            <AlertDescription>
-              The reset link is now used. Sign in with your new password.
-            </AlertDescription>
+            <AlertDescription>Sign in with your new password.</AlertDescription>
           </Alert>
         ) : (
           <form className="space-y-4" onSubmit={handleSubmit} noValidate>
@@ -264,7 +236,11 @@ function ResetPasswordForm({ token }: { token: string }) {
                 }}
                 disabled={pending}
                 aria-invalid={error ? true : undefined}
+                aria-describedby="new-password-help"
               />
+              <p id="new-password-help" className="text-xs text-muted-foreground">
+                At least 8 characters.
+              </p>
             </div>
 
             <div className="space-y-2">

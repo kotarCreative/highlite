@@ -6,7 +6,6 @@ import {
   EMBED_METADATA_MAX_KEY_LENGTH,
   EMBED_METADATA_MAX_VALUE_LENGTH,
   EMBED_SCRIPT_PATH,
-  EMBED_V1_SCRIPT_PATH,
   buildEmbedConfigUrl,
   createEmbedSnippet,
   isSupportedPortalOrigin,
@@ -39,9 +38,8 @@ function stubSdkBrowser(): void {
 }
 
 describe('createEmbedSnippet', () => {
-  it('defaults new snippets to v2 while keeping the installed v1 path served', () => {
+  it('points new snippets at the v2 runtime', () => {
     expect(EMBED_SCRIPT_PATH).toBe('/embed/v2.js');
-    expect(EMBED_V1_SCRIPT_PATH).toBe('/embed/v1.js');
   });
 
   it('builds the conventional deferred script tag', () => {

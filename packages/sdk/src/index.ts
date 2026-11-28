@@ -99,6 +99,23 @@ export interface RelayUploadResult {
   summary?: string;
 }
 
+export interface HighliteUploadOptions {
+  /**
+   * Root-level files to add to this upload only. Uses the same name and collision
+   * rules as `export()`: plain file names at the archive root, no case-insensitive
+   * collision with each other, the SDK-generated entries, or any bundle file or
+   * directory. Extra files stay out of the bundle, capture manifest, summary, and
+   * every other export or upload.
+   */
+  extraFiles?: Readonly<Record<string, Blob>>;
+  /**
+   * Abort this upload. Aborting before the archive is built, after it is built
+   * but before the request starts, or while the request is in flight rejects the
+   * upload and prevents an unsent capture from being delivered.
+   */
+  signal?: AbortSignal;
+}
+
 export interface HighliteExportOptions {
   download?: boolean;
   /**
@@ -155,7 +172,11 @@ export interface HighliteController {
   export(options?: HighliteExportOptions): Promise<Blob>;
   /** Release a stopped session's in-memory capture. It cannot be exported afterwards. */
   discard(): Promise<void>;
-  upload(): Promise<RelayUploadResult>;
+  /**
+   * Send the bundle returned by `stop()` to the configured relay, optionally with
+   * per-upload extra files and an abort signal.
+   */
+  upload(options?: HighliteUploadOptions): Promise<RelayUploadResult>;
   destroy(): Promise<void>;
 }
 
@@ -226,6 +247,22 @@ function safeMessage(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+/** Structural check so a signal created in another realm is still accepted. */
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return (
+    isRecord(value) &&
+    typeof value.aborted === 'boolean' &&
+    typeof value.addEventListener === 'function' &&
+    typeof value.removeEventListener === 'function'
+  );
+}
+
+function abortError(message: string): Error {
+  const error = new Error(message);
+  error.name = 'AbortError';
+  return error;
 }
 
 const SDK_ARCHIVE_PATHS = [
@@ -337,7 +374,9 @@ function extensionForMime(mimeType: string, fallback: string): string {
 }
 
 class Highlite implements HighliteController {
+  /** The constructor ID belongs to the first capture attempt. */
   #sessionId = createId();
+  #captureAttempted = false;
   readonly #options: HighliteOptions;
   readonly #captureOptions: NonNullable<HighliteOptions['capture']>;
   readonly #privacyOptions: NonNullable<HighliteOptions['privacy']>;
@@ -437,7 +476,11 @@ class Highlite implements HighliteController {
     // A cancelled start may still be unwinding a pending permission prompt.
     if (this.#startPromise) await this.#startPromise.catch(() => undefined);
 
-    if (this.#state !== 'idle') this.#sessionId = createId();
+    // A stopped capture keeps its ID so retries of that capture stay the same
+    // session. Every later record attempt needs a fresh ID, even after discard()
+    // returned the controller to idle, because the relay dedupes by session ID.
+    if (this.#state !== 'idle' || this.#captureAttempted) this.#sessionId = createId();
+    this.#captureAttempted = true;
     this.#resetSession();
     this.#state = 'starting';
     this.#timeline = new SessionTimeline(
@@ -512,7 +555,7 @@ class Highlite implements HighliteController {
       await Promise.allSettled(this.#pendingCaptures);
     }
     await this.#stopFrameProvider();
-    this.#finalizeKeyframes();
+    this.#finalizeKeyframes(durationMs);
     this.#emit('recording-stopped', { durationMs });
     this.#emit('processing-started', { sessionId: this.#sessionId });
 
@@ -741,16 +784,33 @@ class Highlite implements HighliteController {
     this.#toolbar?.setCancelled();
   }
 
-  async upload(): Promise<RelayUploadResult> {
+  async upload(options: HighliteUploadOptions = {}): Promise<RelayUploadResult> {
     const relay = this.#options.relay;
     if (!relay?.endpoint) throw new Error('Configure relay.endpoint before uploading a session.');
-    if (!this.#bundle) throw new Error('Stop Highlite before uploading its bundle.');
+    const signal = options.signal;
+    if (signal !== undefined && !isAbortSignal(signal)) {
+      throw new TypeError('Highlite upload signal must be an AbortSignal.');
+    }
+    const bundle = this.#bundle;
+    if (!bundle) throw new Error('Stop Highlite before uploading its bundle.');
+    if (signal?.aborted) throw abortError('The Highlite upload was aborted.');
 
-    const archive = await this.#createArchive(this.#bundle);
+    // A discard, release, or new capture during ZIP creation must not send a
+    // capture that is no longer current.
+    const sessionToken = this.#sessionToken;
+    const archive = await this.#createArchive(bundle, options.extraFiles);
+    if (signal?.aborted) throw abortError('The Highlite upload was aborted.');
+    if (sessionToken !== this.#sessionToken) {
+      throw abortError('The Highlite capture was released before its upload was sent.');
+    }
+
     const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
     const timeout = controller
       ? window.setTimeout(() => controller.abort(), relay.timeoutMs ?? 120_000)
       : undefined;
+    const onAbort = controller && signal ? (): void => controller.abort() : undefined;
+    if (onAbort && signal) signal.addEventListener('abort', onAbort, { once: true });
+    const fetchSignal = controller?.signal ?? signal;
 
     try {
       const response = await fetch(relay.endpoint, {
@@ -764,7 +824,7 @@ class Highlite implements HighliteController {
         credentials: 'omit',
         redirect: 'error',
         cache: 'no-store',
-        ...(controller ? { signal: controller.signal } : {}),
+        ...(fetchSignal ? { signal: fetchSignal } : {}),
       });
       const text = await response.text();
       let payload: unknown = {};
@@ -796,6 +856,7 @@ class Highlite implements HighliteController {
       };
     } finally {
       if (timeout !== undefined) window.clearTimeout(timeout);
+      if (onAbort && signal) signal.removeEventListener('abort', onAbort);
     }
   }
 
@@ -1379,6 +1440,7 @@ class Highlite implements HighliteController {
         annotation.id,
         true,
         annotationEvent.id,
+        annotationEvent.atMs,
       );
     })();
     await this.#trackCapture(capture);
@@ -1390,6 +1452,7 @@ class Highlite implements HighliteController {
     annotationId: string | undefined,
     allowProcessing = false,
     eventId?: string,
+    atMsOverride?: number,
   ): Promise<void> {
     const token = this.#sessionToken;
     const canCapture =
@@ -1399,7 +1462,10 @@ class Highlite implements HighliteController {
       return;
     }
 
-    const atMs = this.#timeline?.now() ?? 0;
+    // An annotation frame is captured on the next animation frame so the stroke is
+    // painted. Its moment stays tied to the annotation event, not the callback: a
+    // stop() between the two must not push the keyframe past the duration snapshot.
+    const atMs = atMsOverride ?? this.#timeline?.now() ?? 0;
     const order = this.#nextKeyframeOrder++;
     try {
       const image = await this.#frameProvider.capture(atMs);
@@ -1627,7 +1693,10 @@ class Highlite implements HighliteController {
     return promise;
   }
 
-  #finalizeKeyframes(): void {
+  #finalizeKeyframes(durationMs: number): void {
+    // Pending captures may finish while stop() is processing. The duration was
+    // already snapshotted, so the relay must never see a frame after it.
+    for (const frame of this.#keyframes) frame.atMs = Math.min(frame.atMs, durationMs);
     const ordered = [...this.#keyframes].sort(
       (left, right) =>
         left.atMs - right.atMs ||

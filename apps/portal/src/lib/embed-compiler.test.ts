@@ -298,6 +298,105 @@ describe('createEmbedCompilerProcessor', () => {
     },
   );
 
+  it.each([
+    ['audio', 'WEB', 'audio.webm'],
+    ['audio', 'Frames', 'audio.webm'],
+    ['video', 'Web', 'video.mp4'],
+    ['video', 'FRAMES', 'video.mp4'],
+  ] as const)(
+    'renames an extensionless %s artifact that uses a reserved root name (%s)',
+    async (kind, path, expected) => {
+      const capture = createCapture();
+      capture.files[path] = new Blob([kind]);
+      const fake = createFakeRunner({
+        compile: async () => {
+          const bundle = createCompiled();
+          bundle.manifest.artifacts[kind] = path;
+          return encodeCompiled(bundle);
+        },
+      });
+      const processor = createEmbedCompilerProcessor({
+        wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+        createRunner: () => fake.runner,
+      });
+
+      const bundle = await processor.process(capture);
+      const names = Object.keys(bundle.files);
+
+      expect(bundle.manifest.artifacts[kind]).toBe(expected);
+      expect(names).toContain(expected);
+      expect(names).not.toContain(path);
+      const rootNames = names.map((name) => name.toLowerCase());
+      expect(rootNames).not.toContain('web');
+      expect(rootNames).not.toContain('frames');
+    },
+  );
+
+  it('detects an audio/video collision case-insensitively', async () => {
+    const audioPath = 'recordings/Audio.webm';
+    const videoPath = 'recordings/audio.webm';
+    const capture = createCapture();
+    capture.files[audioPath] = new Blob(['audio']);
+    capture.files[videoPath] = new Blob(['video']);
+    const fake = createFakeRunner({
+      compile: async () => {
+        const bundle = createCompiled();
+        bundle.manifest.artifacts.audio = audioPath;
+        bundle.manifest.artifacts.video = videoPath;
+        return encodeCompiled(bundle);
+      },
+    });
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      createRunner: () => fake.runner,
+    });
+
+    const bundle = await processor.process(capture);
+
+    expect(bundle.manifest.artifacts.audio).toBe('Audio.webm');
+    expect(bundle.manifest.artifacts.video).toBe('video-audio.webm');
+    const names = Object.keys(bundle.files);
+    expect(names).toContain('Audio.webm');
+    expect(names).toContain('video-audio.webm');
+    expect(new Set(names.map((name) => name.toLowerCase())).size).toBe(names.length);
+  });
+
+  it('keeps a collision-renamed media name within the 121-byte archive cap', async () => {
+    // 116 + 5 = 121 bytes, the relay's maximum media name.
+    const audioName = `${'A'.repeat(116)}.webm`;
+    const videoName = `${'a'.repeat(116)}.webm`;
+    const capture = createCapture();
+    capture.files[audioName] = new Blob(['audio']);
+    capture.files[videoName] = new Blob(['video']);
+    const fake = createFakeRunner({
+      compile: async () => {
+        const bundle = createCompiled();
+        bundle.manifest.artifacts.audio = audioName;
+        bundle.manifest.artifacts.video = videoName;
+        return encodeCompiled(bundle);
+      },
+    });
+    const processor = createEmbedCompilerProcessor({
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      createRunner: () => fake.runner,
+    });
+
+    const bundle = await processor.process(capture);
+    const audio = bundle.manifest.artifacts.audio!;
+    const video = bundle.manifest.artifacts.video!;
+
+    // The first media name fits the cap exactly and is kept as-is.
+    expect(audio).toBe(audioName);
+    expect(textEncoder.encode(audio).byteLength).toBe(121);
+    expect(video).not.toBe(videoName);
+    expect(video.startsWith('video-')).toBe(true);
+    expect(video.endsWith('.webm')).toBe(true);
+    expect(textEncoder.encode(video).byteLength).toBeLessThanOrEqual(121);
+    expect(new Set([audio.toLowerCase(), video.toLowerCase()]).size).toBe(2);
+    expect(Object.keys(bundle.files)).toContain(audio);
+    expect(Object.keys(bundle.files)).toContain(video);
+  });
+
   it('fails closed when a selected frame is missing and still disposes the runner', async () => {
     const capture = createCapture();
     delete capture.files['frames/0002.png'];

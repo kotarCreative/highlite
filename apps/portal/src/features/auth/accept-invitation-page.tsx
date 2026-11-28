@@ -1,12 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import {
-  ArrowRight,
-  BadgeCheck,
-  LoaderCircle,
-  Mail,
-  ShieldCheck,
-  TriangleAlert,
-} from 'lucide-react';
+import { ArrowRight, BadgeCheck, LoaderCircle, Mail, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -129,7 +122,7 @@ export function AcceptInvitationPage({ invitationId }: AcceptInvitationPageProps
       description={
         invitation
           ? `You’ve been invited as ${workspaceRoleLabel(invitation.role)}.`
-          : 'Accepting an invitation proves you control the invited email address.'
+          : 'Review the invitation and join the workspace.'
       }
     >
       {!safeInvitationId ? (
@@ -145,9 +138,7 @@ export function AcceptInvitationPage({ invitationId }: AcceptInvitationPageProps
               <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
               Checking your session
             </CardTitle>
-            <CardDescription>
-              We only show invitation details to the signed-in recipient.
-            </CardDescription>
+            <CardDescription>Checking your account.</CardDescription>
           </CardHeader>
         </Card>
       ) : !user ? (
@@ -181,19 +172,13 @@ export function AcceptInvitationPage({ invitationId }: AcceptInvitationPageProps
               </Link>
             </Button>
           </CardContent>
-          <CardFooter className="border-t border-border/70 pt-4">
-            <p className="text-xs leading-5 text-muted-foreground">
-              Invitations are bound to one address. This page never redirects anywhere except the
-              portal itself.
-            </p>
-          </CardFooter>
         </Card>
       ) : !verified ? (
         <EmailVerificationPanel
           email={user.email}
           invitationId={safeInvitationId}
           title="Verify your email to accept"
-          description="The invitation is enforced against your verified address."
+          description="Verify your address to accept the invitation."
         />
       ) : error && !invitation ? (
         <Card className="gap-5">
@@ -223,7 +208,7 @@ export function AcceptInvitationPage({ invitationId }: AcceptInvitationPageProps
               </Button>
             ) : null}
             <Button asChild variant="ghost">
-              <Link to="/">Back to portal</Link>
+              <Link to="/">Back to home</Link>
             </Button>
           </CardContent>
         </Card>
@@ -263,14 +248,6 @@ export function AcceptInvitationPage({ invitationId }: AcceptInvitationPageProps
           </CardHeader>
 
           <CardContent className="space-y-4">
-            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs leading-5 text-muted-foreground">
-              <ShieldCheck aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-              <p>
-                Better Auth checks that your signed-in, verified address matches this invitation
-                before adding you. Membership and roles live in Better Auth, not the portal.
-              </p>
-            </div>
-
             {error ? (
               <Alert variant="destructive">
                 <AlertTitle>Couldn’t accept the invitation</AlertTitle>
@@ -295,10 +272,7 @@ export function AcceptInvitationPage({ invitationId }: AcceptInvitationPageProps
             </Button>
           </CardContent>
 
-          <CardFooter className="justify-between gap-3 border-t border-border/70 pt-4">
-            <p className="text-xs text-muted-foreground">
-              Only the invited, verified address can join.
-            </p>
+          <CardFooter className="justify-end border-t border-border/70 pt-4">
             <Link
               to="/"
               className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"

@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Building2, LoaderCircle, LogOut, Plus } from 'lucide-react';
+import { Building2, LoaderCircle, LogOut } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -17,12 +17,19 @@ import { authClient } from '@/lib/auth-client';
 const navLinkClass =
   'rounded-md px-2.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-ring data-[status=active]:bg-accent data-[status=active]:text-foreground';
 
-function PortalNav({ hasOrganization }: { hasOrganization: boolean }) {
+function PortalNav({ hasOrganization, isAdmin }: { hasOrganization: boolean; isAdmin: boolean }) {
   return (
-    <nav aria-label="Portal" className="flex items-center gap-1">
-      <Link to="/" activeOptions={{ exact: true }} className={navLinkClass}>
-        Embeds
-      </Link>
+    <nav aria-label="Primary" className="flex items-center gap-1">
+      {hasOrganization ? (
+        <Link to="/sessions" className={navLinkClass}>
+          Sessions
+        </Link>
+      ) : null}
+      {isAdmin ? (
+        <Link to="/admin" className={navLinkClass}>
+          Admin
+        </Link>
+      ) : null}
       {hasOrganization ? (
         <Link to="/workspace" className={navLinkClass}>
           Team
@@ -53,7 +60,7 @@ function WorkspaceSwitcher() {
         setError(result.message);
         return;
       }
-      await navigate({ to: '/', replace: true });
+      await navigate({ to: '/sessions', replace: true });
     } catch {
       setError(WORKSPACE_SWITCH_FAILED_MESSAGE);
     } finally {
@@ -158,7 +165,7 @@ function AccountSummary() {
  * switcher, account controls, and a quiet warm-paper background.
  */
 export function PortalShell({ children }: { children: ReactNode }) {
-  const { activeOrganizationId, role, roleLabel } = useWorkspaceSession();
+  const { activeOrganizationId, role, roleLabel, isAdmin } = useWorkspaceSession();
   const hasOrganization = Boolean(activeOrganizationId);
 
   return (
@@ -171,16 +178,12 @@ export function PortalShell({ children }: { children: ReactNode }) {
       <header className="sticky top-0 z-40 border-b border-border/70 bg-background/90 backdrop-blur supports-[backdrop-filter]:bg-background/75">
         <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">
           <div className="flex h-16 items-center gap-3">
-            <Link
-              to="/"
-              className="shrink-0 rounded-md focus-ring"
-              aria-label="Highlite portal home"
-            >
+            <Link to="/" className="shrink-0 rounded-md focus-ring" aria-label="Highlite home">
               <BrandWordmark />
             </Link>
 
             <div className="ml-3 hidden sm:block">
-              <PortalNav hasOrganization={hasOrganization} />
+              <PortalNav hasOrganization={hasOrganization} isAdmin={isAdmin} />
             </div>
 
             <div className="ml-auto flex items-center gap-2">
@@ -200,7 +203,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2 pb-3 sm:hidden">
-            <PortalNav hasOrganization={hasOrganization} />
+            <PortalNav hasOrganization={hasOrganization} isAdmin={isAdmin} />
             <div className="ml-auto min-w-0">
               <WorkspaceSwitcher />
             </div>
@@ -211,22 +214,6 @@ export function PortalShell({ children }: { children: ReactNode }) {
       <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:py-12">
         {children}
       </main>
-
-      <footer className="mx-auto flex w-full max-w-6xl flex-col gap-1 px-4 pb-8 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <p className="flex items-center gap-2">
-          Highlite Portal · Configuration only
-          {hasOrganization ? (
-            <Link
-              to="/workspace"
-              className="inline-flex items-center gap-1 rounded-sm text-xs underline-offset-4 hover:text-foreground hover:underline focus-ring"
-            >
-              <Plus aria-hidden="true" className="size-3" />
-              Manage workspaces
-            </Link>
-          ) : null}
-        </p>
-        <p>Captures stay in the browser. Nothing is uploaded.</p>
-      </footer>
     </div>
   );
 }

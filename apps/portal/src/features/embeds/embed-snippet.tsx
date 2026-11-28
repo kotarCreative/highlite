@@ -49,11 +49,11 @@ export function EmbedSnippet({ portalOrigin, publicKey }: EmbedSnippetProps) {
     return (
       <Alert variant="destructive">
         <TriangleAlert aria-hidden="true" />
-        <AlertTitle>Embed unavailable from this portal address</AlertTitle>
+        <AlertTitle>Embed unavailable from this address</AlertTitle>
         <AlertDescription>
-          This portal is open over plain HTTP on a network address, and browsers block that script
-          on HTTPS sites. Open the portal over HTTPS or a localhost development origin, then copy
-          the snippet. No install snippet is shown here because it would not work.
+          Highlite is open over plain HTTP on a network address, so browsers will block the script
+          on HTTPS sites. Open it over HTTPS or a localhost development origin, then copy the
+          snippet.
         </AlertDescription>
       </Alert>
     );
@@ -65,8 +65,8 @@ export function EmbedSnippet({ portalOrigin, publicKey }: EmbedSnippetProps) {
         <TriangleAlert aria-hidden="true" />
         <AlertTitle>Snippet unavailable</AlertTitle>
         <AlertDescription>
-          The shared embed helper could not build a snippet for this key. Ask an admin to check the
-          embed configuration.
+          The install snippet couldn’t be built for this key. Check the site configuration and try
+          again.
         </AlertDescription>
       </Alert>
     );
@@ -88,8 +88,9 @@ export function EmbedSnippet({ portalOrigin, publicKey }: EmbedSnippetProps) {
         <code className="font-mono break-all whitespace-pre-wrap">{result.snippet}</code>
       </pre>
       <p className="text-[0.6875rem] leading-4 text-muted-foreground">
-        Paste this before the closing body tag. The runtime reads the public key from the script
-        tag.
+        Paste this before the closing body tag. Captures save locally by default; to send compiled
+        captures to your relay, add <code className="font-mono">data-highlite-relay-endpoint</code>{' '}
+        and <code className="font-mono">data-highlite-relay-token</code> to this tag.
       </p>
     </div>
   );

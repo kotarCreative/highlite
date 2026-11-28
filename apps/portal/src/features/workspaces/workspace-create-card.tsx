@@ -5,14 +5,7 @@ import { useNavigate } from '@tanstack/react-router';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { authErrorMessage } from '@/features/auth/auth-errors';
@@ -143,13 +136,6 @@ export function WorkspaceCreateCard({
           </Button>
         </form>
       </CardContent>
-
-      <CardFooter className="border-t border-border/70 pt-4">
-        <p className="text-xs leading-5 text-muted-foreground">
-          Captures never pass through this workspace. It stores only site names, exact origins,
-          publishable keys, and public metadata.
-        </p>
-      </CardFooter>
     </Card>
   );
 }

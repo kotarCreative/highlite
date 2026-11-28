@@ -29,6 +29,18 @@ export const EMBED_REVIEW_COPY = {
 
 export const EMBED_REVIEW_ZERO_FRAMES = 'No screenshots are included in this ZIP.';
 
+/**
+ * Copy for the explicit relay-send variant. The host opts in by passing
+ * `delivery`; nothing is uploaded until the reviewer activates the action.
+ */
+export const EMBED_REVIEW_SEND_COPY = {
+  action: 'Send capture',
+  sending: 'Sending capture…',
+  failed: 'Could not send the capture.',
+  sent: 'Capture sent.',
+  done: 'Done',
+} as const;
+
 /** Labels for the single-row screenshot rail and its overflow-only controls. */
 export const EMBED_REVIEW_FRAMES_COPY = {
   label: 'Screenshots included in the ZIP',
@@ -40,6 +52,28 @@ export const EMBED_REVIEW_FRAMES_COPY = {
 
 export type EmbedReviewVariant = keyof typeof EMBED_REVIEW_COPY;
 export type EmbedReviewPrepareState = 'preparing' | 'ready' | 'failed';
+/** Local save is the default; `send` only exists for a compiled review with a sender. */
+export type EmbedReviewDestination = 'save' | 'send';
+export type EmbedReviewSendState = 'idle' | 'sending' | 'sent' | 'failed';
+
+/**
+ * Explicit relay delivery. The host owns the endpoint, credentials, and SDK
+ * transport; the review only hands over the optional extra files and a signal
+ * that is aborted by discard, a new capture, destroy, or page hide.
+ */
+export type EmbedReviewSendCapture = (
+  extraFiles: Readonly<Record<string, Blob>> | undefined,
+  signal: AbortSignal,
+) => Promise<void>;
+
+/**
+ * Optional explicit relay Send for the compiled review. A raw fallback is never
+ * uploaded: the review keeps its local Save raw ZIP action. The review never
+ * sees an endpoint or token.
+ */
+export interface EmbedReviewDelivery {
+  send: EmbedReviewSendCapture;
+}
 
 export interface EmbedReviewFrameSource {
   path: string;
@@ -60,6 +94,9 @@ export interface EmbedReviewState {
   fileName: string;
   /** Draft comment text, capped by `EMBED_REVIEW_COMMENTS_MAX_LENGTH`; blank omits the entry. */
   comments: string;
+  /** `save` keeps the local ZIP review; `send` makes explicit relay delivery the only action. */
+  destination: EmbedReviewDestination;
+  send: EmbedReviewSendState;
 }
 
 export type EmbedReviewController = Pick<HighliteController, 'export' | 'discard' | 'on' | 'off'>;
@@ -79,13 +116,26 @@ export interface EmbedReviewSessionOptions {
   createArchive?: (comments: string | null) => Promise<Blob>;
   /** Trailing debounce for comment-driven rebuilds; defaults to `EMBED_REVIEW_COMMENTS_DEBOUNCE_MS`. */
   commentsDebounceMs?: number;
+  /**
+   * Opts into explicit relay delivery for a compiled review. The review never
+   * builds a ZIP or keeps a download URL in send mode; activating Send calls the
+   * policy once with the optional extra files and an abort signal. A raw
+   * fallback keeps local save. Without it, the local save review is unchanged.
+   */
+  delivery?: EmbedReviewDelivery;
 }
 
 export interface EmbedReviewSession {
   getState(): EmbedReviewState;
   subscribe(listener: (state: EmbedReviewState) => void): () => void;
-  /** Replace the optional comment draft. A nonblank value invalidates and rebuilds the ZIP. */
+  /**
+   * Replace the optional comment draft. In local save mode a change invalidates
+   * and rebuilds the ZIP; in send mode the draft is read once at Send time.
+   */
   setComments(text: string): void;
+  /** Send the capture for the configured relay variant; a no-op in local save mode. */
+  send(): void;
+  /** Retry a failed local ZIP build or relay send. */
   retry(): void;
   discard(): Promise<void>;
   destroy(): void;
@@ -163,6 +213,8 @@ function closedState(): EmbedReviewState {
     downloadUrl: null,
     fileName: RAW_FILE_NAME,
     comments: '',
+    destination: 'save',
+    send: 'idle',
   };
 }
 
@@ -192,6 +244,7 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
       });
     });
   const commentsDebounceMs = options.commentsDebounceMs ?? EMBED_REVIEW_COMMENTS_DEBOUNCE_MS;
+  const delivery = options.delivery;
 
   let state = closedState();
   let pendingBundle: HighliteBundle | null = null;
@@ -199,6 +252,8 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
   let downloadUrl: string | null = null;
   let prepareToken = 0;
   let commentsTimer: ReturnType<typeof setTimeout> | null = null;
+  let sendAbort: AbortController | null = null;
+  let sendToken = 0;
   let destroyed = false;
   const listeners = new Set<(state: EmbedReviewState) => void>();
 
@@ -236,8 +291,25 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
     commentsTimer = null;
   };
 
+  /**
+   * Invalidate any in-flight relay send and abort its transport. A late resolve or
+   * rejection is ignored, so a discarded review can never report success or retry.
+   */
+  const abortSend = (): void => {
+    sendToken += 1;
+    const controller = sendAbort;
+    sendAbort = null;
+    if (controller === null) return;
+    try {
+      controller.abort();
+    } catch {
+      // Aborting is best effort; the generation check still ignores late outcomes.
+    }
+  };
+
   const close = (): void => {
     cancelCommentsTimer();
+    abortSend();
     prepareToken += 1;
     pendingBundle = null;
     releaseUrls();
@@ -280,9 +352,62 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
       });
   };
 
+  /**
+   * Explicit relay delivery. The host's policy owns the URL, token, and SDK
+   * transport; the review only forwards the optional extra files and an abort
+   * signal. Nothing here runs until the reviewer activates Send.
+   */
+  const destinationFor = (variant: EmbedReviewVariant): EmbedReviewDestination =>
+    delivery && variant === 'compiled' ? 'send' : 'save';
+
+  const startSend = (): void => {
+    if (!delivery || destroyed || !state.visible || state.destination !== 'send') return;
+    if (state.send === 'sending' || state.send === 'sent') return;
+    sendToken += 1;
+    const token = sendToken;
+    if (sendAbort !== null) {
+      const previous = sendAbort;
+      sendAbort = null;
+      try {
+        previous.abort();
+      } catch {
+        // A replacement attempt starts with a fresh generation regardless.
+      }
+    }
+    const controller = new AbortController();
+    sendAbort = controller;
+    const extraFiles = createReviewCommentFiles(state.comments.length > 0 ? state.comments : null);
+    state = { ...state, send: 'sending' };
+    emit();
+
+    const attempt = (async () => delivery.send(extraFiles, controller.signal))();
+    void attempt
+      .then(async () => {
+        if (destroyed || token !== sendToken) return;
+        sendAbort = null;
+        // The relay accepted the capture, so the local SDK bundle is no longer needed.
+        try {
+          await options.controller.discard();
+        } catch {
+          // Delivery still succeeded even if the SDK had already released the bundle.
+        }
+        if (destroyed || token !== sendToken) return;
+        pendingBundle = null;
+        state = { ...state, send: 'sent' };
+        emit();
+      })
+      .catch(() => {
+        if (destroyed || token !== sendToken) return;
+        sendAbort = null;
+        state = { ...state, send: 'failed' };
+        emit();
+      });
+  };
+
   const open = (bundle: HighliteBundle, variant: EmbedReviewVariant): void => {
     pendingBundle = null;
     cancelCommentsTimer();
+    abortSend();
     releaseUrls();
     prepareToken += 1;
 
@@ -296,18 +421,23 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
       return { ...frame, previewUrl };
     });
     previewUrls = frames.flatMap((frame) => (frame.previewUrl ? [frame.previewUrl] : []));
+    const destination = destinationFor(variant);
 
     state = {
       visible: true,
       variant,
       frames,
-      prepare: 'preparing',
+      prepare: destination === 'send' ? 'ready' : 'preparing',
       downloadUrl: null,
       fileName: variant === 'compiled' ? COMPILED_FILE_NAME : RAW_FILE_NAME,
       comments: '',
+      destination,
+      send: 'idle',
     };
     emit();
-    startPrepare();
+    // Send mode has no local ZIP to prepare: the SDK builds the archive only
+    // if the reviewer explicitly activates Send.
+    if (destination === 'save') startPrepare();
   };
 
   /**
@@ -364,6 +494,13 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
       if (destroyed || !state.visible) return;
       const comments = normalizeReviewComments(text);
       if (comments === state.comments) return;
+      if (state.destination === 'send') {
+        // No local archive and no debounce: the draft is read once at Send time.
+        if (state.send === 'sending' || state.send === 'sent') return;
+        state = { ...state, comments };
+        emit();
+        return;
+      }
       cancelCommentsTimer();
       // Invalidate immediately even before the debounce elapses: a late archive
       // for an older draft must never regain the save link.
@@ -376,13 +513,25 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
       emit();
       scheduleCommentsPrepare();
     },
+    send() {
+      startSend();
+    },
     retry() {
-      if (destroyed || !state.visible || state.prepare !== 'failed') return;
+      if (destroyed || !state.visible) return;
+      if (state.destination === 'send') {
+        if (state.send !== 'failed') return;
+        startSend();
+        return;
+      }
+      if (state.prepare !== 'failed') return;
       startPrepare();
     },
     async discard() {
       if (!state.visible) return;
+      const alreadySent = state.destination === 'send' && state.send === 'sent';
       close();
+      // A successful send already released the SDK bundle; do not discard twice.
+      if (alreadySent) return;
       try {
         await options.controller.discard();
       } catch {
@@ -393,6 +542,7 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
       if (destroyed) return;
       destroyed = true;
       cancelCommentsTimer();
+      abortSend();
       prepareToken += 1;
       releaseUrls();
       unsubscribeStatus();
@@ -634,6 +784,12 @@ button:focus-visible, .primary:focus-visible {
   cursor: progress;
   opacity: 0.55;
 }
+button.primary:disabled {
+  cursor: progress;
+  opacity: 0.55;
+}
+.status[data-tone='success'] { color: #2f6b46; font-weight: 650; }
+.comments-input:disabled { cursor: not-allowed; opacity: 0.7; }
 @media (max-width: 560px) {
   .backdrop { padding: 0; }
   .panel { width: 100%; max-height: 100dvh; min-height: 100dvh; border: 0; border-radius: 0; }
@@ -662,6 +818,7 @@ button:focus-visible, .primary:focus-visible {
   .primary { background: #efff3d; color: #30232d; }
   .primary:hover { background: #e4f42c; }
   .status[data-tone='error'] { color: #ff7b81; }
+  .status[data-tone='success'] { color: #8ee0ad; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }
@@ -783,11 +940,21 @@ export function mountEmbedReviewUi(
   saveLink.setAttribute('aria-disabled', 'true');
   saveLink.tabIndex = -1;
   saveLink.hidden = true;
+  const sendButton = appendTextElement(
+    doc,
+    actions,
+    'button',
+    'primary',
+    EMBED_REVIEW_SEND_COPY.action,
+  );
+  sendButton.type = 'button';
+  sendButton.hidden = true;
 
   const session = createEmbedReviewSession({ ...options, controller });
   let wasVisible = false;
   let previousFocus: HTMLElement | null = null;
   let framesKey = '';
+  let previousSend: EmbedReviewSendState = 'idle';
 
   const restoreFocus = (): void => {
     const target = previousFocus;
@@ -802,6 +969,22 @@ export function mountEmbedReviewUi(
   };
 
   const updateStatus = (current: EmbedReviewState): void => {
+    if (current.destination === 'send') {
+      if (current.send === 'sending') {
+        status.textContent = EMBED_REVIEW_SEND_COPY.sending;
+        status.removeAttribute('data-tone');
+      } else if (current.send === 'failed') {
+        status.textContent = EMBED_REVIEW_SEND_COPY.failed;
+        status.setAttribute('data-tone', 'error');
+      } else if (current.send === 'sent') {
+        status.textContent = EMBED_REVIEW_SEND_COPY.sent;
+        status.setAttribute('data-tone', 'success');
+      } else {
+        status.textContent = '';
+        status.removeAttribute('data-tone');
+      }
+      return;
+    }
     if (current.prepare === 'preparing') {
       status.textContent = 'Preparing ZIP…';
       status.removeAttribute('data-tone');
@@ -941,9 +1124,11 @@ export function mountEmbedReviewUi(
     const candidates: HTMLElement[] = [];
     // The rail and its controls join the dialog's tab loop only when it overflows.
     if (!framesNav.hidden) candidates.push(framesList, previousButton, nextButton);
-    candidates.push(commentsInput, discardButton);
+    if (!commentsInput.disabled) candidates.push(commentsInput);
+    candidates.push(discardButton);
     if (!retryButton.hidden) candidates.push(retryButton);
     if (!saveLink.hidden) candidates.push(saveLink);
+    if (!sendButton.hidden) candidates.push(sendButton);
     return candidates;
   };
 
@@ -987,6 +1172,15 @@ export function mountEmbedReviewUi(
   const onRetryClick = (): void => {
     session.retry();
   };
+  const onSendClick = (): void => {
+    const current = session.getState();
+    if (current.destination === 'send' && current.send === 'sent') {
+      // The relay already accepted the capture; close the finished review.
+      void session.discard();
+      return;
+    }
+    session.send();
+  };
   const onPreviousClick = (): void => {
     stepRail(-1);
   };
@@ -998,6 +1192,7 @@ export function mountEmbedReviewUi(
   commentsInput.addEventListener('input', onCommentsInput);
   discardButton.addEventListener('click', onDiscardClick);
   retryButton.addEventListener('click', onRetryClick);
+  sendButton.addEventListener('click', onSendClick);
   framesList.addEventListener('keydown', onRailKeyDown);
   framesList.addEventListener('scroll', onRailScroll, { passive: true });
   previousButton.addEventListener('click', onPreviousClick);
@@ -1013,6 +1208,7 @@ export function mountEmbedReviewUi(
     if (!current.visible) {
       if (closing) restoreFocus();
       wasVisible = false;
+      previousSend = 'idle';
       return;
     }
 
@@ -1026,9 +1222,11 @@ export function mountEmbedReviewUi(
     renderFrames(current);
     syncRail();
 
+    const sendMode = current.destination === 'send';
+    commentsInput.disabled = sendMode && (current.send === 'sending' || current.send === 'sent');
     saveLink.textContent = copy.save;
     saveLink.download = current.fileName;
-    const ready = current.prepare === 'ready' && current.downloadUrl !== null;
+    const ready = !sendMode && current.prepare === 'ready' && current.downloadUrl !== null;
     if (ready) {
       saveLink.href = current.downloadUrl!;
       saveLink.removeAttribute('aria-disabled');
@@ -1040,8 +1238,37 @@ export function mountEmbedReviewUi(
       saveLink.tabIndex = -1;
       saveLink.hidden = true;
     }
-    retryButton.hidden = current.prepare !== 'failed';
+    if (sendMode) {
+      sendButton.hidden = false;
+      sendButton.disabled = current.send === 'sending';
+      if (current.send === 'sending') {
+        sendButton.textContent = EMBED_REVIEW_SEND_COPY.sending;
+        sendButton.setAttribute('aria-busy', 'true');
+      } else if (current.send === 'sent') {
+        sendButton.textContent = EMBED_REVIEW_SEND_COPY.done;
+        sendButton.removeAttribute('aria-busy');
+      } else {
+        sendButton.textContent =
+          current.send === 'failed' ? 'Try again' : EMBED_REVIEW_SEND_COPY.action;
+        sendButton.removeAttribute('aria-busy');
+      }
+    } else {
+      sendButton.hidden = true;
+      sendButton.disabled = true;
+      sendButton.removeAttribute('aria-busy');
+    }
+    retryButton.hidden = sendMode || current.prepare !== 'failed';
     updateStatus(current);
+
+    // A disabled send control cannot keep focus, so move it to the actionable
+    // state after failure or success and let the status region announce the change.
+    if (sendMode && current.send !== previousSend) {
+      if (current.send === 'sending') panel.focus();
+      if (current.send === 'failed' || current.send === 'sent') sendButton.focus();
+      previousSend = current.send;
+    } else if (!sendMode) {
+      previousSend = 'idle';
+    }
 
     if (opening) panel.focus();
     wasVisible = true;
@@ -1072,6 +1299,7 @@ export function mountEmbedReviewUi(
       commentsInput.removeEventListener('input', onCommentsInput);
       discardButton.removeEventListener('click', onDiscardClick);
       retryButton.removeEventListener('click', onRetryClick);
+      sendButton.removeEventListener('click', onSendClick);
       framesList.removeEventListener('keydown', onRailKeyDown);
       framesList.removeEventListener('scroll', onRailScroll);
       previousButton.removeEventListener('click', onPreviousClick);

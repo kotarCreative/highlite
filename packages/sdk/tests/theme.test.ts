@@ -8,9 +8,9 @@ import {
 } from '../src/theme';
 
 /**
- * Expected light values from `crates/highlite-relay/src/ui-theme.css`. Keeping
- * them explicit here fails the build if the recorder drifts to a separate
- * accent or a low-contrast surface.
+ * Expected light values from the canonical `packages/sdk/src/theme.ts` palette.
+ * Keeping them explicit here fails the build if the recorder drifts to a
+ * separate accent or a low-contrast surface.
  */
 const RELAY_PALETTE = {
   canvas: '#fffdf5',

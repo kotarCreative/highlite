@@ -82,9 +82,19 @@ fn starts_private_relay_with_read_and_ingest_separation() {
         http::get_loopback(port, "/v1/sessions", None, Duration::from_secs(2)).unwrap();
     assert_eq!(unauthenticated.status, 401);
 
+    let root = http::get_loopback(port, "/", None, Duration::from_secs(2)).unwrap();
+    assert_eq!(root.status, 404, "relay UI should not be served");
+
+    let cmdline = fs::read(format!("/proc/{}/cmdline", process.info().pid)).unwrap();
+    assert!(
+        !cmdline.split(|byte| *byte == 0).any(|arg| arg == b"--ui"),
+        "shell passed --ui to the relay"
+    );
+
     let env = fs::read_to_string(&paths.env_file).unwrap();
     assert!(env.contains(&format!("{BIND_KEY}=127.0.0.1:{port}")));
     assert!(env.contains(&format!("{ALLOWED_ORIGINS_KEY}=http://127.0.0.1:{port}")));
+    assert!(!env.contains("HIGHLITE_RELAY_UI"));
     assert!(env.contains(&format!("{READ_TOKEN_KEY}={}", tokens.read)));
     assert_eq!(
         fs::metadata(&paths.env_file).unwrap().permissions().mode() & 0o777,

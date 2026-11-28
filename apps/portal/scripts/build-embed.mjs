@@ -1,5 +1,5 @@
 import { build, context } from 'esbuild';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildEmbedWasm } from './build-wasm.mjs';
@@ -31,18 +31,27 @@ function embedOptions(entry, outfile) {
   };
 }
 
-const v1 = embedOptions('src/embed.ts', resolve(embedDirectory, 'v1.js'));
 const v2 = embedOptions('src/embed-v2.ts', resolve(embedDirectory, 'v2.js'));
 
 await mkdir(embedDirectory, { recursive: true });
 
+// The v1 runtime no longer exists. Remove only its exact ignored build outputs
+// so a dirty local checkout cannot keep serving stale assets after this change.
+await Promise.all(
+  [
+    resolve(embedDirectory, 'v1.js'),
+    resolve(embedDirectory, 'v1.js.map'),
+    resolve(appRoot, 'dist/client/embed/v1.js'),
+    resolve(appRoot, 'dist/client/embed/v1.js.map'),
+  ].map((path) => rm(path, { force: true })),
+);
+
 if (watch) {
-  const v1Context = await context(v1);
   const v2Context = await context(v2);
-  await Promise.all([v1Context.watch(), v2Context.watch()]);
-  console.log('Watching src/embed.ts and src/embed-v2.ts for the browser embed bundles...');
+  await v2Context.watch();
+  console.log('Watching src/embed-v2.ts for the browser embed bundle...');
 } else {
-  await Promise.all([build(v1), build(v2)]);
+  await build(v2);
 }
 
 if (!skipWasm) {

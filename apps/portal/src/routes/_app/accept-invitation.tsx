@@ -6,7 +6,7 @@ import { invitationSearch } from '@/features/auth/auth-links';
 export const Route = createFileRoute('/_app/accept-invitation')({
   validateSearch: (search: Record<string, unknown>) => invitationSearch(search.invitationId),
   head: () => ({
-    meta: [{ title: 'Accept invitation · Highlite Portal' }],
+    meta: [{ title: 'Accept invitation · Highlite' }],
   }),
   component: AcceptInvitationRoute,
 });

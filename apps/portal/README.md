@@ -1,33 +1,57 @@
 # Highlite portal
 
-`apps/portal` is the configuration portal for Highlite workspaces and per-origin browser
-embeds. It is built with TanStack Start, React, TypeScript, shadcn/ui, Better Auth
-Organizations, Convex, and Cloudflare Workers.
+`apps/portal` is the portal for Highlite workspaces, per-origin browser embeds, and the
+workspace's authenticated, read-only Sessions view. It is built with TanStack Start, React,
+TypeScript, shadcn/ui, Better Auth Organizations, Convex, and Cloudflare Workers.
 
-The portal is **configuration-only**. The browser SDK runs on the customer's origin; a
+The portal never accepts capture uploads. The browser SDK runs on the customer's origin; a
 capture is compiled locally when using the v2 embed and exported there as a ZIP. Captures,
 screenshots, narration, transcripts, form values, compiled evidence, and ZIP contents do not
-pass through, or get stored in, the portal.
+pass through, or get stored in, the portal. A v2 site may opt into explicitly sending its
+approved, browser-compiled ZIP from the browser directly to an operator-run relay; the portal
+and Convex still never receive or store it. The Sessions view is a distinct authenticated
+read path in the same app: the portal Worker proxies no-cache reads from one dedicated v2 relay
+and never accepts, stores, or comments on a session.
 
-## Status: local embed milestone
+## Status: local milestone
 
-- The portal generates a **versioned v2 snippet** by default. The v2 runtime captures with
-  the standalone SDK, then compiles the finished capture locally with the canonical Rust
-  compiler built to WebAssembly.
-- `/embed/v1.js` remains the legacy **raw** runtime. Existing snippets keep exporting the
-  raw SDK ZIP without a browser compile step.
-- Compilation is on-device after an explicit stop. There is no portal compile endpoint,
-  capture upload, relay ingest, backend compiler, or capture-artifact storage.
+- The portal generates a **versioned v2 snippet**. The v2 runtime captures with the
+  standalone SDK, then compiles the finished capture locally with the canonical Rust
+  compiler built to WebAssembly. The retired `/embed/v1.js` runtime is no longer served;
+  there is no v1 raw downloader or browser compatibility path.
+- Compilation is on-device after an explicit stop. The portal has no compile endpoint,
+  upload or ingest proxy, backend compiler, or capture-artifact storage.
+- Relay delivery is optional and v2-only. When a site operator configures
+  `data-highlite-relay-endpoint` with the relay's `/v2/sessions` route and a browser-visible
+  ingest-only `data-highlite-relay-token`, the review adds one explicit **Send capture**
+  action for a compiled bundle; the browser posts the approved compiled ZIP directly to the
+  operator's relay, which stores it verbatim. A raw fallback stays local. Nothing uploads on
+  stop, and the portal and Convex are not involved.
 - The canonical compiler (`crates/highlite-compiler`) remains the only keyframe selector,
-  annotator, reporter, and summarizer. The browser runtime does not fork those rules.
+  annotator, reporter, and summarizer. The browser runtime does not fork those rules. The v2
+  relay does not recompile, re-render, transcribe, or add relay-side pipeline output; its
+  stored ZIP is the browser's compiled result. The relay's `/v1/sessions` route and its
+  recipe, pipeline, webhook, ASR, and Scrawl behavior remain for standalone SDK, desktop, and
+  native clients; the portal does not reimplement them.
 - The browser does not run speech-to-text. Narration stays audio unless the capture already
   has a transcript; transcription is a separate compiler/CLI step.
+- The workspace Sessions view is authenticated and read-only. Any current member (member,
+  admin, or owner) can list v2 sessions, open the detail, view frames, and download a bundle.
+  The portal Worker holds the relay read token server-side, rechecks live membership on every
+  list, detail, frame, and download request, and pins one Better Auth organization and one
+  dedicated relay per deployment. Convex stores no session data.
+- Owners and admins manage sites and team invitations in the Admin area, including inviting
+  new admins; only an owner can grant or change the owner role. Members do not see site keys
+  or private site configuration. The public `{ metadata }` embed-config DTO is unchanged.
 - Convex stores workspace and per-origin embed configuration only.
 - Better Auth Organizations is the only source of membership and roles.
 
 This is a development guide, not a deployment guide. Nothing here provisions, implies, or
-authorizes a production deployment, custom domain, or cloud resources. The repository work
-is local-only until a task explicitly asks for deployment. See
+authorizes a production deployment, custom domain, hosted relay, or cloud resources. The
+repository work is local-only until a task explicitly asks for deployment; relay delivery and
+the Sessions read gateway are between the site operator and a relay they run. The gateway
+variables below are documented as placeholders only: this repository does not set values,
+connect to a relay, or deploy. See
 [Browser evidence compiler](../../docs/browser-evidence-compiler.md) for the v2 local-compile
 contract, CSP requirements, failure semantics, seams, and open launch risks.
 
@@ -79,7 +103,7 @@ The embed build script is `apps/portal/scripts/build-embed.mjs`; it calls
 `apps/portal/scripts/build-wasm.mjs` and copies the workspace wasm cdylib to
 `public/embed/compiler-v2.wasm`. For layout-only work that does not need a working compiler,
 `node apps/portal/scripts/build-embed.mjs --skip-wasm` (or
-`HIGHLITE_ALLOW_MISSING_WASM=1`) builds only the v1 and v2 JavaScript bundles. Set `CARGO` to
+`HIGHLITE_ALLOW_MISSING_WASM=1`) builds only the v2 JavaScript bundle. Set `CARGO` to
 select a different cargo binary, or `HIGHLITE_WASM_PACKAGE` only when choosing a different
 workspace wasm crate; leave the package override unset normally.
 
@@ -142,9 +166,30 @@ regenerated schema.
 ### Organization model
 
 The portal requires an active organization for every user: it never invents a personal
-workspace. A user may create an organization and becomes its owner; owners and admins can
-write embed configuration, members can read it. Invitations are created and accepted through
-the organization plugin.
+workspace. A user may create an organization and becomes its owner. Owners and admins can
+manage sites and team invitations, including inviting new admins; only an owner can grant or
+change the owner role, using Better Auth's native creator-role protection. Any current member
+can use the read-only Sessions view; members do not see site keys or private site
+configuration. Invitations are created and accepted through the organization plugin.
+
+The multi-role rules come from the Better Auth plugin's current member row, not from a Convex
+mirror or a client claim:
+
+| Capability                                    | Member | Admin | Owner                                    |
+| --------------------------------------------- | ------ | ----- | ---------------------------------------- |
+| View/list/download v2 sessions                | Yes    | Yes   | Yes                                      |
+| View team membership                          | Yes    | Yes   | Yes                                      |
+| View site keys and private site configuration | No     | Yes   | Yes                                      |
+| Create/edit/remove sites (embeds)             | No     | Yes   | Yes                                      |
+| Invite a member                               | No     | Yes   | Yes                                      |
+| Invite an admin                               | No     | Yes   | Yes                                      |
+| Grant the admin role                          | No     | Yes   | Yes                                      |
+| Grant or change the owner role                | No     | No    | Yes; native guard, not offered by the UI |
+
+The current invite UI offers member and admin choices to owners and admins. The installed
+Better Auth organization plugin permits an admin or owner to invite an admin and to update
+member/admin roles; its native `creatorRole` protection keeps granting, changing, or inviting
+`owner` to an owner. The role source is still Better Auth, not a mirrored role list.
 
 If a user has no active organization, the portal asks them to create or select one and
 must not fall back to a demo or anonymous tenant.
@@ -260,6 +305,47 @@ The Worker build inlines these public values. Do not build a production Worker w
 `.env.local` that points at a dev or local deployment; match the build environment to the
 intended deployment.
 
+### Sessions read gateway configuration
+
+The Sessions view needs three **server-only** values. None is a `VITE_` variable, so none is
+inlined into the browser bundle:
+
+| Variable                       | Meaning                                                                         | Secret? |
+| ------------------------------ | ------------------------------------------------------------------------------- | ------- |
+| `HIGHLITE_RELAY_V2_ENDPOINT`   | Exact relay read URL, always `<origin>/v2/sessions`; no trailing slash or query | No      |
+| `HIGHLITE_RELAY_READ_TOKEN`    | That relay's read credential; held by the Worker, never sent to the browser     | **Yes** |
+| `HIGHLITE_RELAY_VIEWER_ORG_ID` | Better Auth organization ID of the single workspace this deployment serves      | No      |
+
+`HIGHLITE_RELAY_V2_ENDPOINT` is the exact `/v2/sessions` read URL: HTTPS, with plain HTTP
+allowed only for a loopback relay used in local tests, and no trailing slash, query, fragment,
+credentials, or wildcard. `HIGHLITE_RELAY_VIEWER_ORG_ID` is a Better Auth **organization ID**,
+not a workspace document ID, embed public key, relay tenant name, or arbitrary label. It pins
+the deployment to one workspace; there is no multi-tenant selector.
+
+Configure these as Worker secrets or vars for the intended deployment (for example
+`wrangler secret put HIGHLITE_RELAY_READ_TOKEN`) or in the local server environment. Never
+give them a `VITE_` prefix or put them in client code; do not put them in Convex, the public
+config DTO, site metadata, a URL, or logs, and do not enter them in the portal UI.
+`.env.example` shows placeholder names only.
+
+- The gateway is read-only: `/api/sessions`, `/api/sessions/{id}`,
+  `/api/sessions/{id}/frames/{n}`, and `/api/sessions/{id}/bundle.zip` are same-origin GETs.
+  There is no upload, send, delete, compile, or v1 route.
+- The browser's `workspace` query is an equality assertion against the Worker pin, never a
+  tenant selector. The pin is checked before auth I/O, then the session and live membership
+  are revalidated for that exact organization.
+- Each list, detail, frame, and bundle request revalidates the session, live membership, and
+  the pinned organization; responses are `no-store` and are never written to Convex, R2, KV,
+  D1, or the cache API. The list is bounded (at most 100 rows, with a `truncated` flag).
+- Missing, partial, or malformed configuration fails closed. An active organization other
+  than the pinned one, or a caller who is not a current member, gets no data and no relay
+  request.
+- One deployment serves one workspace and one relay. Do not point two organizations at one
+  relay, accept a relay URL from a request, or promise tenant isolation the relay cannot
+  prove.
+- The embedding relay Send stays direct from the browser to `/v2/sessions`; the gateway is not
+  part of ingest and the portal still accepts no uploads.
+
 `.env.example` contains placeholders only. `.env.local` and other `.env.*` files are
 git-ignored; never print their contents while debugging.
 
@@ -342,18 +428,30 @@ file as generated: commit it as the tooling produces it and do not hand-edit it.
 1. Sign up. The verification email should arrive through Cloudflare Email Sending; follow
    its link and sign in.
 2. Create an organization. Confirm the creator is the owner and that it becomes active.
-3. Invite a second user. Confirm the invitation email arrives, the link opens the portal,
-   and accepting it adds the user to the organization.
-4. As a member, confirm configuration is readable but embed writes are rejected.
-5. As an owner or admin, confirm embed writes succeed.
-6. Sign in as a user in another organization and confirm no workspace, embed, or document
+3. Invite a second user. As an owner and as an admin, confirm both member and admin
+   invitations are offered; as a member, confirm neither is offered. Confirm the email
+   arrives, the link opens the portal, and accepting adds the user to the organization.
+4. As a member, confirm site keys and private site configuration are not visible, and embed
+   writes and invitations are rejected.
+5. As an owner or admin, confirm sites and team management work, including inviting an
+   admin. Only an owner can grant or change the owner role; the UI does not offer it.
+6. With a local fake or test relay configured, confirm all three roles can list, open, view
+   frames, and download a bundle, and that every response is `no-store`.
+7. Remove or demote a member and confirm the next Sessions request is rejected without
+   touching the relay. A caller whose active organization is not the pinned organization must
+   get no data, and missing or malformed gateway configuration must fail closed.
+8. Check the browser bundle, Convex documents, responses, and logs for the relay read token;
+   none may contain it. The relay URL and token must not appear in the embed either.
+9. Sign in as a user in another organization and confirm no workspace, embed, or document
    from the first organization is visible.
-7. Switch organizations in the same session. A stale request must be rejected with
-   `workspace_changed` (or an empty list) and must not write either workspace.
-8. Request a password reset and confirm the reset email works.
-9. Sign out and reload; tenant data must not render.
-10. If `SITE_URL`, the Cloudflare mail configuration, or a session is invalid, auth and
-    tenant calls must fail closed. Fix the configuration; do not add an auth bypass.
+10. Switch organizations in the same session. A stale request must be rejected with
+    `workspace_changed` (or an empty list) and must not write either workspace; the Sessions
+    view must not read the other organization's relay.
+11. Request a password reset and confirm the reset email works.
+12. Sign out and reload; tenant and session data must not render.
+13. If `SITE_URL`, the Cloudflare mail configuration, a session, or the gateway configuration
+    is invalid, auth, tenant, and session calls must fail closed. Fix the configuration; do
+    not add an auth bypass or a public fallback relay.
 
 ### Verify the auth rate limiter
 
@@ -403,10 +501,26 @@ Record the environment, request path, resolved key, and observed limits for the 
   session through the component, resolves the active organization, and loads the caller's
   current member row to obtain the role. It never trusts a role from a JWT, a signed claim,
   the client, or an earlier session. A removed or demoted member loses access immediately.
-- **Owner/admin writes, member reads, for now.** Embed creation/removal requires the
-  organization plugin's owner or admin role; listing/reading configuration requires
-  current membership. The only non-privileged mutation is the idempotent workspace
-  bootstrap.
+- **Site configuration is owner/admin-only; sessions are member-readable.** Viewing site
+  keys or private embed configuration and creating/removing embeds require the organization
+  plugin's owner or admin role. Any current member may use the read-only Sessions view.
+  Owners and admins manage team invitations, including inviting new admins; only an owner
+  can grant or change the owner role through Better Auth's native creator-role protection.
+  The only non-privileged mutation is the idempotent workspace bootstrap.
+- **The Sessions view is a transient read gateway, not storage.** The portal Worker validates
+  the Better Auth session and current member row, confirms the active organization equals
+  `HIGHLITE_RELAY_VIEWER_ORG_ID`, and proxies read-only GETs to the one dedicated v2 relay.
+  List, detail, frame, and bundle requests each recheck authorization; responses are
+  `no-store` and never written to Convex, R2, KV, D1, or the cache API. The relay read token
+  stays in the Worker; the browser sees only same-origin portal responses.
+- **One workspace, one relay, fail closed.** The relay's `v2/` namespace is dedicated to the
+  pinned workspace. There is no per-session tenant field, no relay/tenant selector, and no
+  promise of isolation between workspaces sharing a relay. Missing or malformed gateway
+  configuration, a non-member, or a different active organization yields no data and no relay
+  call.
+- **No public viewer and no auth linking.** Sessions routes require an authenticated current
+  member; there are no share links, anonymous thumbnails, or automatic mapping of relay
+  sessions to Better Auth users. Membership comes only from the plugin's invitation flow.
 - **Tenant selection is server-derived; `expectedOrgId` is only an assertion.** The
   server derives the organization and membership from the validated session. UI calls also
   send `expectedOrgId`; a mismatch throws `workspace_changed` (the list query returns
@@ -424,7 +538,9 @@ Record the environment, request path, resolved key, and observed limits for the 
   input. The backend `embeds.publicConfig` lookup is constrained to that same
   `{ metadata }` DTO. It never returns organization IDs, workspace IDs, auth-provider IDs,
   name/origin fields, member data, document IDs, or credentials. The public key is
-  publishable and **cannot authenticate ingest**; this milestone has no ingest endpoint.
+  publishable and **cannot authenticate ingest**; the portal has no ingest endpoint. The
+  opt-in v2 relay path authenticates with a browser-visible ingest-only relay token (the
+  relay's existing ingest role), never the public key or a read token.
 - **Public metadata is public.** `embeds.metadata` is returned to unauthenticated browsers
   for the matching origin. Do not put secrets, tokens, user data, or capture content in
   it.
@@ -459,36 +575,109 @@ The portal generates a script snippet for an exact origin. Generated snippets lo
 ></script>
 ```
 
-`/embed/v2.js` is the default integration. It captures with the standalone SDK, then loads
+`/embed/v2.js` is the only integration. It captures with the standalone SDK, then loads
 the canonical Rust compiler from `/embed/compiler-v2.wasm` into a Blob Worker **after stop**
 and compiles on the device. The SDK's existing ZIP export packages the compiled manifest,
 summary, ordered `report.json`, optional `analysis.json`, the frames Rust selected, cropped,
-and annotated, and optional reviewer `comments.txt` from the review. Nothing is uploaded to
-the portal, Convex, a relay, or a compile service. If compilation fails, the review labels
-the result **Raw capture — not compiled** and the ZIP remains the **raw** capture.
+and annotated, and optional reviewer `comments.txt` from the review. By default nothing is
+uploaded to the portal, Convex, a relay, or a compile service. If compilation fails, the
+review labels the result **Raw capture — not compiled** and the ZIP remains the **raw**
+capture. When the site opts into relay delivery, the review offers an explicit **Send
+capture** action only for the compiled bundle the configured `/v2/sessions` endpoint accepts;
+a raw fallback stays local. See [Optional v2 relay delivery](#optional-v2-relay-delivery).
 
-`/embed/v1.js` remains the legacy **raw** runtime for existing snippets. It captures and
-exports the SDK ZIP without compiling in the browser, has no compile status or review
-overlay (and therefore no comments field), and keeps its raw-only `highlite-session.zip`
-download and labeling:
+`/embed/v2.js` is the only portal runtime. The former `/embed/v1.js` path is retired and is
+not served; there is no v1 raw downloader, build output, test, or browser compatibility
+branch. Keep `/v2` as a versioned path: publish a new path for breaking changes instead of
+repurposing an existing one, and never introduce an unversioned `latest` artifact. A host that
+cannot meet the v2 CSP must use a raw standalone-SDK integration rather than a portal v1
+runtime; the v2 review must not relabel a raw capture as compiled. See
+[Browser evidence compiler](../../docs/browser-evidence-compiler.md) for the full contract.
+
+### Optional v2 relay delivery
+
+A site operator can send an approved capture to an operator-run relay after the local review.
+This is opt-in, v2-only, and never a portal feature. The configured target is `/v2/sessions`,
+which accepts only a compiled ZIP; the v2 embed has no `/v1/sessions` compatibility branch.
 
 ```html
 <script
   defer
-  src="https://portal.example.com/embed/v1.js"
+  src="https://portal.example.com/embed/v2.js"
   data-highlite-key="pk_your_publishable_key"
+  data-highlite-relay-endpoint="https://relay.example.com/v2/sessions"
+  data-highlite-relay-token="v2_ingest_only_token"
 ></script>
 ```
 
-Both paths are versioned runtime paths, not a published CDN. Treat `v1` and `v2` as
-versions: publish a new path for breaking changes instead of repurposing an existing one.
-Do not use an unversioned `latest` artifact. A host that cannot meet the v2 CSP can install
-v1 explicitly; v2 must not fall back silently and label a raw capture as compiled. See
-[Browser evidence compiler](../../docs/browser-evidence-compiler.md) for the full contract.
+- **Compiled evidence only for `/v2/sessions`.** Send appears only for a bundle with the
+  compiled processing marker, after the local preview and optional comments. Stopping the
+  capture uploads nothing, and there is no automatic upload, retry, or background transfer.
+  If browser compilation is unsupported or fails, the review keeps its existing **Raw capture
+  — not compiled** label and **Save raw ZIP** local export and offers no Send; it never
+  uploads the raw fallback. Without both attributes the review stays local-only.
+- **Exact endpoint.** `data-highlite-relay-endpoint` must be an exact
+  `https://…/v2/sessions` URL for compiled delivery. Plain HTTP is supported only for a
+  loopback relay used in development. The relay must serve TLS for any non-loopback host. The
+  v2 embed does not accept a `/v1/sessions` target; that route remains for standalone SDK,
+  desktop/native, and manual raw clients.
+- **What is sent.** On `/v2/sessions`, Send uploads the exact compiled ZIP the review
+  approved, including the optional `comments.txt`. The relay stores those bytes verbatim under
+  its separate v2 storage namespace and does not recompile, re-render, transcribe, or
+  regenerate frames, annotations, reports, or contact sheets. The ingest response is only
+  `{ sessionId, status: 'ready' }`; it carries no summary, read link, bundle URL, comments,
+  or credentials. The stored file is the browser's output, not proof of compiler
+  attestation.
+- **Ingest token only.** `data-highlite-relay-token` is browser-visible by design and must
+  authorize only the ingest route. It is the relay's existing ingest credential
+  (`HIGHLITE_RELAY_INGEST_TOKEN(S)`), the same role used by v1 ingest, so no second ingest
+  setting is needed. It must never be the relay's read token, an admin token, or a portal
+  token. V2 reads use the relay read token and reject a read token whose value is also listed
+  for ingest; keep ingest and read roles separate on the relay. Legacy v1 relay clients keep
+  their historical shared-token behavior, but that is not a v2 or browser promise. The embed
+  must not list sessions or render read links; operators read relay sessions through the
+  authenticated HTTP read routes, or through the portal's authenticated Sessions view when
+  the deployment configures its read gateway (see [Sessions view](#sessions-view)).
+- **Read access stays server-side.** The v2 list, detail, bundle, and frame routes require
+  the relay's read token and exact Origin/Host allowlists. The portal gateway keeps that token
+  in Worker code and exposes only authenticated, same-origin, `no-store` reads. Leave the
+  relay routes, the read token, and any read links out of the snippet and the embed UI.
+- **Comments stay contained.** Reviewer comments travel only on an explicit Send, only inside
+  the uploaded ZIP's `comments.txt`. The relay may expose them only in the authenticated v2
+  session detail and the downloadable bundle, never in v2 list or ingest responses, and never
+  in a webhook (v2 has no webhook path).
+- **Isolated from v1 workflows.** The relay's v2 sessions are not recipe, provider, pipeline,
+  webhook, ASR, or re-render inputs. The portal Sessions view is v2-only and never lists or
+  links v1 sessions, so the browser-compiled v2 ZIP cannot be mistaken for a
+  relay-recompiled v1 session. Neither the relay nor the portal serves a v2 session as a v1
+  one.
+- **Relay policy.** Enable exact origins with `HIGHLITE_RELAY_ALLOWED_ORIGINS` and exact
+  hosts with `HIGHLITE_RELAY_ALLOWED_HOSTS`; an empty origin allowlist rejects cross-origin
+  browser ingest. Keep ingest and read credentials separate; v2 reads reject a read token that
+  is also listed for ingest, while v1 and v2 ingest intentionally share the existing ingest
+  token. Existing upload size and storage bounds apply; do not add a v2-only compile or ASR
+  setting.
+- **Failure is visible.** A rejected, unreachable, timed-out, or misconfigured relay leaves
+  the review open with a visible failure and a retry action. In send mode the review offers
+  Send and discard, not a local save link; a local save is present only when no relay is
+  configured or for a v2 raw fallback kept local. Do not retry automatically, switch
+  endpoints, proxy an upload through the portal, or use the relay's `/v1/sessions` raw path.
+- **The portal and Convex stay out of ingest.** The public config DTO remains `{ metadata }`;
+  it never carries a relay endpoint, token, or upload capability. The Sessions gateway's
+  endpoint, read token, and organization pin are Worker configuration, not Convex documents
+  or site metadata. A relay is operator-run, not a hosted or cloud deployment from this
+  repository.
+
+The embedding page's CSP must allow the exact relay origin in `connect-src` in addition to
+the portal origin; see [CSP and embedding](#csp-and-embedding). The relay side of this
+contract, including v2 route, authorization, and storage behavior, is documented in the
+[relay README](../../crates/highlite-relay/README.md). The portal's relay tests and the
+relay's route tests cover their respective sides; they do not prove an end-to-end browser
+deployment.
 
 The runtime defaults to floating UI, explicit user-started capture, permission-prompted
-frames, interactions on, form values off, no relay/upload, and microphone off. Microphone
-narration is opt-in only:
+frames, interactions on, form values off, no relay endpoint and no automatic upload, and
+microphone off. Microphone narration is opt-in only:
 
 ```html
 <script
@@ -515,8 +704,10 @@ narration is opt-in only:
   in browser memory. The worker is not an upload path.
 - After the v2 bundle is fully compiled, a Shadow DOM review overlay shows only the final
   frame images that will be in the ZIP, in order in one horizontal, scroll-snapped row, and
-  offers two decisions: **Save compiled ZIP** (`highlite-session-compiled.zip`) or
-  **Discard**. Native swipe/scroll moves the row;
+  offers **Save compiled ZIP** (`highlite-session-compiled.zip`) or **Discard**. When the
+  site configured a `/v2/sessions` relay and the bundle is compiled, it adds one explicit
+  **Send capture** action. Otherwise the review keeps exactly those two decisions.
+  Native swipe/scroll moves the row;
   **Previous**/**Next** controls appear only when it overflows and the named rail is
   keyboard-operable, while comments keep their caret keys. The review derives the raw fallback
   label from the bundle's processing marker, not from transient progress; a compiled marker
@@ -525,21 +716,26 @@ narration is opt-in only:
   prepared locally without downloading; only activating the native save link downloads it.
   On a surfaced compile failure the SDK fallback bundle has no compiled marker, so the same
   review is labelled **Raw capture — not compiled**, offers **Save raw ZIP**
-  (`highlite-session-raw.zip`), and contains the raw capture. The overlay keeps only concise
-  preparing progress while save is unavailable, a preparation failure with retry, and that
-  required raw fallback label around the title, screenshots, optional comments, and actions.
-  Nothing is uploaded in either case. The review also offers one optional general-comments
-  field; non-empty UTF-8 text is held in memory until save and written to `comments.txt` in
-  whichever ZIP is saved, while empty or whitespace-only input is omitted. Save and discard
-  remain the only decisions, and comments are never uploaded. `comments.txt` is reserved in
-  the browser archive mapping, so a media artifact with that name is renamed. Discard clears
-  the SDK's stopped bundle, clears the comments, and revokes preview and ZIP object URLs.
+  (`highlite-session-raw.zip`), contains the raw capture, and offers no Send.
+  The overlay keeps only concise preparing progress while save is unavailable, a preparation
+  failure with retry, and that required raw fallback label around the title, screenshots,
+  optional comments, and actions. Nothing is uploaded on stop or automatically; only an
+  explicit Send uploads the approved compiled ZIP to `/v2/sessions`, and the raw fallback
+  stays local. The review also
+  offers one optional general-comments field; non-empty UTF-8 text is held in memory until
+  save or Send and written to `comments.txt` in whichever ZIP is saved or sent, while empty or
+  whitespace-only input is omitted. Save, conditional Send, and discard are the only
+  decisions. Comments are never sent to the portal or Convex; on a `/v2/sessions` Send they
+  appear only in the v2 session detail and bundle, not in v2 lists, ingest responses, or
+  webhooks. `comments.txt` is reserved in the browser archive mapping, so a
+  media artifact with that name is renamed. Discard clears the SDK's stopped bundle, clears
+  the comments, and revokes preview and ZIP object URLs.
 - v2 does not run speech-to-text in the browser. Use an existing manifest transcript if
   present; otherwise narration remains audio and transcription is a later compiler/CLI
   step. Do not imply v2 produced a transcript it did not produce.
 - If the worker, WASM asset, WebAssembly instantiation, or CSP fails, surface the known
   failure. Do not present the raw capture or ZIP as compiled, and do not silently switch
-  to v1 or a remote compiler.
+  to another runtime, a remote compiler, or the relay's v1 raw path.
 - **Screenshot stills are not pixel-redacted.** `formValues: false` only prevents
   form-value collection; it does not blur, mask, or redact captured pixels. Review the
   chosen surface before sharing.
@@ -548,10 +744,11 @@ narration is opt-in only:
   the person in the browser picker.
 - **Microphone is off by default.** The embed requests it only when the site opts in with
   `data-highlite-microphone="true"`; omit that attribute to avoid an audio prompt.
-- **Captures stay in browser memory until download.** This slice does not persist or upload
-  a capture. Reloading or navigating away can discard an unexported session. Reviewer
-  general comments are also memory-only until save, are omitted when whitespace-only, and are
-  never uploaded; discard clears them.
+- **Captures stay in browser memory until download or an explicit v2 relay Send.** Nothing
+  is persisted or uploaded on stop. Reloading or navigating away can discard an unexported
+  session. Reviewer general comments are also memory-only until save or Send, are omitted when
+  whitespace-only, and reach no portal or Convex storage; discard clears them. A
+  `/v2/sessions` Send uploads only the compiled ZIP and never the raw fallback.
 - Keep `capture.formValues` off. The portal and embed must not collect sensitive form
   values, and the embed's own UI must not add fields for secrets or credentials.
 - The compiler applies structured value and URL rules, not generalized PII detection. The
@@ -581,13 +778,23 @@ Content-Security-Policy:
   origin.
 - `'wasm-unsafe-eval'` is the narrow permission for WebAssembly compilation. Do not
   recommend or add `unsafe-eval`; a host that cannot allow `'wasm-unsafe-eval'` cannot run
-  v2 compilation and should install v1 explicitly.
+  the portal's v2 compilation and must use a raw standalone-SDK integration instead.
 - `worker-src blob:` is required because v2 creates its compiler worker from a Blob. Do
   not add `blob:` to `script-src` just for the worker.
 - The runtime fetches `/api/embed-config` and `/embed/compiler-v2.wasm` from the portal, so
-  `connect-src` must allow the portal origin. The host page does not need a direct Convex
-  or Better Auth connection for this snippet; the portal route performs that lookup
+  `connect-src` must allow the portal origin. When v2 relay delivery is enabled, it must also
+  allow the exact relay origin used by `data-highlite-relay-endpoint`; add only that origin,
+  never `*` and never a portal upload proxy. The host page does not need a direct Convex or
+  Better Auth connection for this snippet; the portal route performs that lookup
   server-side.
+- Relay delivery also requires the relay to serve TLS for any non-loopback host, to allow
+  the exact embedding origins and relay hosts on ingest and v2 reads, and to accept only an
+  ingest-only token in the browser snippet. Use the relay's existing
+  `HIGHLITE_RELAY_INGEST_TOKEN(S)`; do not add or expect a second ingest setting. Never reuse
+  the portal public key or a read token as the ingest credential, and keep the read role
+  separate: v2 reads reject a read token that is also listed for ingest. The v2 list, detail,
+  bundle, and frame routes stay read-token protected and server-side (relay client or portal
+  gateway); the embed never calls them.
 - `/embed/compiler-v2.wasm` is public code, not capture data. `public/_headers` serves it as
   `application/wasm` with `Access-Control-Allow-Origin: *` (no credentials),
   `Cross-Origin-Resource-Policy: cross-origin`, and cache revalidation
@@ -621,6 +828,87 @@ Content-Security-Policy:
   wildcards are not accepted by the origin normalizer. Plain HTTP is allowed only for
   loopback development.
 
+## Admin area
+
+The Admin area is visible only to a current owner or admin of the active organization. It
+contains site management (embeds, site keys and snippets, exact origins, public metadata) and
+team management (the roster, invitations, and invitation revocation); members can view the
+Team page's membership list but cannot invite or revoke. A member does not see the Admin
+area, site keys, or private site configuration; hiding it is presentation only, and the
+server rejects every write and private read that the current member row does not allow.
+
+- Site keys and snippets are owner/admin-only. A member who needs access must be invited as
+  an admin by an owner or admin. The unauthenticated `{ metadata }` embed-config DTO is the
+  only public read and is unchanged.
+- Owners and admins can invite members and admins. Only an owner can grant or change the
+  owner role, which the installed Better Auth plugin protects natively; the portal does not
+  add a separate grant hook.
+- Roles are read from the Better Auth member row on each request. There is no Convex role
+  mirror, duplicated permission list, or trusted client role; demotion and removal apply on
+  the next request.
+- Invitation acceptance, role changes, verification, and resets use the organization plugin's
+  APIs. Do not hand-roll that lifecycle or add membership tables.
+
+## Sessions view
+
+The portal includes one authenticated, read-only Sessions view for the workspace. It is not a
+separate app, service, hostname, or relay-served dashboard, and it does not participate in
+capture ingest:
+
+```mermaid
+flowchart LR
+  B[Browser session<br/>Better Auth cookie] -->|same-origin GET| P[Portal Worker<br/>read gateway]
+  P -->|verify session,<br/>live membership,<br/>pinned org| C[(Convex auth<br/>component)]
+  P -->|GET with read token<br/>server-side only| R[Dedicated v2 relay<br/>one workspace]
+  R -->|list, detail, frames,<br/>bundle bytes| P
+  P -->|no-store response| B
+  E[Embed on site origin] -.->|direct Send, ingest token| S[(Relay /v2/sessions<br/>ingest)]
+```
+
+- **Read-only v2.** The list, detail, frame, and bundle download use the same-origin routes
+  `/api/sessions`, `/api/sessions/{id}`, `/api/sessions/{id}/frames/{n}`, and
+  `/api/sessions/{id}/bundle.zip`, which read the relay's existing `/v2` read routes. There is
+  no upload, send, delete, compile, re-render, ASR, pipeline, webhook, or v1 read path in the
+  portal. Frames render inline; the bundle downloads as `highlite-{sessionId}.zip`.
+- **Authorization on every read.** Each list, detail, frame, and bundle request validates the
+  Better Auth session server-side, loads the caller's current member row, and requires the
+  session's active organization to equal `HIGHLITE_RELAY_VIEWER_ORG_ID`. The browser's
+  `workspace` query is only an equality assertion against that pin, checked before auth I/O;
+  it never selects the workspace. No role or authorization result is cached. A missing or
+  expired session is a 401, a non-member or workspace mismatch is a 403, a missing relay
+  session is a 404, and missing configuration or a relay failure is a generic 503.
+- **Bounded list.** The list returns at most 100 sessions and sets `truncated` when more
+  exist; frames are 1-based and capped at 24.
+- **Roles.** Member, admin, and owner can all view and download. Owner/admin additionally get
+  the Admin area for sites and team invitations, including inviting new admins. Only an owner
+  can grant or change the owner role, enforced by Better Auth's native creator-role
+  protection. Site keys and private site configuration are not shown to members; the public
+  `{ metadata }` DTO is unchanged.
+- **Transient and no-cache.** Session JSON, frames, comments, and ZIP bytes stream through
+  the Worker and are never stored in Convex, R2, KV, D1, or the cache API. Gateway responses
+  are `Cache-Control: no-store`; there are no signed or long-lived read URLs.
+- **Secrets stay server-side.** `HIGHLITE_RELAY_READ_TOKEN` is read only by Worker code. It is
+  never in the browser bundle, HTML, JSON, cookies, URLs, logs, Convex, the embed, or an error
+  message. The UI has no relay URL or token field.
+- **Fail closed.** Missing/partial configuration returns a generic unavailable response.
+  Non-members, an absent member row, and a different active organization get no data and no
+  relay request. Relay 4xx/5xx/timeout is a generic failure without upstream text.
+- **No public viewer or auth linking.** There are no anonymous sessions, share links, public
+  thumbnails, or automatic mapping of relay sessions to users. Membership still comes only
+  from Better Auth invitations.
+- **Dedicated storage, no multi-tenant promise.** One deployment serves one workspace and one
+  relay. The relay's `v2/` namespace is assumed to belong to that workspace by deployment
+  configuration; the portal does not add tenant IDs to sessions or claim isolation between
+  workspaces sharing a relay. Do not point two organizations at the same relay.
+- **Ingest is unchanged.** The embed still sends an approved compiled ZIP directly to
+  `/v2/sessions` after an explicit review action. The gateway never sees that upload, and the
+  portal still accepts no captures, comments, or attachments.
+
+This repository does not deploy the gateway or a relay, and nothing here sets real values. To
+exercise the view locally, run the portal against a local test relay with placeholder
+configuration and fake session data; keep the run local and do not publish or create cloud
+resources.
+
 ## Testing
 
 Backend tests use `convex-test` with Vitest. Frontend tests are co-located under
@@ -636,10 +924,14 @@ through its compile interface with a fake compiler, and cover:
   failure never produces a compiled claim;
 - the v2 review through `createEmbedReviewSession`: compile-gated opening, ordered frame
   Blobs, marker-driven compiled/raw copy and filenames, zero frames, the optional
-  `comments.txt` general-comments file (whitespace-only omitted, no upload), discard/URL
-  cleanup, failed ZIP retry, and stale completion after discard;
-- a v1 regression proving the legacy runtime still exports the raw SDK ZIP and is not
-  relabeled as compiled;
+  `comments.txt` general-comments file (whitespace-only omitted, no upload without Send),
+  discard/URL cleanup, failed ZIP retry, and stale completion after discard;
+- relay delivery with a fake relay/fetch: absent attributes stay local-only and upload
+  nothing; a configured `/v2/sessions` endpoint adds an explicit Send only for a compiled
+  bundle and never uploads on stop; a raw fallback keeps local save and has no Send. Send
+  posts the exact bytes plus optional `comments.txt` to the
+  configured endpoint with only the ingest token, and a failure surfaces with retry while
+  send mode exposes no local save link and is not retried or downgraded to another path;
 - a browser smoke test over a loopback secure context that loads `/embed/v2.js` under the
   documented CSP, confirms the compiler loads only after stop, and confirms a blocked
   `worker-src` or `'wasm-unsafe-eval'` policy shows a failure rather than a silent fallback.
@@ -657,20 +949,38 @@ creates the session and current member row. Do not fabricate a role claim or tes
 signed-in role guess. Cover at least:
 
 - no session, invalid session, no active organization, and a user who is not a member;
-- member reads allowed, member privileged writes rejected, owner/admin writes allowed (the
-  idempotent workspace bootstrap is the one member-callable mutation);
+- member private-site-config reads rejected, member privileged writes rejected, owner/admin
+  site-config reads and writes allowed (the idempotent workspace bootstrap is the one
+  member-callable mutation);
+- the role matrix: member/admin/owner can view and download sessions; member cannot see site
+  keys or invite/promote; admin can manage sites and invite members and admins; an owner can
+  also grant or change the owner role through the plugin's native guard;
+- the Sessions gateway through its route interface with a fake relay and a real or fixture
+  session/member row: list, detail, frames, and bundle download allowed for each role;
+  rejected before any relay call for no/invalid session, no active organization, non-member,
+  or a different active organization; every response `no-store`; no persistence or caching;
+  the relay URL and read token absent from HTML, JSON, headers, errors, and logs; missing or
+  malformed configuration fails closed; relay failure is generic; POST/PUT/upload and v1
+  paths rejected; no second workspace read;
 - `expectedOrgId` equality only: a stale/mismatched assertion returns `workspace_changed`
   (or the documented null) before any read/write, and never selects a different tenant;
 - cross-organization isolation, including fetching another organization's workspace/embed
-  by ID and switching organizations without touching the previous workspace;
+  by ID, switching organizations without touching the previous workspace, and confirming the
+  gateway does not read the other organization's relay;
 - exact origin normalization (HTTPS, loopback HTTP, paths, queries, credentials, and
   non-loopback HTTP rejection);
 - public lookup unknown key/origin mismatch, and a DTO assertion that excludes tenant IDs,
-  auth-provider IDs, member data, and credentials.
+  auth-provider IDs, member data, credentials, and gateway configuration.
 
-If a hosted ingest path is ever accepted, add a separate acceptance test proving compiled
-bundles and capture artifacts (ZIP contents, keyframes, media) are never publicly listed or
-retrievable. This milestone has no ingest endpoint or artifact hosting.
+The portal has no ingest endpoint or artifact hosting. The approved relay path uploads the
+reviewed capture directly from the browser to an operator-run relay. If any other hosted ingest
+or artifact hosting is ever accepted, add a separate acceptance test proving compiled bundles
+and capture artifacts (ZIP contents, keyframes, media) are never publicly listed or retrievable
+and that reviewer comments stay out of webhooks, ingest responses, and session lists. The
+relay's own tests cover v2 verbatim storage, distinct read-token and Origin/Host enforcement,
+and isolation from v1 recipes, providers, pipelines, and
+webhooks; portal tests do not cover those, and neither side proves an end-to-end browser
+deployment.
 
 `convex-test` is a mock and does not enforce every real backend or Better Auth session
 behavior, so also smoke-test the real browser flow after auth or tenancy changes.
@@ -694,8 +1004,8 @@ Generated bindings and build outputs:
   component schema (`convex/betterAuth/schema.ts`, plus any generated schema split), and
   `worker-configuration.d.ts` from `cf-typegen`; these are generated and should be
   committed as the tooling produces them.
-- Ignore build outputs under `public/embed/`: the generated v1 and v2 runtimes, their
-  source maps, and `compiler-v2.wasm`; plus `dist/`, `.output/`, and `.wrangler/`.
+- Ignore build outputs under `public/embed/`: the generated v2 runtime, its source map,
+  and `compiler-v2.wasm`; plus `dist/`, `.output/`, and `.wrangler/`.
 - Never hand-edit either category. Regenerate bindings or generated schemas with
   `codegen`, `cf-typegen`, or the installed `auth` CLI and let the build recreate outputs.
 
@@ -714,6 +1024,22 @@ deployment by default. Confirm the target matches the URLs in `.env.local`; use 
 `--deployment <name|reference>` when it does not. List names only, for example
 `pnpm --filter @highlite/portal exec convex env list --names-only --deployment <name>`, and
 never print values.
+
+**The Sessions view says it is unavailable.** The deployment is missing
+`HIGHLITE_RELAY_V2_ENDPOINT`, `HIGHLITE_RELAY_READ_TOKEN`, or
+`HIGHLITE_RELAY_VIEWER_ORG_ID`, or one is malformed. The endpoint must be the relay's exact
+`/v2/sessions` URL. Set all three as server-only Worker
+values for that deployment; do not use a `VITE_` name, add a browser relay field, or fall
+back to a public/default relay. In local development, use a loopback test relay and
+placeholder values; nothing needs to be deployed.
+
+**The Sessions view is empty or refuses reads for a member who should have access.** Check
+that the validated session's active organization equals the configured Better Auth
+organization ID, and that the user has a current member row in that organization. A different
+organization, an absent member row, or a demoted member is rejected intentionally; do not
+widen the pin, disable the membership check, or add a tenant selector. If the relay itself
+rejects the read, confirm its read token and Origin/Host allowlists; do not expose the relay
+read token to the browser to debug it.
 
 **"No active organization" or a missing member error.** The user has no active Better Auth
 organization, or has no current member row in it. Have them create or select an
@@ -734,6 +1060,11 @@ plan; do not disable verification as a workaround.
 **Owner/admin write returns forbidden.** The caller's current member row in the active
 organization does not have the owner or admin role. Recheck membership, refresh the
 session, and retry. Do not bypass the server check or trust a role from the client.
+
+**A member cannot see site keys or the Admin area.** That is the intended role boundary:
+private site configuration and team management are owner/admin-only. Use the Sessions view
+for member-readable evidence, or invite the member as an admin from an owner or admin
+account. Do not widen reads or reveal keys to fix the UI.
 
 **An organization switch shows `workspace_changed` or an empty list.** That is the
 stale-organization guard. The validated session and `expectedOrgId` did not match yet; let
@@ -777,12 +1108,21 @@ JS only and logs a warning. Run `pnpm --filter @highlite/portal embed:verify` to
 real WASM. Root typechecks and tests, `typecheck`, `test`, `check`, and `preview` do not
 build it. Do not add a root wasm build just to make ordinary checks pass.
 
+**The v2 relay Send fails.** Confirm the endpoint is the relay's exact `/v2/sessions` URL over
+HTTPS (or loopback HTTP in development), the site snippet carries the relay's browser-visible
+ingest-only token (`HIGHLITE_RELAY_INGEST_TOKEN(S)`, not a read or admin token), the host CSP
+allows that exact origin in `connect-src`, and the relay allowlists the embedding origin and
+itself. A rejected, timed-out, or misconfigured Send is reported with a retry action; send
+mode has no local save link. Do not retry automatically, proxy an upload through the portal,
+use the relay's `/v1/sessions` raw path, or add a read token to the embed. Check
+the relay's own v2 route tests before assuming the server side is verified.
+
 **v2 capture stops but nothing compiles, or the page reports a compile failure.** Confirm a
 secure context, then check the host CSP: the portal origin in `script-src` and
 `connect-src`, `'wasm-unsafe-eval'` in `script-src`, and `worker-src blob:`. Confirm the
 WASM response has an `application/wasm` MIME type and is readable cross-origin by the
 embedding worker. Surface the failure; do not add `unsafe-eval`, a remote compiler, or a
-silent v1 fallback that is described as compiled.
+silent fallback that is described as compiled.
 
 **The v2 output has no transcript.** Expected: the browser compiler does not run
 speech-to-text. Use an existing manifest transcript, or transcribe the captured audio later
@@ -794,9 +1134,8 @@ evidence rather than fabricating frames. Do not enable a capture surface the bro
 approve.
 
 **Capture or microphone fails.** Use HTTPS or a loopback origin, start from a user
-gesture, and check the host page's CSP for the portal origin that serves `/embed/v2.js` (or
-the legacy `/embed/v1.js`). If a portal frame is used, check both `frame-src` and the
-portal's `frame-ancestors`.
+gesture, and check the host page's CSP for the portal origin that serves `/embed/v2.js`.
+If a portal frame is used, check both `frame-src` and the portal's `frame-ancestors`.
 
 ## Security notes
 
@@ -808,6 +1147,22 @@ portal's `frame-ancestors`.
   onboarded sending domain. Missing configuration fails closed.
 - Authentication is permanent. There is no development bypass or fallback organization.
 - The embed public key is publishable configuration, not an ingest credential. Keep the
-  public DTO minimal and secret-free.
-- v2 compilation runs on-device after stop. It does not upload a capture or compiled bundle,
-  transcribe narration, or pixel-redact captured stills.
+  public DTO minimal and secret-free; relay endpoints and tokens stay in the site snippet,
+  never in Convex or the public config route.
+- The Sessions gateway holds `HIGHLITE_RELAY_READ_TOKEN` only in Worker server code. Never
+  send it to the browser, log it, put it in a URL, or return it in an error. Gateway responses
+  are `no-store`; the portal stores no session, comment, frame, or ZIP data and adds no cache.
+- The gateway is not multi-tenant. Pin one dedicated relay and one Better Auth organization
+  per deployment, fail closed on missing configuration or an organization mismatch, and do
+  not promise isolation between workspaces sharing a relay. There is no public viewer, share
+  link, or automatic auth linking.
+- v2 compilation runs on-device after stop. It does not upload a capture automatically,
+  transcribe narration, or pixel-redact captured stills. Only an explicit Send, when the site
+  configured v2 relay delivery, uploads the reviewed capture: `/v2/sessions` receives the
+  approved compiled ZIP and rejects a raw fallback. The raw fallback stays local. The
+  browser-visible token is ingest-only, is not a read or admin credential, and should be
+  the relay's existing ingest token. Keep ingest and read roles separate; v2 reads reject a
+  read token that is also listed for ingest, and read/admin tokens stay out of the embed.
+  Neither the stored ZIP nor the relay record proves compiler attestation. The relay's
+  `/v1/sessions` route remains for standalone SDK, desktop, and native clients, outside the
+  portal.

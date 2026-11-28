@@ -24,7 +24,6 @@ describe('public embed compiler headers', () => {
 
   it('does not allow credentials or broaden CORS to other embed assets', () => {
     expect(headers).not.toContain('Access-Control-Allow-Credentials');
-    expect(headers).not.toContain('/embed/v1.js');
     expect(headers).not.toContain('/embed/v2.js');
     expect(headers.match(/Access-Control-Allow-Origin: \*/g)).toHaveLength(1);
   });

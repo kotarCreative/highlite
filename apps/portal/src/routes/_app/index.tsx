@@ -1,26 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, redirect } from '@tanstack/react-router';
 
-import { EmbedsPage } from '@/features/embeds/embeds-page';
-import { WorkspaceApp } from '@/features/workspaces/workspace-app';
-
+/**
+ * Signed-in default. Sessions is the shared workspace home; the redirect stays
+ * inside `_app`, so the auth layout and sign-in flow still handle a signed-out
+ * visitor without a loop or an arbitrary return URL.
+ */
 export const Route = createFileRoute('/_app/')({
-  head: () => ({
-    meta: [{ title: 'Embeds · Highlite Portal' }],
-  }),
-  component: HomePage,
+  beforeLoad: () => {
+    throw redirect({ to: '/sessions', replace: true });
+  },
 });
-
-function HomePage() {
-  return (
-    <WorkspaceApp>
-      {({ orgId, organizationName, roleLabel, isAdmin }) => (
-        <EmbedsPage
-          expectedOrgId={orgId}
-          workspaceName={organizationName}
-          roleLabel={roleLabel}
-          isAdmin={isAdmin}
-        />
-      )}
-    </WorkspaceApp>
-  );
-}

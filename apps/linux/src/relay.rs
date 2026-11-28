@@ -150,7 +150,6 @@ impl RelayProcess {
             .arg(&paths.data_dir)
             .arg("--config-dir")
             .arg(&paths.config_dir)
-            .arg("--ui")
             .current_dir(&paths.data_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -238,14 +237,6 @@ impl RelayProcess {
             .iter()
             .cloned()
             .collect()
-    }
-
-    pub fn dashboard_url(&self) -> String {
-        format!(
-            "http://127.0.0.1:{}/#token={}",
-            self.info.port,
-            encode_fragment(&self.tokens.read)
-        )
     }
 
     /// Check for readiness, token authentication, or an early child exit.
@@ -342,19 +333,6 @@ impl Drop for RelayProcess {
     }
 }
 
-fn encode_fragment(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,11 +359,5 @@ mod tests {
             locate_relay_binary(Some(binary.to_str().unwrap())),
             Some(binary)
         );
-    }
-
-    #[test]
-    fn encodes_fragment_values() {
-        assert_eq!(encode_fragment("abc-._~123"), "abc-._~123");
-        assert_eq!(encode_fragment("a b#c"), "a%20b%23c");
     }
 }

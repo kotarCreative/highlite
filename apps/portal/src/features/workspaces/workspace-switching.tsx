@@ -17,11 +17,8 @@ export function WorkspaceSwitching({ detail, onRetry }: WorkspaceSwitchingProps)
     <StatePanel
       className="mx-auto max-w-lg"
       loading
-      title="Switching workspace…"
-      description={
-        detail ??
-        'We’ll show this workspace’s data once the signed organization matches. Nothing from the previous workspace is displayed.'
-      }
+      title="Loading workspace…"
+      description={detail ?? 'This workspace’s sites and sessions will appear when it’s ready.'}
       action={
         onRetry ? (
           <Button type="button" size="sm" variant="outline" onClick={onRetry}>

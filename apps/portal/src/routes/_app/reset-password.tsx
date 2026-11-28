@@ -7,7 +7,7 @@ export const Route = createFileRoute('/_app/reset-password')({
   validateSearch: (search: Record<string, unknown>) =>
     resetPasswordSearch(search.token, search.error),
   head: () => ({
-    meta: [{ title: 'Reset password · Highlite Portal' }],
+    meta: [{ title: 'Reset password · Highlite' }],
   }),
   component: ResetPasswordRoute,
 });

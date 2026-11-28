@@ -134,6 +134,12 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+/**
+ * The reviewed archive's media cap. Match the relay's closed layout: one flat
+ * ASCII name of at most 121 bytes, so a collision rename must stay inside it.
+ */
+const MAX_ARCHIVE_MEDIA_NAME_BYTES = 121;
+
 const RESERVED_ARCHIVE_NAMES = new Set([
   'manifest.json',
   'summary.md',
@@ -144,6 +150,10 @@ const RESERVED_ARCHIVE_NAMES = new Set([
   'contact-sheet.png',
   // Reserved for the review save path's optional notes; media with this name is renamed.
   'comments.txt',
+  // Root directory entries in the reviewed archive. A flat media file with
+  // either name sits beside that directory and is rejected as a duplicate.
+  'web',
+  'frames',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -390,18 +400,42 @@ function mediaExtension(path: string, fallback: string): string {
   return match ? match[1]!.toLowerCase() : fallback;
 }
 
+function isReservedArchiveName(name: string): boolean {
+  return RESERVED_ARCHIVE_NAMES.has(name.toLowerCase());
+}
+
 /**
  * Resolve a manifest artifact path to one safe flat ZIP name. Capture paths are
  * never trusted as ZIP paths: only the basename survives, and collisions with
- * generated report files are renamed.
+ * generated report files or the archive's root directories are renamed.
  */
 function archiveMediaName(path: string, kind: 'audio' | 'video'): string {
   const base = path.split(/[\\/]/).filter(Boolean).pop() ?? '';
-  const reservation = base.toLowerCase();
-  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(base) && !RESERVED_ARCHIVE_NAMES.has(reservation)) {
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(base) && !isReservedArchiveName(base)) {
     return base;
   }
   return `${kind}.${mediaExtension(base, kind === 'audio' ? 'webm' : 'mp4')}`;
+}
+
+/**
+ * Trim a collision-renamed media name back to the archive's media cap. Media
+ * names are ASCII, so the character budget is also the byte budget; keep a
+ * short extension when the name has one so the artifact stays recognizable.
+ */
+function boundedMediaName(name: string): string {
+  if (name.length <= MAX_ARCHIVE_MEDIA_NAME_BYTES) return name;
+  const extension = /\.[A-Za-z0-9]{1,8}$/.exec(name)?.[0] ?? '';
+  const head = name.slice(0, MAX_ARCHIVE_MEDIA_NAME_BYTES - extension.length);
+  return `${head}${extension}`;
+}
+
+/**
+ * ZIP readers on case-insensitive filesystems and the reviewed archive's
+ * duplicate check treat `Audio.webm` and `audio.webm` as the same entry.
+ */
+function hasArchiveName(files: Record<string, Blob>, name: string): boolean {
+  const reservation = name.toLowerCase();
+  return Object.keys(files).some((existing) => existing.toLowerCase() === reservation);
 }
 
 function addMediaFile(
@@ -413,8 +447,12 @@ function addMediaFile(
   if (!path) return undefined;
   const source = capture.files[path];
   if (!source) return undefined;
-  let name = archiveMediaName(path, kind);
-  if (files[name]) name = `${kind}-${name}`;
+  const canonical = archiveMediaName(path, kind);
+  let name = canonical;
+  for (let attempt = 1; hasArchiveName(files, name); attempt += 1) {
+    const prefix = attempt === 1 ? `${kind}-` : `${kind}-${attempt}-`;
+    name = boundedMediaName(`${prefix}${canonical}`);
+  }
   files[name] = source;
   return name;
 }

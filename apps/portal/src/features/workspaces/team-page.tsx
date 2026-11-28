@@ -1,11 +1,9 @@
-import { Link } from '@tanstack/react-router';
 import {
-  ArrowRight,
   Building2,
   LoaderCircle,
+  LockKeyhole,
   Mail,
   RefreshCw,
-  ShieldCheck,
   Trash2,
   UserPlus,
   Users,
@@ -17,20 +15,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { StatePanel } from '@/components/portal/state-panel';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeading } from '@/components/portal/page-heading';
 import { authErrorMessage } from '@/features/auth/auth-errors';
 import { isValidEmail, normalizeEmail } from '@/features/auth/auth-links';
-import { roleNames, workspaceRoleLabel } from '@/features/workspaces/roles';
+import { workspaceRoleLabel } from '@/features/workspaces/roles';
 import { useWorkspaceSession } from '@/features/workspaces/use-workspace-session';
 import { WorkspaceCreateCard } from '@/features/workspaces/workspace-create-card';
 import { WorkspaceList } from '@/features/workspaces/workspace-list';
@@ -89,8 +80,7 @@ function MemberRow({
 }
 
 function InviteMemberCard({ organizationId }: { organizationId: string }) {
-  const { refetchAll, role: callerRole } = useWorkspaceSession();
-  const canInviteAdmin = roleNames(callerRole).includes('owner');
+  const { refetchAll } = useWorkspaceSession();
   const [email, setEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'admin' | 'member'>('member');
   const [pending, setPending] = useState(false);
@@ -138,10 +128,7 @@ function InviteMemberCard({ organizationId }: { organizationId: string }) {
           <UserPlus aria-hidden="true" className="size-5" />
         </div>
         <CardTitle className="font-serif text-xl">Invite a teammate</CardTitle>
-        <CardDescription>
-          Better Auth emails an invitation link bound to this address. Members can read embed
-          configuration; admins can change it.
-        </CardDescription>
+        <CardDescription>Send an email invitation to join this workspace.</CardDescription>
       </CardHeader>
 
       <CardContent>
@@ -181,16 +168,12 @@ function InviteMemberCard({ organizationId }: { organizationId: string }) {
               disabled={pending}
               className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60"
             >
-              <option value="member">Member — read-only embeds</option>
-              {canInviteAdmin ? (
-                <option value="admin">Admin — manage embeds and team</option>
-              ) : null}
+              <option value="member">Member — view sessions and team</option>
+              <option value="admin">Admin — manage sites and invitations</option>
             </select>
-            {canInviteAdmin ? null : (
-              <p className="text-xs text-muted-foreground">
-                Only a workspace owner can invite another admin.
-              </p>
-            )}
+            <p className="text-xs leading-5 text-muted-foreground">
+              Only an owner can grant the owner role.
+            </p>
           </div>
 
           {error ? (
@@ -205,8 +188,8 @@ function InviteMemberCard({ organizationId }: { organizationId: string }) {
               <Mail aria-hidden="true" />
               <AlertTitle>Invitation sent</AlertTitle>
               <AlertDescription>
-                Sent to <span className="font-medium text-foreground">{sentTo}</span>. It appears
-                below until accepted or revoked.
+                Sent to <span className="font-medium text-foreground">{sentTo}</span>. It stays
+                listed until accepted or revoked.
               </AlertDescription>
             </Alert>
           ) : null}
@@ -221,13 +204,6 @@ function InviteMemberCard({ organizationId }: { organizationId: string }) {
           </Button>
         </form>
       </CardContent>
-
-      <CardFooter className="border-t border-border/70 pt-4">
-        <p className="text-xs leading-5 text-muted-foreground">
-          The recipient must verify their email and sign in with the invited address before Better
-          Auth adds them to the workspace.
-        </p>
-      </CardFooter>
     </Card>
   );
 }
@@ -264,9 +240,6 @@ function PendingInvitationsCard({ invitations }: { invitations: OrganizationInvi
           <Mail aria-hidden="true" className="size-4" />
           Pending invitations
         </CardTitle>
-        <CardDescription>
-          Invitations stay available until accepted, revoked, or expired.
-        </CardDescription>
       </CardHeader>
 
       <CardContent className="space-y-3">
@@ -278,12 +251,7 @@ function PendingInvitationsCard({ invitations }: { invitations: OrganizationInvi
         ) : null}
 
         {pendingInvitations.length === 0 ? (
-          <StatePanel
-            compact
-            tone="dashed"
-            title="No pending invitations."
-            description="Invite someone above and they’ll appear here until they join."
-          />
+          <StatePanel compact tone="dashed" title="No pending invitations" />
         ) : (
           <ul className="space-y-2">
             {pendingInvitations.map((invitation) => {
@@ -328,12 +296,20 @@ function PendingInvitationsCard({ invitations }: { invitations: OrganizationInvi
             })}
           </ul>
         )}
-
-        <p className="text-xs leading-5 text-muted-foreground">
-          Membership and roles are confirmed by Better Auth on the server for every tenant request.
-        </p>
       </CardContent>
     </Card>
+  );
+}
+
+function MemberAccessNote() {
+  return (
+    <StatePanel
+      compact
+      tone="dashed"
+      icon={LockKeyhole}
+      title="Read-only access"
+      description="Only owners and admins can invite teammates or revoke invitations."
+    />
   );
 }
 
@@ -346,8 +322,7 @@ function PendingInvitationsCard({ invitations }: { invitations: OrganizationInvi
  */
 export function TeamPage({ orgId }: { orgId: string }) {
   const session = useWorkspaceSession();
-  const { status, activeOrganizationId, activeOrganization, user, isAdmin, roleLabel, refetchAll } =
-    session;
+  const { status, activeOrganizationId, activeOrganization, user, isAdmin, refetchAll } = session;
   // The workspace app only renders this subtree for a coherent, ready
   // snapshot. Keep the guard as a second line of defense: never show a roster,
   // invitation list, or admin control while the active id or full organization
@@ -363,41 +338,21 @@ export function TeamPage({ orgId }: { orgId: string }) {
   return (
     <div className="space-y-8">
       <PageHeading
-        eyebrow={`${workspaceName} · Team`}
-        title="Members, roles, and invitations"
-        description={
-          <>
-            Better Auth Organizations remain the source of truth for who belongs to this workspace
-            and what they can do. Changes apply to the next signed request automatically.
-          </>
-        }
+        eyebrow={workspaceName}
+        title="Team"
+        description="Members and workspace access."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="secondary" className="gap-1.5 font-normal">
-              <ShieldCheck aria-hidden="true" className="size-3" />
-              Server-enforced
-            </Badge>
-            <Badge variant="outline" className="font-normal">
-              {roleLabel ?? workspaceRoleLabel(session.role)}
-            </Badge>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void refetchAll();
-              }}
-            >
-              <RefreshCw aria-hidden="true" className="size-4" />
-              Refresh
-            </Button>
-            <Button asChild variant="outline" size="sm">
-              <Link to="/">
-                Embeds
-                <ArrowRight aria-hidden="true" className="size-4" />
-              </Link>
-            </Button>
-          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void refetchAll();
+            }}
+          >
+            <RefreshCw aria-hidden="true" className="size-4" />
+            Refresh
+          </Button>
         }
       />
 
@@ -412,16 +367,14 @@ export function TeamPage({ orgId }: { orgId: string }) {
                 <Users aria-hidden="true" className="size-4" />
                 Members
               </CardTitle>
-              <CardDescription>
-                Everyone with access to this workspace’s embed configuration.
-              </CardDescription>
+              <CardDescription>Everyone with access to this workspace.</CardDescription>
             </CardHeader>
             <CardContent>
               {members.length === 0 ? (
                 <StatePanel
                   compact
                   tone="dashed"
-                  title="No members returned for this workspace."
+                  title="No members found"
                   description="Reload or ask the workspace owner to check membership."
                 />
               ) : (
@@ -436,58 +389,20 @@ export function TeamPage({ orgId }: { orgId: string }) {
                 </ul>
               )}
             </CardContent>
-            <CardFooter className="border-t border-border/70 pt-3">
-              <p className="text-xs text-muted-foreground">
-                Member emails are visible to workspace members. Invite only addresses that should
-                share embed configuration.
-              </p>
-            </CardFooter>
           </Card>
 
-          {isAdmin ? (
-            <PendingInvitationsCard invitations={invitations} />
-          ) : (
-            <Card className="gap-4">
-              <CardHeader className="gap-2">
-                <CardTitle className="flex items-center gap-2 font-serif text-lg">
-                  <ShieldCheck aria-hidden="true" className="size-4" />
-                  Admin controls
-                </CardTitle>
-                <CardDescription>
-                  Inviting, revoking invitations, and changing embed configuration require a
-                  workspace admin. Members have read-only access.
-                </CardDescription>
-              </CardHeader>
-            </Card>
-          )}
+          {isAdmin ? <PendingInvitationsCard invitations={invitations} /> : null}
         </section>
 
         <aside className="min-w-0 space-y-5 lg:sticky lg:top-24">
-          {isAdmin ? (
-            <InviteMemberCard organizationId={orgId} />
-          ) : (
-            <Card className="gap-4">
-              <CardHeader className="gap-2">
-                <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
-                  <UserPlus aria-hidden="true" className="size-5" />
-                </div>
-                <CardTitle className="font-serif text-xl">Read-only access</CardTitle>
-                <CardDescription>
-                  Only workspace admins can invite teammates or revoke pending invitations.
-                </CardDescription>
-              </CardHeader>
-            </Card>
-          )}
+          {isAdmin ? <InviteMemberCard organizationId={orgId} /> : <MemberAccessNote />}
 
-          <Card className="gap-4 border-border/70 bg-card/70">
+          <Card className="gap-4">
             <CardHeader className="gap-2">
               <CardTitle className="flex items-center gap-2 font-serif text-lg">
                 <Building2 aria-hidden="true" className="size-4" />
                 Your workspaces
               </CardTitle>
-              <CardDescription>
-                Switch without leaving the page, or create another workspace for a different team.
-              </CardDescription>
             </CardHeader>
             <CardContent>
               <WorkspaceList />

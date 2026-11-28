@@ -7,7 +7,7 @@ export const Route = createFileRoute('/_app/verify-email')({
   validateSearch: (search: Record<string, unknown>) =>
     verifyEmailSearch(search.invitationId, search.error),
   head: () => ({
-    meta: [{ title: 'Verify email · Highlite Portal' }],
+    meta: [{ title: 'Verify email · Highlite' }],
   }),
   component: VerifyEmailRoute,
 });

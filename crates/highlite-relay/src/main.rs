@@ -32,7 +32,6 @@ Options:
   --env-file <path>   relay configuration file; repeatable, later files win
   --bind <addr>       listen address override
   --data-dir <dir>    storage root override
-  --ui                serve the local sessions UI at /
   -h, --help          show this help
 
 All relay settings live in the env file. Process environment variables override
@@ -50,7 +49,6 @@ the file, and --bind / --data-dir override both. Supported names:
   HIGHLITE_RELAY_MAX_FILES               default 2000
   HIGHLITE_RELAY_CONCURRENCY             default 2
   HIGHLITE_RELAY_KEEP_UPLOADS            true or false, default false
-  HIGHLITE_RELAY_UI                      serve the local sessions UI
   HIGHLITE_RELAY_ALLOW_PIPELINES         allow local pipeline commands
   HIGHLITE_RELAY_PIPELINES_FILE          default <data-dir>/pipelines.json
   HIGHLITE_RELAY_PIPELINE_CONCURRENCY    default 2
@@ -107,12 +105,12 @@ Endpoints:
   POST /v1/sessions/{id}/recipes/opencode/submit
   GET  /v1/activity              recent Jira and OpenCode recipe activity
   GET  /healthz
-  GET  /                         local sessions UI with --ui
 
 POST /v1/sessions requires an ingest token; all other /v1 routes require a
-read token. When HIGHLITE_RELAY_ALLOWED_ORIGINS is empty, browsers cannot call
-the relay cross-origin. When HIGHLITE_RELAY_ALLOWED_HOSTS is empty for a
-concrete bind address, that address is accepted automatically.
+read token. Any request carrying an Origin header must match
+HIGHLITE_RELAY_ALLOWED_ORIGINS exactly; native clients that omit Origin are
+unaffected. When HIGHLITE_RELAY_ALLOWED_HOSTS is empty for a concrete bind
+address, that address is accepted automatically.
 ";
 
 #[tokio::main]
@@ -139,13 +137,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("warning: no allowed host configured; Host header checks are disabled.");
     }
     if config.allowed_origins.is_empty() {
-        if config.ui {
-            eprintln!(
-                "note: no allowed origin configured; only same-origin requests from the bundled UI are accepted."
-            );
-        } else {
-            eprintln!("warning: no allowed origin configured; browser uploads will fail CORS.");
-        }
+        eprintln!("warning: no allowed origin configured; browser requests will fail CORS.");
     }
     if config.webhook.is_none() {
         eprintln!("note: no webhook configured; consumers must poll session status.");
@@ -162,20 +154,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "highlite-relay listening on http://{address} (data: {})",
         config.data_dir.display()
     );
-    if config.ui {
-        let mut ui_address = address;
-        if ui_address.ip().is_unspecified() {
-            ui_address.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-        }
-        match config.read_tokens.first() {
-            Some(token) => {
-                eprintln!("highlite sessions UI: http://{ui_address}/#token={token}")
-            }
-            None => eprintln!(
-                "highlite sessions UI: http://{ui_address}/ (reads are disabled until a read token is configured)"
-            ),
-        }
-    }
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
@@ -202,5 +180,17 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::USAGE;
+
+    #[test]
+    fn usage_has_no_ui_flag_or_tokenized_startup_url() {
+        assert!(!USAGE.contains("--ui"));
+        assert!(!USAGE.contains("HIGHLITE_RELAY_UI"));
+        assert!(!USAGE.contains("#token="));
     }
 }

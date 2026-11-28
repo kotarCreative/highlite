@@ -5,7 +5,7 @@ import { WorkspaceApp } from '@/features/workspaces/workspace-app';
 
 export const Route = createFileRoute('/_app/workspace')({
   head: () => ({
-    meta: [{ title: 'Team · Highlite Portal' }],
+    meta: [{ title: 'Team · Highlite' }],
   }),
   component: WorkspaceRoute,
 });

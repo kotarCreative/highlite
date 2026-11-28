@@ -21,7 +21,7 @@ Requires Node.js 22 or newer, pnpm 12, and a Rust toolchain with Cargo. Install 
 - `pnpm relay -- --env-file ./relay.env` — run the authenticated relay that accepts and compiles session ZIPs
 - `pnpm test:e2e` — build and run the browser smoke test, then the SDK → Rust compiler e2e (`CHROMIUM_PATH` can override `/usr/bin/chromium`)
 - `pnpm test:compiler:e2e` — build the SDK and compiler, then compile a real browser capture through the Rust CLI
-- `pnpm test:providers` — exercise shared provider configuration through the CLI and relay UI in Chromium
+- `pnpm test:providers` — exercise shared provider configuration through the CLI and the relay's loopback routes
 - `pnpm test:recipes` — exercise automatic Jira drafting, review, and publication against local fake AI/Jira endpoints
 - `pnpm test:opencode` — exercise OpenCode routing against a fake authenticated CLI, fake AI, and a real relay
 - `pnpm build:macos` — build the native menu bar app and bundled relay (macOS only)
@@ -198,16 +198,19 @@ verification, and deployment details.
 The demo reads `VITE_HIGHLITE_RELAY_URL` and `VITE_HIGHLITE_RELAY_TOKEN` from `.env`
 (copy `.env.example`) and uploads automatically when they are set.
 
-Add `--ui` (or set `HIGHLITE_RELAY_UI=true`) to serve a local sessions browser at `/`.
-It lists ingested sessions, shows their summaries, and runs pipelines defined in
-`<data-dir>/pipelines.json` when `HIGHLITE_RELAY_ALLOW_PIPELINES=true`; pipelines require
-a loopback bind and receive the compiled bundle paths in their environment. Startup
-prints a URL with the read token in the fragment. See the
-[relay README](crates/highlite-relay/README.md) for the pipeline format and run states.
+The relay serves no HTML UI and has no `--ui` flag or `HIGHLITE_RELAY_UI` setting. Startup
+prints the listener address and data directory; it never prints a token or tokenized URL.
+Review sessions through
+the authenticated read routes, and run pipelines defined in `<data-dir>/pipelines.json` when
+`HIGHLITE_RELAY_ALLOW_PIPELINES=true`; pipelines require a loopback bind and receive the
+compiled bundle paths in their environment. See the
+[relay README](crates/highlite-relay/README.md) for the pipeline format and run states,
+CORS allowlists, and hosting guidance. The portal remains configuration-only and this
+repository deploys neither the relay nor the portal.
 
 Configure shared AI provider connections with `pnpm relay providers connect <name>
---kind openai --model <model-id>` (hidden key prompt), or open **Providers** in the
-local relay UI. OpenAI, Anthropic, and OpenAI-compatible/local endpoints are supported.
+--kind openai --model <model-id>` (hidden key prompt), or the relay's loopback provider
+routes. OpenAI, Anthropic, and OpenAI-compatible/local endpoints are supported.
 Credentials live in the OS user config folder, separate from sessions; use
 `HIGHLITE_CONFIG_DIR` or `--config-dir` to override it. Connections can be listed,
 updated, removed, and selected as the default without a relay restart. This currently
@@ -215,7 +218,8 @@ does not verify credentials at setup time. The Jira recipe uses these connection
 LLM requests. See
 [provider setup and storage](crates/highlite-relay/README.md#ai-provider-connections).
 
-Open **Recipes** to configure the first built-in flow: a custom prompt analyzes new
+Configure the first built-in flow through the relay's loopback HTTP routes or the native
+macOS recipe editor: a custom prompt analyzes new
 compiled sessions with the default AI provider and prepares a Jira Cloud issue. Choose
 **Review first** to edit and approve each draft, or **Publish automatically** to create
 issues without a review step. Sharing images with the AI provider and uploading selected
@@ -227,10 +231,12 @@ for setup, data sharing, and failure handling.
 
 `apps/macos` is a Swift Package Manager menu bar app that supervises the relay and opens
 its dashboard. It supports explicit still captures and, on macOS 15+, screen recordings;
-recording uses the macOS 15 system picker for one window or display, never system audio,
-and adds microphone narration only after an explicit opt-in. Saves go to the local relay
-without embedding a site; it requires macOS 14+ and the macOS 15 SDK (Xcode 16+) to
-compile, plus Swift 5.9+ and Cargo. Build it with
+still-capture review offers the browser's freehand, circle, arrow, and highlight
+annotations, while recording review adds the same tools to the poster and any frame
+captured from the playhead; recording uses the macOS 15 system picker for one window or
+display, never system audio, and adds microphone narration only after an explicit
+opt-in. Saves go to the local relay without embedding a site; it requires macOS 14+ and
+the macOS 15 SDK (Xcode 16+) to compile, plus Swift 5.9+ and Cargo. Build it with
 `pnpm build:macos`; `pnpm verify:macos` runs static package checks on Linux and the full
 Swift build/test plus bundle/signature verification on macOS. The bundle is ad-hoc signed,
 **not notarized**, and builds for the host architecture only.

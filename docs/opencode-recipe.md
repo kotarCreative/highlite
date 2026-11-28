@@ -238,4 +238,5 @@ Known limitations:
   native macOS app integration were not verified by this smoke test.
 - The OpenCode API is experimental, and real-tenant behavior still needs validation with
   your installed CLI and sessions.
-- The web relay UI remains Jira-only in this slice.
+- The relay has no served web UI; Jira and OpenCode configuration live in the native app or
+  the relay's loopback HTTP routes.

@@ -26,10 +26,8 @@ export {
   EMBED_PUBLIC_KEY_PATTERN,
 } from '../../convex/lib/embedPolicy';
 
-/** New snippets use v2, the on-device compiled runtime. */
+/** The on-device compiled runtime. */
 export const EMBED_SCRIPT_PATH = '/embed/v2.js';
-/** Installed sites keep loading the raw-export v1 runtime from this path. */
-export const EMBED_V1_SCRIPT_PATH = '/embed/v1.js';
 export const EMBED_COMPILER_WASM_PATH = '/embed/compiler-v2.wasm';
 export const EMBED_CONFIG_PATH = '/api/embed-config';
 

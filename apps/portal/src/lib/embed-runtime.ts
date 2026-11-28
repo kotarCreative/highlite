@@ -1,4 +1,4 @@
-import type { HighliteController, HighliteOptions, Processor } from '@highlite/sdk';
+import type { HighliteController, HighliteOptions, Processor, RelayOptions } from '@highlite/sdk';
 import {
   buildEmbedConfigUrl,
   isSupportedPortalOrigin,
@@ -25,8 +25,10 @@ export interface EmbedScriptLike {
 export interface EmbedBootstrapDependencies {
   fetchConfig: (portalOrigin: string, publicKey: string) => Promise<EmbedConfig | null>;
   createCapture: (options: HighliteOptions) => HighliteController;
-  /** v2 only; v1 omits this and keeps the SDK's raw ZIP export. */
+  /** Optional on-device compiler processor for the v2 runtime. */
   processor?: Processor;
+  /** Validated direct-relay settings. `autoUpload` is always forced off. */
+  relay?: RelayOptions;
   warn?: (message: string) => void;
   /** Test seam for retry backoff; defaults to `setTimeout`. */
   wait?: (delayMs: number) => Promise<void>;
@@ -265,15 +267,20 @@ export async function bootstrapEmbed(
   const options = createEmbedCaptureOptions({
     microphone: readEmbedMicrophoneOptIn(script),
   });
-  const controller = deps.createCapture(
-    deps.processor ? { ...options, processor: deps.processor } : options,
-  );
+  // A configured relay is always manual: upload only after the reviewer
+  // explicitly sends the capture. No portal path may upload implicitly.
+  const relay = deps.relay ? { ...deps.relay, autoUpload: false } : undefined;
+  const controller = deps.createCapture({
+    ...options,
+    ...(deps.processor ? { processor: deps.processor } : {}),
+    ...(relay ? { relay } : {}),
+  });
   bindEmbedSession(controller, metadata);
   return controller;
 }
 
 /**
- * Document-wide claim shared by the v1 and v2 bundles through `globalThis`.
+ * Document-wide claim shared by the embed bundles through `globalThis`.
  * A start that wins the claim holds it for the lifetime of the page; a start
  * that produces no controller releases it so a reinserted valid script can
  * recover without ever creating a second capture.
@@ -300,8 +307,8 @@ function releaseEmbedClaim(scope: EmbedRuntimeScope): void {
 }
 
 /**
- * Start at most one embed runtime per document. Duplicate v1/v2 starts return
- * `null` before fetching or creating a capture, and this never rejects: startup
+ * Start at most one embed runtime per document. Duplicate starts return `null`
+ * before fetching or creating a capture, and this never rejects: startup
  * failures are warned and release the claim when no controller was created.
  */
 export async function startEmbedRuntime(

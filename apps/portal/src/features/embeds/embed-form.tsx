@@ -4,14 +4,7 @@ import type { FormEvent } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -111,7 +104,7 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
           </div>
           <CardTitle className="font-serif text-xl">Read-only access</CardTitle>
           <CardDescription>
-            Members can view and copy embed snippets. Only workspace admins can add or revoke sites.
+            Only workspace owners and admins can register or revoke sites.
           </CardDescription>
         </CardHeader>
       </Card>
@@ -126,8 +119,8 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
         </div>
         <CardTitle className="font-serif text-xl">Register a site</CardTitle>
         <CardDescription>
-          Add the exact origin that will load the recorder. You can copy the snippet from the list
-          afterward.
+          Add the exact origin that will load the recorder, then copy its install snippet from the
+          list.
         </CardDescription>
       </CardHeader>
 
@@ -218,8 +211,8 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
               </p>
             ) : (
               <p id="embed-metadata-help" className="text-xs leading-5 text-muted-foreground">
-                One <span className="font-mono">key=value</span> per line. This is public to the
-                browser on the registered origin. Do not put secrets here.
+                One <span className="font-mono">key=value</span> per line, public to the browser on
+                the registered origin. Never include secrets.
               </p>
             )}
           </div>
@@ -235,9 +228,7 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
             <Alert variant="success">
               <CircleCheck aria-hidden="true" />
               <AlertTitle>Site registered</AlertTitle>
-              <AlertDescription>
-                Copy its snippet from the list. Captures stay in the browser.
-              </AlertDescription>
+              <AlertDescription>Copy the install snippet from the list.</AlertDescription>
             </Alert>
           ) : null}
 
@@ -251,13 +242,6 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
           </Button>
         </form>
       </CardContent>
-
-      <CardFooter className="border-t border-border/70 pt-4">
-        <p className="text-xs leading-5 text-muted-foreground">
-          This registers configuration only. The portal does not accept capture uploads or store
-          recording data.
-        </p>
-      </CardFooter>
     </Card>
   );
 }

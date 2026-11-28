@@ -9,11 +9,14 @@ import {
   EMBED_REVIEW_COMMENTS_MAX_LENGTH,
   EMBED_REVIEW_COPY,
   EMBED_REVIEW_FRAMES_COPY,
+  EMBED_REVIEW_SEND_COPY,
   EMBED_REVIEW_ZERO_FRAMES,
   mountEmbedReviewUi,
   normalizeReviewComments,
   selectReviewFrames,
   type EmbedReviewController,
+  type EmbedReviewDelivery,
+  type EmbedReviewSendCapture,
 } from './embed-review';
 
 type Handler = (payload?: unknown) => void;
@@ -130,6 +133,7 @@ function createReview(
     initialPhase?: 'idle' | 'starting' | 'compiling' | 'rendering' | 'ready' | 'failed';
     createArchive?: (comments: string | null) => Promise<Blob>;
     commentsDebounceMs?: number;
+    delivery?: EmbedReviewDelivery;
   } = {},
 ) {
   const fake = createFakeController();
@@ -145,8 +149,14 @@ function createReview(
     revokeObjectURL: urls.revokeObjectURL,
     commentsDebounceMs: overrides.commentsDebounceMs ?? 0,
     ...(overrides.createArchive ? { createArchive: overrides.createArchive } : {}),
+    ...(overrides.delivery ? { delivery: overrides.delivery } : {}),
   });
   return { fake, status, urls, session };
+}
+
+/** Explicit relay delivery is only offered for the compiled reviewed bundle. */
+function compiledDelivery(send: EmbedReviewSendCapture): EmbedReviewDelivery {
+  return { send };
 }
 
 function lastExportOptions(
@@ -700,6 +710,269 @@ describe('createEmbedReviewSession comments', () => {
   });
 });
 
+describe('createEmbedReviewSession relay send', () => {
+  function deferredSend() {
+    const calls: Array<{
+      extraFiles: Readonly<Record<string, Blob>> | undefined;
+      signal: AbortSignal;
+    }> = [];
+    const pending: Array<{ resolve(): void; reject(error?: unknown): void }> = [];
+    const sendCapture: EmbedReviewSendCapture = (extraFiles, signal) => {
+      calls.push({ extraFiles, signal });
+      return new Promise<void>((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+    };
+    return { sendCapture, calls, pending };
+  }
+
+  it('keeps local save as the default and makes send a no-op without a sender', async () => {
+    const { fake, session } = createReview();
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+    await vi.waitFor(() => expect(session.getState().prepare).toBe('ready'));
+
+    expect(session.getState().destination).toBe('save');
+    expect(session.getState().send).toBe('idle');
+    session.send();
+    session.retry();
+    await delay(0);
+
+    expect(fake.exportMock).toHaveBeenCalledTimes(1);
+    expect(session.getState().send).toBe('idle');
+    expect(session.getState().downloadUrl).not.toBeNull();
+  });
+
+  it('opens send mode without building a ZIP, upload, or download URL', async () => {
+    const send = deferredSend();
+    const { fake, urls, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+
+    const state = session.getState();
+    expect(state.visible).toBe(true);
+    expect(state.destination).toBe('send');
+    expect(state.send).toBe('idle');
+    expect(state.prepare).toBe('ready');
+    expect(state.downloadUrl).toBeNull();
+    expect(fake.exportMock).not.toHaveBeenCalled();
+    expect(send.calls).toHaveLength(0);
+    // Only the local preview gets an object URL; there is no ZIP URL to revoke.
+    expect(urls.created).toHaveLength(1);
+  });
+
+  it('keeps a v2 raw fallback local with Save raw ZIP and never uploads', async () => {
+    const send = deferredSend();
+    const { fake, urls, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+
+    fake.emit('processing-complete', { bundle: reviewBundle() });
+    await vi.waitFor(() => expect(session.getState().prepare).toBe('ready'));
+
+    const state = session.getState();
+    expect(state.visible).toBe(true);
+    expect(state.variant).toBe('raw');
+    expect(state.destination).toBe('save');
+    expect(state.fileName).toBe('highlite-session-raw.zip');
+    expect(state.downloadUrl).not.toBeNull();
+    expect(fake.exportMock).toHaveBeenCalledTimes(1);
+    // One preview URL and the local raw ZIP; there is no relay transport URL.
+    expect(urls.created).toHaveLength(2);
+
+    session.setComments('Raw fallback context');
+    await vi.waitFor(() => expect(session.getState().prepare).toBe('ready'));
+    expect(
+      await lastExportOptions(fake)?.extraFiles?.[EMBED_REVIEW_COMMENTS_FILE_NAME]?.text(),
+    ).toBe('Raw fallback context');
+
+    session.send();
+    session.retry();
+    await delay(0);
+    expect(send.calls).toHaveLength(0);
+    expect(session.getState().send).toBe('idle');
+    expect(session.getState().destination).toBe('save');
+    // The rebuild replaced the first ZIP with another local-only object URL.
+    expect(urls.created).toHaveLength(3);
+  });
+
+  it('sends only on demand with the latest exact comments and releases the capture', async () => {
+    const send = deferredSend();
+    const { fake, urls, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+    await vi.waitFor(() => expect(session.getState().destination).toBe('send'));
+
+    session.setComments('First draft');
+    session.setComments('Final line\nsecond line');
+    await delay(20);
+    expect(session.getState().comments).toBe('Final line\nsecond line');
+    expect(session.getState().prepare).toBe('ready');
+    expect(fake.exportMock).not.toHaveBeenCalled();
+    expect(send.calls).toHaveLength(0);
+
+    session.send();
+
+    expect(send.calls).toHaveLength(1);
+    expect(session.getState().send).toBe('sending');
+    const extraFiles = send.calls[0]!.extraFiles;
+    expect(await extraFiles?.[EMBED_REVIEW_COMMENTS_FILE_NAME]?.text()).toBe(
+      'Final line\nsecond line',
+    );
+    expect(send.calls[0]!.signal).toBeInstanceOf(AbortSignal);
+
+    send.pending[0]!.resolve();
+    await vi.waitFor(() => expect(session.getState().send).toBe('sent'));
+
+    expect(session.getState().visible).toBe(true);
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+    expect(fake.exportMock).not.toHaveBeenCalled();
+    expect(urls.created).toHaveLength(1);
+
+    // Done closes the finished review without discarding the released capture again.
+    await session.discard();
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+    expect(session.getState().visible).toBe(false);
+  });
+
+  it('omits extra files for a blank comment draft', async () => {
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+    session.setComments(' \n\t ');
+    session.send();
+
+    expect(send.calls).toHaveLength(1);
+    expect(send.calls[0]!.extraFiles).toBeUndefined();
+
+    send.pending[0]!.resolve();
+    await vi.waitFor(() => expect(session.getState().send).toBe('sent'));
+  });
+
+  it('never sends twice for repeated clicks, retries, or late settles', async () => {
+    const frame = new Blob(['one'], { type: 'image/png' });
+    const bundle = createBundle({
+      framePaths: ['frames/frame-01.png'],
+      files: { 'frames/frame-01.png': frame },
+      processing: COMPILED_PROCESSING,
+    });
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle });
+    session.setComments(' \n\t ');
+    session.send();
+    session.send();
+    session.retry();
+
+    expect(send.calls).toHaveLength(1);
+    expect(send.calls[0]!.extraFiles).toBeUndefined();
+
+    send.pending[0]!.resolve();
+    await vi.waitFor(() => expect(session.getState().send).toBe('sent'));
+    session.send();
+    session.retry();
+    await delay(0);
+    expect(send.calls).toHaveLength(1);
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces a failed send and retries the current draft', async () => {
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+    session.setComments('Keep this context');
+
+    session.send();
+    send.pending[0]!.reject(new Error('Relay token secret rejected'));
+    await vi.waitFor(() => expect(session.getState().send).toBe('failed'));
+
+    expect(session.getState().visible).toBe(true);
+    expect(session.getState().comments).toBe('Keep this context');
+    expect(fake.discardMock).not.toHaveBeenCalled();
+
+    session.retry();
+    expect(send.calls).toHaveLength(2);
+    expect(await send.calls[1]!.extraFiles?.[EMBED_REVIEW_COMMENTS_FILE_NAME]?.text()).toBe(
+      'Keep this context',
+    );
+
+    send.pending[1]!.resolve();
+    await vi.waitFor(() => expect(session.getState().send).toBe('sent'));
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts and ignores a stale success after discard', async () => {
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+
+    session.send();
+    const signal = send.calls[0]!.signal;
+    await session.discard();
+
+    expect(signal.aborted).toBe(true);
+    expect(session.getState().visible).toBe(false);
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+
+    send.pending[0]!.resolve();
+    await delay(0);
+
+    expect(session.getState().visible).toBe(false);
+    expect(session.getState().send).toBe('idle');
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts an in-flight send when a new capture starts without cancelling it', async () => {
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+
+    session.send();
+    const signal = send.calls[0]!.signal;
+    fake.emit('recording-started', { sessionId: 'next', microphone: 'disabled' });
+
+    expect(signal.aborted).toBe(true);
+    expect(session.getState().visible).toBe(false);
+    expect(fake.discardMock).not.toHaveBeenCalled();
+
+    send.pending[0]!.resolve();
+    await delay(0);
+    expect(session.getState().visible).toBe(false);
+    expect(fake.discardMock).not.toHaveBeenCalled();
+  });
+
+  it('aborts an in-flight send on destroy', async () => {
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+
+    session.send();
+    const signal = send.calls[0]!.signal;
+    session.destroy();
+
+    expect(signal.aborted).toBe(true);
+    expect(session.getState().visible).toBe(false);
+    expect(fake.listenerCount('processing-complete')).toBe(0);
+
+    send.pending[0]!.resolve();
+    await delay(0);
+    expect(fake.discardMock).not.toHaveBeenCalled();
+  });
+});
+
 type FakeListener = (event?: unknown) => void;
 
 interface FakeShadowRoot {
@@ -858,13 +1131,26 @@ function createFakeDocument(): {
   body: FakeElement;
   state: FakeDocState;
   fire(type: string, event?: unknown): void;
+  fireView(type: string, event?: unknown): void;
 } {
   const state: FakeDocState = { activeElement: null, shadow: null };
   const body = createFakeElement('body', state);
   const listeners = new Map<string, Set<FakeListener>>();
+  const viewListeners = new Map<string, Set<FakeListener>>();
+  const view = {
+    addEventListener(type: string, handler: FakeListener) {
+      const handlers = viewListeners.get(type) ?? new Set<FakeListener>();
+      handlers.add(handler);
+      viewListeners.set(type, handlers);
+    },
+    removeEventListener(type: string, handler: FakeListener) {
+      viewListeners.get(type)?.delete(handler);
+    },
+  };
   const doc = {
     body,
     documentElement: body,
+    defaultView: view,
     get activeElement() {
       return state.activeElement;
     },
@@ -887,6 +1173,9 @@ function createFakeDocument(): {
     state,
     fire(type: string, event?: unknown) {
       for (const handler of listeners.get(type) ?? []) handler(event);
+    },
+    fireView(type: string, event?: unknown) {
+      for (const handler of viewListeners.get(type) ?? []) handler(event);
     },
   };
 }
@@ -913,7 +1202,7 @@ function findElement(
   return element;
 }
 
-function createReviewUi() {
+function createReviewUi(overrides: { delivery?: EmbedReviewDelivery } = {}) {
   const fake = createFakeController();
   const status = createEmbedCompileStatusStore({ phase: 'ready', message: '' });
   const urls = createObjectUrls();
@@ -923,6 +1212,7 @@ function createReviewUi() {
     createObjectURL: urls.createObjectURL,
     revokeObjectURL: urls.revokeObjectURL,
     commentsDebounceMs: 0,
+    ...(overrides.delivery ? { delivery: overrides.delivery } : {}),
     doc: harness.doc,
   });
   const shadow = (): FakeShadowRoot => {
@@ -1130,6 +1420,204 @@ describe('mountEmbedReviewUi comments field', () => {
     expect(textarea.value).toBe('');
     expect(lastExportOptions(fake)?.extraFiles).toBeUndefined();
 
+    ui.destroy();
+  });
+});
+
+describe('mountEmbedReviewUi relay send', () => {
+  function deferredSend() {
+    const calls: Array<{
+      extraFiles: Readonly<Record<string, Blob>> | undefined;
+      signal: AbortSignal;
+    }> = [];
+    const pending: Array<{ resolve(): void; reject(error?: unknown): void }> = [];
+    const sendCapture: EmbedReviewSendCapture = (extraFiles, signal) => {
+      calls.push({ extraFiles, signal });
+      return new Promise<void>((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+    };
+    return { sendCapture, calls, pending };
+  }
+
+  const primarySend = (root: FakeShadowRoot): FakeElement =>
+    findElement(root, 'button', (element) => element.className === 'primary');
+
+  it('keeps a v2 raw fallback on the existing Save raw ZIP and Discard review', async () => {
+    const send = deferredSend();
+    const { fake, ui, shadow } = createReviewUi({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle() });
+    await vi.waitFor(() =>
+      expect(findElement(shadow(), 'a', (element) => element.className === 'primary').hidden).toBe(
+        false,
+      ),
+    );
+
+    const saveLink = findElement(shadow(), 'a', (element) => element.className === 'primary');
+    expect(saveLink.textContent).toBe('Save raw ZIP');
+    expect(saveLink.download).toBe('highlite-session-raw.zip');
+    expect(primarySend(shadow()).hidden).toBe(true);
+    expect(
+      findElement(shadow(), 'span', (element) => element.className === 'badge raw').hidden,
+    ).toBe(false);
+    expect(fake.exportMock).toHaveBeenCalledTimes(1);
+    expect(send.calls).toHaveLength(0);
+
+    const discard = findElement(shadow(), 'button', (element) => element.className === 'secondary');
+    expect(discard.textContent).toBe('Discard');
+    discard.fire('click');
+    await vi.waitFor(() => expect(fake.discardMock).toHaveBeenCalledTimes(1));
+
+    ui.destroy();
+  });
+
+  it('sends once, disables editing, announces success, and closes with Done', async () => {
+    const send = deferredSend();
+    const { fake, harness, ui, shadow } = createReviewUi({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+    await vi.waitFor(() => expect(primarySend(shadow()).hidden).toBe(false));
+
+    const sendButton = primarySend(shadow());
+    const textarea = findElement(shadow(), 'textarea');
+    const status = findElement(shadow(), 'p', (element) => element.className === 'status');
+    textarea.value = 'Latest review context';
+    textarea.fire('input');
+
+    sendButton.fire('click');
+    sendButton.fire('click');
+
+    expect(send.calls).toHaveLength(1);
+    expect(await send.calls[0]!.extraFiles?.[EMBED_REVIEW_COMMENTS_FILE_NAME]?.text()).toBe(
+      'Latest review context',
+    );
+    expect(sendButton.textContent).toBe(EMBED_REVIEW_SEND_COPY.sending);
+    expect(sendButton.disabled).toBe(true);
+    expect(sendButton.getAttribute('aria-busy')).toBe('true');
+    expect(textarea.disabled).toBe(true);
+    expect(status.textContent).toBe(EMBED_REVIEW_SEND_COPY.sending);
+    expect(fake.exportMock).not.toHaveBeenCalled();
+
+    send.pending[0]!.resolve();
+    await vi.waitFor(() => expect(sendButton.textContent).toBe(EMBED_REVIEW_SEND_COPY.done));
+
+    expect(status.textContent).toBe('Capture sent.');
+    expect(status.getAttribute('data-tone')).toBe('success');
+    expect(sendButton.disabled).toBe(false);
+    expect(sendButton.getAttribute('aria-busy')).toBeNull();
+    expect(textarea.disabled).toBe(true);
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+    expect(shadow().activeElement).toBe(sendButton);
+
+    sendButton.fire('click');
+    await vi.waitFor(() => expect(harness.body.children[0]!.hidden).toBe(true));
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+
+    ui.destroy();
+  });
+
+  it('shows generic failure copy, re-enables editing, and retries', async () => {
+    const send = deferredSend();
+    const { fake, ui, shadow } = createReviewUi({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+    await vi.waitFor(() => expect(primarySend(shadow()).hidden).toBe(false));
+
+    const sendButton = primarySend(shadow());
+    const textarea = findElement(shadow(), 'textarea');
+    const status = findElement(shadow(), 'p', (element) => element.className === 'status');
+    sendButton.fire('click');
+    send.pending[0]!.reject(new Error('Relay rejected Bearer secret-token'));
+    await vi.waitFor(() => expect(sendButton.textContent).toBe('Try again'));
+
+    expect(status.textContent).toBe(EMBED_REVIEW_SEND_COPY.failed);
+    expect(status.textContent).not.toContain('secret-token');
+    expect(status.getAttribute('data-tone')).toBe('error');
+    expect(textarea.disabled).toBe(false);
+    expect(sendButton.disabled).toBe(false);
+    expect(fake.discardMock).not.toHaveBeenCalled();
+
+    sendButton.fire('click');
+    expect(send.calls).toHaveLength(2);
+    expect(send.calls[1]!.signal).not.toBe(send.calls[0]!.signal);
+    send.pending[1]!.resolve();
+    await vi.waitFor(() => expect(sendButton.textContent).toBe(EMBED_REVIEW_SEND_COPY.done));
+    expect(status.textContent).toBe('Capture sent.');
+
+    ui.destroy();
+  });
+
+  it('aborts an in-flight send on page hide without implying it was unsent', async () => {
+    const send = deferredSend();
+    const { fake, harness, ui, shadow } = createReviewUi({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+    await vi.waitFor(() => expect(primarySend(shadow()).hidden).toBe(false));
+
+    primarySend(shadow()).fire('click');
+    const signal = send.calls[0]!.signal;
+    harness.fireView('pagehide');
+    await vi.waitFor(() => expect(harness.body.children[0]!.hidden).toBe(true));
+
+    expect(signal.aborted).toBe(true);
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+
+    ui.destroy();
+  });
+
+  it('keeps the send action in the focus loop while editing is disabled', async () => {
+    const send = deferredSend();
+    const { fake, harness, ui, shadow } = createReviewUi({
+      delivery: compiledDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: reviewBundle(COMPILED_PROCESSING) });
+    await vi.waitFor(() => expect(primarySend(shadow()).hidden).toBe(false));
+
+    const panel = findElement(shadow(), 'div', (element) => element.className === 'panel');
+    const textarea = findElement(shadow(), 'textarea');
+    const sendButton = primarySend(shadow());
+
+    panel.focus();
+    harness.fire('keydown', {
+      key: 'Tab',
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    expect(shadow().activeElement).toBe(textarea);
+
+    harness.fire('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    expect(shadow().activeElement).toBe(sendButton);
+
+    textarea.value = 'Send me';
+    textarea.fire('input');
+    sendButton.fire('click');
+    expect(textarea.disabled).toBe(true);
+
+    // With the textarea disabled, Shift+Tab from the first remaining control wraps.
+    sendButton.focus();
+    harness.fire('keydown', {
+      key: 'Tab',
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    expect(shadow().activeElement).toBe(
+      findElement(shadow(), 'button', (element) => element.className === 'secondary'),
+    );
+
+    send.pending[0]!.resolve();
+    await vi.waitFor(() => expect(sendButton.textContent).toBe(EMBED_REVIEW_SEND_COPY.done));
     ui.destroy();
   });
 });

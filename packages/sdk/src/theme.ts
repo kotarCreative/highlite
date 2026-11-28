@@ -1,10 +1,11 @@
 /**
  * Highlite recorder palette.
  *
- * These values mirror `crates/highlite-relay/src/ui-theme.css` so the browser
- * recorder and the relay dashboard read as one product. Keep semantic status
- * colors (success, warning, danger) separate from the decorative highlighter
- * accents, and always pair vivid marker colors with dark ink text.
+ * This is the canonical light palette for Highlite browser chrome. The native
+ * macOS dashboard mirrors it in `DashboardStyle.swift`; the relay serves no UI
+ * and owns no theme tokens. Keep semantic status colors (success, warning,
+ * danger) separate from the decorative highlighter accents, and always pair
+ * vivid marker colors with dark ink text.
  */
 export const TOOLBAR_THEME = {
   canvas: '#fffdf5',

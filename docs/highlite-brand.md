@@ -1,20 +1,21 @@
 # Highlite brand and UI tokens
 
-The relay dashboard, the native macOS app, and the browser capture recorder share
-one highlighter identity. The palette is not a generic set of pastels: warm paper
-surfaces carry ink text, highlighter yellow paints primary actions, and pink and
-orange are supporting marker accents. Status colors stay semantic.
+The native macOS app and the browser capture recorder share one highlighter identity. The
+palette is not a generic set of pastels: warm paper surfaces carry ink text, highlighter
+yellow paints primary actions, and pink and orange are supporting marker accents. Status
+colors stay semantic.
 
 ## Source of truth
 
-- `crates/highlite-relay/src/ui-theme.css` defines the canonical light palette,
-  spacing, radii, shadows, and type tokens. `ui-components.css` composes them.
-- `packages/sdk/src/theme.ts` mirrors the recorder palette and adds dark
-  appearance overrides plus annotation ink.
+- `packages/sdk/src/theme.ts` defines the canonical light palette, dark appearance
+  overrides, and annotation ink for the recorder.
 - `apps/macos/Sources/HighliteMenuBar/Views/DashboardStyle.swift` mirrors the same
   palette as dynamic AppKit colors with light and dark values.
+- The relay serves no HTML UI, so it no longer owns CSS tokens. Do not reintroduce a
+  relay theme as a second source of truth.
 
-Change all three when a brand token changes, and update the tests in
+Change the canonical palette and the macOS mirror together when a brand token changes, and
+update the tests in
 `packages/sdk/tests/theme.test.ts` and
 `apps/macos/Tests/HighliteMenuBarTests/DashboardThemeTests.swift`.
 
@@ -46,7 +47,7 @@ diluted by the highlighter palette.
 - **Surfaces:** warm canvas behind the work, white cards for content, muted warm
   fill for code and inset areas. Borders and shadows stay subtle.
 - **Typography:** ink for titles and body, muted for metadata. Page titles get a
-  short yellow marker stroke, mirroring the relay brand wordmark. The macOS
+  short yellow marker stroke, mirroring the Highlite brand wordmark. The macOS
   marker is deliberately translucent (`DashboardStyle.titleMarkerOpacity`) so
   light ink stays readable in Dark Aqua; it is decoration, not a text surface.
 - **Iconography:** the native app and menu bar use a highlighter mark rather

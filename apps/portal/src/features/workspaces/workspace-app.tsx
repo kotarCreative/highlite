@@ -101,9 +101,7 @@ function AutoSelectWorkspace({
     );
   }
 
-  return (
-    <WorkspaceSwitching detail="Opening your workspace. This only selects an organization you already belong to." />
-  );
+  return <WorkspaceSwitching detail="Opening your workspace…" />;
 }
 
 /**

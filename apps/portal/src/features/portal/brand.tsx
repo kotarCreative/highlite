@@ -22,13 +22,8 @@ export function BrandWordmark({ compact = false }: { compact?: boolean }) {
     <span className="inline-flex items-center gap-2.5">
       <BrandMark />
       {compact ? null : (
-        <span className="flex flex-col leading-none">
-          <span className="font-serif text-xl font-semibold tracking-tight text-foreground">
-            Highlite
-          </span>
-          <span className="mt-0.5 text-[0.625rem] font-medium tracking-[0.18em] text-muted-foreground uppercase">
-            Portal
-          </span>
+        <span className="font-serif text-xl font-semibold tracking-tight text-foreground">
+          Highlite
         </span>
       )}
     </span>

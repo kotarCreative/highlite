@@ -130,6 +130,10 @@ export const createAuthOptions = (ctx: GenericCtx<DataModel>) => {
       },
     },
     plugins: [
+      // Better Auth owns organization roles and invitations. Its installed
+      // defaults let owners and admins invite admins and update member/admin
+      // roles, while `creatorRole` keeps owner grants and owner modifications
+      // owner-only. Do not add a narrower local grant hook here.
       organization({
         // Only a verified session email may accept or reject an invitation by
         // its ID, which prevents an invite email from being taken over by a

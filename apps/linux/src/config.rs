@@ -13,7 +13,6 @@ pub const INGEST_TOKEN_KEY: &str = "HIGHLITE_RELAY_INGEST_TOKEN";
 pub const BIND_KEY: &str = "HIGHLITE_RELAY_BIND";
 pub const DATA_DIR_KEY: &str = "HIGHLITE_RELAY_DATA_DIR";
 pub const CONFIG_DIR_KEY: &str = "HIGHLITE_CONFIG_DIR";
-pub const UI_KEY: &str = "HIGHLITE_RELAY_UI";
 pub const ALLOWED_HOSTS_KEY: &str = "HIGHLITE_RELAY_ALLOWED_HOSTS";
 pub const ALLOWED_ORIGINS_KEY: &str = "HIGHLITE_RELAY_ALLOWED_ORIGINS";
 
@@ -23,10 +22,13 @@ const APP_OWNED_KEYS: &[&str] = &[
     BIND_KEY,
     DATA_DIR_KEY,
     CONFIG_DIR_KEY,
-    UI_KEY,
     ALLOWED_HOSTS_KEY,
     ALLOWED_ORIGINS_KEY,
 ];
+
+/// Settings this shell used to write for the relay-served dashboard. They are
+/// dropped on the next rewrite so upgrading cannot leave the old UI enabled.
+const PRUNED_KEYS: &[&str] = &["HIGHLITE_RELAY_UI"];
 
 /// Paths reserved for the Linux desktop shell.
 ///
@@ -180,7 +182,6 @@ pub fn write_relay_env(paths: &DesktopPaths, port: u16) -> Result<RelayEnvironme
         (BIND_KEY, bind),
         (DATA_DIR_KEY, path_value(&paths.data_dir)?),
         (CONFIG_DIR_KEY, path_value(&paths.config_dir)?),
-        (UI_KEY, "true".to_owned()),
         (READ_TOKEN_KEY, token_values.read_env.clone()),
         (INGEST_TOKEN_KEY, token_values.ingest_env.clone()),
         (ALLOWED_HOSTS_KEY, format!("127.0.0.1:{port}")),
@@ -195,6 +196,9 @@ pub fn write_relay_env(paths: &DesktopPaths, port: u16) -> Result<RelayEnvironme
             output.push('\n');
             continue;
         };
+        if PRUNED_KEYS.contains(&key) {
+            continue;
+        }
         if APP_OWNED_KEYS.contains(&key) {
             if written.iter().any(|seen| seen == key) {
                 continue;
@@ -491,8 +495,30 @@ mod tests {
         );
         let contents = fs::read_to_string(&paths.env_file).unwrap();
         assert!(contents.contains("HIGHLITE_RELAY_BIND=127.0.0.1:43210"));
-        assert!(contents.contains("HIGHLITE_RELAY_UI=true"));
+        assert!(!contents.contains("HIGHLITE_RELAY_UI"));
         assert!(contents.contains(&format!("{READ_TOKEN_KEY}={}", environment.tokens.read)));
+    }
+
+    #[test]
+    fn prunes_the_legacy_dashboard_flag_without_writing_it_again() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        paths.prepare().unwrap();
+        fs::write(
+            &paths.env_file,
+            "HIGHLITE_RELAY_UI=true\nexport HIGHLITE_RELAY_UI=false\n# HIGHLITE_RELAY_UI=true\n",
+        )
+        .unwrap();
+
+        let environment = write_relay_env(&paths, 40128).unwrap();
+        assert_eq!(environment.tokens.read.len(), 64);
+        let contents = fs::read_to_string(&paths.env_file).unwrap();
+        // The stale setting is not accepted or written back. A commented note
+        // is preserved because the shell only prunes active env lines.
+        assert!(!contents.contains("\nHIGHLITE_RELAY_UI="));
+        assert!(!contents.contains("export HIGHLITE_RELAY_UI="));
+        assert_eq!(contents.matches("HIGHLITE_RELAY_UI").count(), 1);
+        assert!(contents.contains("# HIGHLITE_RELAY_UI=true"));
     }
 
     #[test]
@@ -504,6 +530,7 @@ mod tests {
 # operator note
 HIGHLITE_RELAY_READ_TOKEN=read-keep-me
 HIGHLITE_RELAY_INGEST_TOKEN=ingest-keep-me
+HIGHLITE_RELAY_UI=true
 HIGHLITE_RELAY_LANGUAGE=en
 HIGHLITE_RELAY_PARAKEET_MODEL=\"/tmp/model with space.gguf\"
 ";
@@ -515,6 +542,7 @@ HIGHLITE_RELAY_PARAKEET_MODEL=\"/tmp/model with space.gguf\"
         assert_eq!(environment.tokens.ingest, "ingest-keep-me");
         let contents = fs::read_to_string(&paths.env_file).unwrap();
         assert!(contents.contains("# operator note"));
+        assert!(!contents.contains("HIGHLITE_RELAY_UI"));
         assert!(contents.contains("HIGHLITE_RELAY_LANGUAGE=en"));
         assert!(contents.contains("HIGHLITE_RELAY_BIND=127.0.0.1:40123"));
         assert!(contents.contains("HIGHLITE_CONFIG_DIR="));

@@ -72,6 +72,19 @@ describe('Better Auth options', () => {
     ).toEqual(expect.arrayContaining(['key', 'lastRequest']));
   });
 
+  test('delegates admin and owner grant rules to Better Auth', () => {
+    const config = options();
+    const organizationPlugin = config.plugins.find(
+      (plugin: { id: string }) => plugin.id === 'organization',
+    );
+
+    // The installed organization plugin lets owners and admins invite admins
+    // and update member/admin roles, while protecting the owner role natively.
+    // Keep this app free of a second, narrower grant hook.
+    expect(organizationPlugin.options.organizationHooks).toBeUndefined();
+    expect(config.hooks).toBeUndefined();
+  });
+
   test('HTTP auth routes fail closed when SITE_URL is missing or invalid', async () => {
     vi.stubEnv('SITE_URL', '');
     const missing = createHttpAuth({} as never);

@@ -12,20 +12,24 @@ unscoped Atlassian API token with access to the site. Jira Data Center and scope
 gateway URLs are not supported in this first slice. The account needs Browse projects
 and Create issues permissions for the destination project.
 
-## Set up in the UI
+## Configure the recipe
 
-1. Open **Recipes** in a loopback-bound relay started with `--ui`. Setup and later
-   edits both use four short steps: **Connect**, **Destination**, **Instructions**,
-   and **Activate**. Jira issue is currently the only built-in recipe.
+The relay serves no web UI. Configure this recipe with the native macOS recipe editor, or
+directly through the relay's loopback HTTP routes below. Saving configuration requires the
+read token and a loopback bind. Setup and later edits cover four parts: connection,
+destination, instructions, and activation. Jira issue is currently the only built-in recipe.
+
+1. Read the current settings with `GET /v1/recipes/jira-issue`. The response is
+   credential-free and includes `hasApiToken`; it never returns the token.
 2. Enter your Jira site origin (for example `https://team.atlassian.net`), account
-   email, and API token, then choose **Test connection**. Highlite verifies the account
-   and loads projects where it can create issues. On the next step, choose a project
-   and issue type by name—no ID lookup is needed. Subtasks are excluded because this
-   recipe does not supply a parent issue. **Back** preserves your entries. Navigation
-   does not save configuration; connection testing and dropdown loading make read-only
-   Jira requests, never create an issue, and never send capture data.
-3. Check the default AI connection shown with the instructions. Configure one under
-   **Providers** if needed, and select it as the default.
+   email, and API token, then test with `POST /v1/recipes/jira-issue/connection`. Highlite
+   verifies the account and loads projects where it can create issues. Load issue types
+   with `POST /v1/recipes/jira-issue/issue-types`, choosing a project. Projects and issue
+   types are chosen by name—no ID lookup is needed. Subtasks are excluded because this
+   recipe does not supply a parent issue. Testing and discovery make read-only Jira
+   requests, never create an issue, and never send capture data.
+3. Check the default AI connection shown with the instructions. Configure one with the
+   provider CLI or loopback provider routes and select it as the default.
 4. Write the custom analysis prompt, or use the example as a starting point:
 
    > Focus on user-facing defects in the checkout flow. Include reproduction steps,
@@ -48,33 +52,32 @@ and Create issues permissions for the destination project.
    five PNGs (the contact sheet and/or individual keyframes) in the draft. The relay
    uploads only those allowlisted files, after the issue has been created. Custom prompt
    text cannot enable attachments when this setting is off.
-8. Review the outcome and data-sharing summary, choose **Enable this recipe**, and
-   optionally enable **Automatically draft new sessions**, then choose **Save recipe**.
-   Automatic drafting starts the flow when a new session compiles; with it off, you
-   can still start the flow manually for any ready session. Image sharing with the AI
-   provider is a separate opt-in and is off by default.
+8. Review the outcome and data-sharing summary, then save with
+   `POST /v1/recipes/jira-issue` using `{settings, apiToken?}`. Enable the recipe and
+   optionally enable automatic drafting in the same settings. Automatic drafting starts
+   the flow when a new session compiles; with it off, you can still start the flow manually
+   for any ready session. Image sharing with the AI provider is a separate opt-in and is
+   off by default.
 
-After the first save, **Recipes** keeps the same step-by-step editing experience.
-Reopening the page requires testing the saved connection again before continuing.
-A blank token uses the saved credential only for the same site and account. Changing
-the URL, email, or token invalidates loaded choices and requires another test. All
+After the first save, reopen the settings with the same `GET` route and edit them together
+with `POST`. Re-testing the saved connection is required before discovery continues in a new
+session. A blank token uses the saved credential only for the same site and account.
+Changing the URL, email, or token invalidates loaded choices and requires another test. All
 changes are saved together; saving does not generate a draft or publish an issue.
 
-**Sessions**, **Recipes**, and **Providers** are separate screens in the main
-navigation. You can visit Providers from the instructions step and return without
-losing your recipe entries. Use Sessions to review generated drafts; recipe setup
-does not share that screen.
+Use `GET /v1/sessions/{id}/recipes/jira-issue` (and the draft/publish routes below) to
+review generated drafts. Recipe configuration does not share the session read routes.
 
-The dropdowns use Jira's paginated project search and create-issue type metadata.
+The discovery routes use Jira's paginated project search and create-issue type metadata.
 Projects and issue types depend on the account's permissions. Empty lists and load
-failures are shown explicitly; failed issue-type loading can be retried. A successful
+failures are returned explicitly; failed issue-type loading can be retried. A successful
 connection test confirms account access and available destinations, **not** that every
 required project-specific field has been supplied. Custom fields still use the optional
-**Advanced · extra Jira fields** JSON mapping on the destination step; they are not
-automatically discovered in this slice.
+**extra Jira fields** JSON mapping in the destination settings; they are not automatically
+discovered in this slice.
 
 Saving stores configuration; it does not perform another Jira request or create an issue.
-API tokens are never retrieved by the UI. A blank token on edit preserves the saved
+API tokens are never returned by `GET`. A blank token on update preserves the saved
 token only for the same site and account email; changing either requires a new token.
 
 ## Publication modes
@@ -83,14 +86,15 @@ Newly compiled sessions queue drafts without delaying ingestion for the model's
 response. Automatic drafting is opt-in and does not backfill historical sessions.
 Repeated uploads of an already compiled session do not generate another draft.
 
-Select a session to see its **Jira issue** section. Existing sessions can use the
-generation button manually. The publication mode chosen when the draft was generated
-is shown with the destination and provider/model.
+Read a session's run with `GET /v1/sessions/{id}/recipes/jira-issue`. Existing sessions can use
+the generation route manually. The publication mode chosen when the draft was generated
+is returned with the destination and provider/model.
 
 - **Review first** stops at `draft`. Review the summary and description, adjust the
-  selected attachment images, edit as necessary, save the changes, then choose
-  **Publish to Jira** and confirm. Draft edits and approvals carry a revision so a stale
-  tab cannot publish changed content.
+  selected attachment images, edit as necessary, save the changes with `POST
+  /v1/sessions/{id}/recipes/jira-issue/draft`, then publish with `POST
+  /v1/sessions/{id}/recipes/jira-issue/publish` and the current revision. Draft edits and
+  approvals carry a revision so a stale client cannot publish changed content.
 - **Publish automatically** posts the validated draft immediately. There is no review
   step, so treat this as a deliberate automation setting rather than a convenience
   default. The issue uses the destination captured in that run's settings; later
@@ -101,7 +105,8 @@ The result includes the Jira issue key and a link to the issue. Description text
 converted deterministically to Atlassian Document Format paragraphs, not interpreted
 as HTML or executed as markup. When attachment sharing is enabled and the draft selects
 images, Highlite first creates the issue, records that result, and then uploads the
-selected PNGs one at a time. Per-file upload results are shown in Sessions. A rejected
+selected PNGs one at a time. Per-file upload results are returned on the session's recipe
+run. A rejected
 or timed-out upload does not change the issue key, delete the issue, or cause a duplicate
 issue or an automatic upload retry.
 
@@ -259,10 +264,10 @@ and `nextPage` URLs are never followed. Errors omit upstream response bodies and
 modes, prompt/provider resolution, output validation, review revisions, one-time
 publication, Jira formatting, credential redaction, ambiguous failures, attachment
 consent and allowlists, multipart uploads, and attachment failures after issue creation.
-`pnpm test:recipes` drives the actual relay UI in Chromium against local fake AI/Jira
-endpoints—no live credentials or paid model calls are needed. Real Jira tenant
-configuration, site attachment limits, and model compatibility still need verification
-with your own connections.
+The recipe HTTP routes are exercised with local fake AI and Jira services; no live
+credentials or paid model calls are needed. Real Jira tenant configuration, site
+attachment limits, and model compatibility still need verification with your own
+connections.
 
 Protocol references:
 

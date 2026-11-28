@@ -51,8 +51,8 @@ export function VerifyEmailPage({ invitationId, errorCode }: VerifyEmailPageProp
       title={verified ? 'Email verified' : 'Verify your email'}
       description={
         safeInvitationId
-          ? 'Verification is required before a workspace invitation can be accepted.'
-          : 'A verified address is required before opening workspace data.'
+          ? 'Confirm your email to accept the workspace invitation.'
+          : 'Confirm your email to continue.'
       }
     >
       {safeErrorCode ? (
@@ -86,7 +86,7 @@ export function VerifyEmailPage({ invitationId, errorCode }: VerifyEmailPageProp
           <CardContent>
             <Button type="button" className="w-full" onClick={continueToPortal}>
               <ArrowRight aria-hidden="true" className="size-4" />
-              {safeInvitationId ? 'Continue to invitation' : 'Open the portal'}
+              {safeInvitationId ? 'Continue to invitation' : 'Continue'}
             </Button>
           </CardContent>
         </Card>
@@ -104,7 +104,7 @@ export function VerifyEmailPage({ invitationId, errorCode }: VerifyEmailPageProp
             <CardDescription>
               {safeErrorCode
                 ? 'That verification link could not be used. Sign in and resend a fresh one.'
-                : 'If you just opened the verification link, your address is confirmed. Sign in to continue.'}
+                : 'If you just verified your address, sign in to continue.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
@@ -122,17 +122,6 @@ export function VerifyEmailPage({ invitationId, errorCode }: VerifyEmailPageProp
           </CardContent>
         </Card>
       )}
-
-      <p className="mt-4 text-center text-xs text-muted-foreground">
-        Need a new link?{' '}
-        <Link
-          to="/sign-in"
-          search={safeInvitationId ? { invitationId: safeInvitationId } : {}}
-          className="font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
-        >
-          Sign in and resend
-        </Link>
-      </p>
     </AuthShell>
   );
 }

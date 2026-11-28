@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { ArrowRight, KeyRound, LoaderCircle, LogIn } from 'lucide-react';
+import { ArrowRight, KeyRound, LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 
@@ -98,8 +98,8 @@ export function SignInPage({ invitationId }: SignInPageProps) {
       title={safeInvitationId ? 'Sign in to join the workspace' : 'Sign in'}
       description={
         safeInvitationId
-          ? 'Use the address that received the invitation. We’ll return you to the acceptance page next.'
-          : 'Use your email and password to open your Highlite workspaces.'
+          ? 'Use the email that received the invitation. We’ll return you to the acceptance page next.'
+          : 'Sign in to your Highlite workspace.'
       }
     >
       {safeInvitationId ? (
@@ -130,7 +130,7 @@ export function SignInPage({ invitationId }: SignInPageProps) {
               }}
             >
               <ArrowRight aria-hidden="true" className="size-4" />
-              {safeInvitationId ? 'Continue to invitation' : 'Open the portal'}
+              {safeInvitationId ? 'Continue to invitation' : 'Continue'}
             </Button>
             <Button asChild variant="outline">
               <Link to="/">Back to home</Link>
@@ -142,18 +142,10 @@ export function SignInPage({ invitationId }: SignInPageProps) {
           email={normalizeEmail(email)}
           invitationId={safeInvitationId}
           showSignOut={false}
-          description="Sign-in needs a verified address. Open the link we emailed you, or request another."
+          description="Open the verification link we emailed you, or request another."
         />
       ) : (
         <Card className="gap-5">
-          <CardHeader className="gap-2">
-            <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
-              <LogIn aria-hidden="true" className="size-5" />
-            </div>
-            <CardTitle className="font-serif text-xl">Welcome back</CardTitle>
-            <CardDescription>Enter the credentials for your Highlite account.</CardDescription>
-          </CardHeader>
-
           <CardContent>
             <form className="space-y-4" onSubmit={handleSubmit} noValidate>
               <div className="space-y-2">

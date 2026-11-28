@@ -3,13 +3,12 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatePanel } from '@/components/portal/state-panel';
 import { Separator } from '@/components/ui/separator';
 import { authErrorMessage } from '@/features/auth/auth-errors';
-import { Eyebrow, MarkerUnderline } from '@/features/portal/brand';
+import { MarkerUnderline } from '@/features/portal/brand';
 import { workspaceRoleLabel } from '@/features/workspaces/roles';
 import { useWorkspaceSession } from '@/features/workspaces/use-workspace-session';
 import type { WorkspaceOrganization } from '@/features/workspaces/use-workspace-session';
@@ -101,13 +100,11 @@ export function WorkspaceOnboarding() {
   return (
     <div className="mx-auto max-w-4xl">
       <div className="max-w-2xl">
-        <Eyebrow>Workspace setup</Eyebrow>
-        <h1 className="mt-3 font-serif text-3xl font-semibold tracking-tight text-balance text-foreground sm:text-4xl">
-          <MarkerUnderline>Give your embeds a home.</MarkerUnderline>
+        <h1 className="font-serif text-3xl font-semibold tracking-tight text-balance text-foreground sm:text-4xl">
+          <MarkerUnderline>Create or join a workspace.</MarkerUnderline>
         </h1>
         <p className="mt-3 text-sm leading-6 text-muted-foreground sm:text-base">
-          A workspace groups your site keys and embed settings for one team. Membership, roles, and
-          invitations are managed by Better Auth Organizations.
+          A workspace holds your sites, embed settings, and team.
         </p>
       </div>
 
@@ -116,17 +113,12 @@ export function WorkspaceOnboarding() {
 
         <Card className="gap-5">
           <CardHeader className="gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
-                <UserPlus aria-hidden="true" className="size-5" />
-              </div>
-              <Badge variant="outline" className="font-normal">
-                Better Auth
-              </Badge>
+            <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
+              <UserPlus aria-hidden="true" className="size-5" />
             </div>
             <CardTitle className="font-serif text-xl">Join an existing team</CardTitle>
             <CardDescription>
-              Pick a workspace you already belong to, or accept a pending invitation.
+              Pick a workspace you already belong to, or open a pending invitation.
             </CardDescription>
           </CardHeader>
 
@@ -175,7 +167,7 @@ export function WorkspaceOnboarding() {
               <StatePanel
                 compact
                 tone="dashed"
-                title="No other workspaces are linked to this account yet."
+                title="No workspaces yet"
                 description="Create one, or ask an admin for an invitation."
               />
             )}
@@ -200,9 +192,7 @@ export function WorkspaceOnboarding() {
               ) : invitationsError ? (
                 <p className="text-xs leading-5 text-destructive">{invitationsError}</p>
               ) : invitations.length === 0 ? (
-                <p className="text-xs leading-5 text-muted-foreground">
-                  No pending invitations for this address.
-                </p>
+                <p className="text-xs leading-5 text-muted-foreground">No pending invitations.</p>
               ) : (
                 <ul className="space-y-2">
                   {invitations.map((invitation) => (

@@ -142,7 +142,7 @@ describe('fetchEmbedConfig', () => {
 
 describe('bootstrapEmbed', () => {
   const script = {
-    src: 'https://portal.example.com/embed/v1.js',
+    src: 'https://portal.example.com/embed/v2.js',
     dataset: { highliteKey: KEY },
   };
 
@@ -175,7 +175,7 @@ describe('bootstrapEmbed', () => {
 
     await expect(
       bootstrapEmbed(
-        { src: 'http://192.168.1.10:3000/embed/v1.js', dataset: { highliteKey: KEY } },
+        { src: 'http://192.168.1.10:3000/embed/v2.js', dataset: { highliteKey: KEY } },
         { fetchConfig, createCapture, warn },
       ),
     ).resolves.toBeNull();
@@ -192,7 +192,7 @@ describe('bootstrapEmbed', () => {
 
     await expect(
       bootstrapEmbed(
-        { src: 'https://portal.example.com/embed/v1.js', dataset: { highliteKey: 'bad' } },
+        { src: 'https://portal.example.com/embed/v2.js', dataset: { highliteKey: 'bad' } },
         { fetchConfig: vi.fn(), createCapture, warn },
       ),
     ).resolves.toBeNull();
@@ -249,7 +249,7 @@ describe('bootstrapEmbed', () => {
     expect(createCapture.mock.calls[0]![0].capture?.formValues).toBe(false);
   });
 
-  it('does not attach a processor for the v1 raw runtime', async () => {
+  it('does not attach a processor unless one is supplied', async () => {
     const fake = createFakeController();
     const createCapture = vi.fn((options: HighliteOptions) => {
       void options;
@@ -264,6 +264,51 @@ describe('bootstrapEmbed', () => {
     expect(createCapture.mock.calls[0]![0].processor).toBeUndefined();
   });
 
+  it('injects a validated v2 relay and always disables automatic upload', async () => {
+    const fake = createFakeController();
+    const createCapture = vi.fn((options: HighliteOptions) => {
+      void options;
+      return fake.controller;
+    });
+    const relay = {
+      endpoint: 'https://relay.example.com/v2/sessions',
+      token: 'ingest-secret',
+      autoUpload: true,
+    };
+
+    await bootstrapEmbed(
+      { src: 'https://portal.example.com/embed/v2.js', dataset: { highliteKey: KEY } },
+      {
+        fetchConfig: vi.fn(async () => ({ metadata: {} })),
+        createCapture,
+        relay,
+      },
+    );
+
+    expect(createCapture).toHaveBeenCalledTimes(1);
+    expect(createCapture.mock.calls[0]![0].relay).toEqual({
+      endpoint: 'https://relay.example.com/v2/sessions',
+      token: 'ingest-secret',
+      autoUpload: false,
+    });
+  });
+
+  it('leaves a start without a relay', async () => {
+    const fake = createFakeController();
+    const createCapture = vi.fn((options: HighliteOptions) => {
+      void options;
+      return fake.controller;
+    });
+
+    await bootstrapEmbed(script, {
+      fetchConfig: vi.fn(async () => ({ metadata: {} })),
+      createCapture,
+    });
+
+    expect(createCapture).toHaveBeenCalledTimes(1);
+    expect(createCapture.mock.calls[0]![0].relay).toBeUndefined();
+  });
+
   it('honors an explicit microphone opt-in attribute', async () => {
     const fake = createFakeController();
     const createCapture = vi.fn((options: HighliteOptions) => {
@@ -271,7 +316,7 @@ describe('bootstrapEmbed', () => {
       return fake.controller;
     });
     const optedInScript = {
-      src: 'https://portal.example.com/embed/v1.js',
+      src: 'https://portal.example.com/embed/v2.js',
       dataset: { highliteKey: KEY },
       getAttribute: (name: string) => (name === 'data-highlite-microphone' ? 'true' : null),
     };
@@ -298,10 +343,10 @@ describe('script parsing', () => {
   });
 
   it('derives the portal origin from the script source', () => {
-    expect(readEmbedPortalOrigin({ src: 'https://portal.example.com/embed/v1.js' })).toBe(
+    expect(readEmbedPortalOrigin({ src: 'https://portal.example.com/embed/v2.js' })).toBe(
       'https://portal.example.com',
     );
-    expect(readEmbedPortalOrigin({ src: 'http://localhost:3000/embed/v1.js' })).toBe(
+    expect(readEmbedPortalOrigin({ src: 'http://localhost:3000/embed/v2.js' })).toBe(
       'http://localhost:3000',
     );
     expect(readEmbedPortalOrigin({})).toBeNull();
@@ -488,21 +533,21 @@ describe('startEmbedRuntime', () => {
     };
   }
 
-  it('lets only one concurrent v1/v2 start claim the document', async () => {
+  it('lets only one concurrent start claim the document', async () => {
     const scope: EmbedRuntimeScope = {};
-    const v1 = createDeps();
-    const v2 = createDeps();
+    const first = createDeps();
+    const second = createDeps();
 
     const results = await Promise.all([
-      startEmbedRuntime({ scope, script: startupScript, deps: v1.deps }),
-      startEmbedRuntime({ scope, script: startupScript, deps: v2.deps }),
+      startEmbedRuntime({ scope, script: startupScript, deps: first.deps }),
+      startEmbedRuntime({ scope, script: startupScript, deps: second.deps }),
     ]);
 
     expect(results.filter((controller) => controller !== null)).toHaveLength(1);
-    expect(v1.fetchConfig.mock.calls.length + v2.fetchConfig.mock.calls.length).toBe(1);
-    expect(v1.createCapture.mock.calls.length + v2.createCapture.mock.calls.length).toBe(1);
+    expect(first.fetchConfig.mock.calls.length + second.fetchConfig.mock.calls.length).toBe(1);
+    expect(first.createCapture.mock.calls.length + second.createCapture.mock.calls.length).toBe(1);
 
-    const winner = v1.createCapture.mock.calls.length === 1 ? v1 : v2;
+    const winner = first.createCapture.mock.calls.length === 1 ? first : second;
     expect(winner.fake.listenerCount('recording-started')).toBe(1);
     expect(winner.fake.listenerCount('processing-complete')).toBe(0);
   });
@@ -608,6 +653,26 @@ describe('startEmbedRuntime', () => {
       startEmbedRuntime({ scope, script: startupScript, deps: second.deps }),
     ).resolves.toBeNull();
     expect(second.createCapture).not.toHaveBeenCalled();
+  });
+
+  it('passes a configured relay through the shared runtime without auto-upload', async () => {
+    const scope: EmbedRuntimeScope = {};
+    const first = createDeps({
+      relay: {
+        endpoint: 'https://relay.example.com/v2/sessions',
+        token: 'ingest-secret',
+        autoUpload: true,
+      },
+    });
+
+    await startEmbedRuntime({ scope, script: startupScript, deps: first.deps });
+
+    expect(first.createCapture).toHaveBeenCalledTimes(1);
+    expect(first.createCapture.mock.calls[0]![0].relay).toEqual({
+      endpoint: 'https://relay.example.com/v2/sessions',
+      token: 'ingest-secret',
+      autoUpload: false,
+    });
   });
 
   it('invokes the controller callback exactly once for the winning start', async () => {

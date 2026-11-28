@@ -1,7 +1,6 @@
 import { Highlighter, Plus } from 'lucide-react';
 
 import { EmptyState } from '@/components/portal/state-panel';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmbedCard } from '@/features/embeds/embed-card';
 import type { EmbedSummary } from '@/features/embeds/types';
@@ -27,7 +26,7 @@ export function EmbedList({
         icon={Highlighter}
         titleAs="h2"
         title="No sites yet"
-        description="Register the first origin where your team wants the recorder. Each site gets its own publishable key and install snippet."
+        description="Register the first origin that should load the recorder. Each site gets its own publishable key and install snippet."
         action={
           isAdmin ? (
             <Button asChild variant="outline" size="sm">
@@ -55,13 +54,5 @@ export function EmbedList({
         />
       ))}
     </div>
-  );
-}
-
-export function EmbedCountBadge({ count }: { count: number }) {
-  return (
-    <Badge variant="secondary" className="font-normal">
-      {count} {count === 1 ? 'site' : 'sites'}
-    </Badge>
   );
 }

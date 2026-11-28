@@ -26,7 +26,7 @@ export function EmailVerificationPanel({
   email,
   invitationId,
   title = 'Verify your email address',
-  description = 'Open the verification link we emailed you. Captures and workspace data stay hidden until your address is verified.',
+  description = 'Open the link we emailed you to verify your address.',
   showSignOut = true,
 }: EmailVerificationPanelProps) {
   const [pending, setPending] = useState(false);
@@ -78,9 +78,7 @@ export function EmailVerificationPanel({
           <Alert variant="success">
             <MailCheck aria-hidden="true" />
             <AlertTitle>Verification email sent</AlertTitle>
-            <AlertDescription>
-              Check your inbox and spam folder. The link expires; request another if needed.
-            </AlertDescription>
+            <AlertDescription>Check your inbox and spam folder.</AlertDescription>
           </Alert>
         ) : null}
 

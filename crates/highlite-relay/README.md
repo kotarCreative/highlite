@@ -1,8 +1,27 @@
 # highlite-relay (Rust)
 
-Authenticated relay that accepts a Highlite session ZIP, compiles it with the canonical
-compiler, and stores a downloadable agent bundle. The SDK can post the archive
-automatically after `stop()`.
+Authenticated relay with two capture paths. The **v2** path accepts an approved,
+browser-compiled ZIP, stores it verbatim in a separate `v2/` data namespace, and serves it to
+authenticated read clients without recompiling, re-rendering, or transcribing it. The
+**v1 compatibility** path accepts a raw session ZIP, compiles it with the canonical compiler,
+and stores a downloadable agent bundle; existing SDK and native clients keep that behavior
+unchanged.
+
+There is no relay in a v2 embed by default. A site opts in with
+`data-highlite-relay-endpoint` targeting `/v2/sessions`, sends only after an explicit review
+action, and receives only `{ sessionId, status: 'ready' }`. The stored ZIP is the browser's
+output, not proof that the canonical compiler produced it.
+
+A workspace can review stored v2 sessions through the portal's authenticated, read-only
+Sessions view. That view is a server-side read client for one dedicated relay per deployment:
+the portal Worker holds the read token, revalidates Better Auth membership on every request,
+and never exposes the token or a direct read link to the browser. The relay itself still
+serves no HTML UI or dashboard, and the portal view is not multi-tenant.
+
+The v2 routes below are the implemented route contract, backed by the route tests in
+`reviewed_sessions.rs`. Those tests cover stored bytes, authorization, status codes, frames,
+comments, and v1 isolation; they are not an end-to-end browser-to-relay verification. See
+[Verification](#verification).
 
 ## Run
 
@@ -25,9 +44,30 @@ pnpm relay -- --env-file ./relay.env
 variables override the file, and the `--bind` / `--data-dir` command-line overrides take
 precedence over both. `HIGHLITE_RELAY_ENV_FILE` can provide a default path.
 
+The relay has no HTML UI and no `--ui` flag or `HIGHLITE_RELAY_UI` setting. Startup prints
+the listener address and data directory, never a token or tokenized URL. Session review is an
+authenticated HTTP read, or the portal's authenticated Sessions view when that deployment
+configures its gateway; see [Local access and hosting](#local-access-and-hosting).
+
 The config file is ordinary dotenv syntax. See
 [`relay.env.example`](relay.env.example) for every supported setting, including limits,
-webhooks, and optional relay-side transcription.
+v1 webhooks, and optional v1 relay-side transcription.
+
+V2 compiled-capture ingest uses the relay's existing ingest credentials:
+`HIGHLITE_RELAY_INGEST_TOKEN` authorizes both `/v1/sessions` and `/v2/sessions`, so there is no
+second ingest setting or token to provision. Reads use `HIGHLITE_RELAY_READ_TOKEN`; keep the
+two roles separate, because v2 reads reject a read token whose value also appears in the
+ingest list. The v2 path uses the same listener, data directory, Host/Origin allowlists, and
+upload size bound, but its sessions live under the separate `v2/` namespace and are never
+compiled, transcribed, or run through recipes, providers, pipelines, or webhooks.
+
+A relay used by the portal Sessions view must be dedicated to that one workspace. The portal
+pins its relay endpoint, read token, and Better Auth organization server-side; do not share
+one relay's `v2/` data between workspaces or treat a session's source label as a tenant
+boundary. The relay read token stays server-side in the portal Worker and is never part of
+the embed or browser request. The gateway streams list, detail, frame, and bundle reads with
+`no-store`, revalidates membership on every request, and writes none of that data to portal
+storage.
 
 ```sh
 # A production deployment can layer a base file with a secret file.
@@ -36,8 +76,11 @@ highlite-relay --env-file ./relay.env --env-file /run/secrets/highlite-relay.env
 
 ## Compiler settings
 
-The relay passes env-backed options into `compile_capture` and `write_bundle`. Unset
-values keep the compiler's normal behavior.
+These settings apply only to the v1 `/v1/sessions` compatibility path, which compiles a raw
+upload. The v2 route never invokes the compiler, transcriber, frame renderer, or bundle
+writer, so these values do not affect v2 storage or downloads. The relay passes env-backed
+options into `compile_capture` and `write_bundle`. Unset values keep the compiler's normal
+behavior.
 
 | Env var                              | Default                    | Effect                         |
 | ------------------------------------ | -------------------------- | ------------------------------ |
@@ -58,72 +101,167 @@ manifest's creation time.
 
 ## Endpoints
 
+### V2 browser-compiled sessions
+
+| Method | Path                           | Auth   | Purpose                                 |
+| ------ | ------------------------------ | ------ | --------------------------------------- |
+| POST   | `/v2/sessions`                 | ingest | Store an approved compiled ZIP verbatim |
+| GET    | `/v2/sessions`                 | read   | List v2 sessions                        |
+| GET    | `/v2/sessions/{id}`            | read   | Stored metadata, source, and comments   |
+| GET    | `/v2/sessions/{id}/bundle.zip` | read   | Download the exact stored ZIP           |
+| GET    | `/v2/sessions/{id}/frames/{n}` | read   | Read frame `n` (1-based) as a PNG       |
+
+The v2 list, detail, bundle, and frame routes require the read token **and** the exact
+`Origin`/`Host` checks. The embed never receives a read link or calls them. The frame route
+accepts only a positive decimal `n` up to the session's frame count, returns `image/png` with
+`no-store` and `nosniff`, and returns `404` for zero, a non-number, an out-of-range index, or a
+missing session. Names are never used to locate a frame.
+
+```sh
+curl -X POST http://127.0.0.1:8787/v2/sessions \
+  -H "Authorization: Bearer $HIGHLITE_RELAY_INGEST_TOKEN" \
+  -H "Content-Type: application/zip" \
+  --data-binary @highlite-session-compiled.zip
+
+curl -H "Authorization: Bearer $HIGHLITE_RELAY_READ_TOKEN" \
+  http://127.0.0.1:8787/v2/sessions/<session-id>
+
+curl -H "Authorization: Bearer $HIGHLITE_RELAY_READ_TOKEN" \
+  -o highlite-session-compiled.zip \
+  http://127.0.0.1:8787/v2/sessions/<session-id>/bundle.zip
+```
+
+A successful first v2 POST returns `201 Created` with exactly:
+
+```json
+{ "sessionId": "…", "status": "ready" }
+```
+
+It returns no summary, status URL, bundle URL, frame list, comments, or credentials. A
+duplicate POST for an already published session id returns `200 OK` with the same two fields
+and keeps the first stored ZIP and comments; concurrent duplicates converge on one first
+session. Wrong content types, malformed archives, or failed validation return a `4xx` before
+anything is published. The relay stores the request bytes verbatim and does not compile,
+re-render, transcribe, or rewrite them, so status is `ready` at ingest.
+
+A v2 ZIP may contain one optional `comments.txt` at its root. The relay accepts it only when
+it is valid UTF-8 and at most 8 KiB, omits blank or whitespace-only comments, and exposes the
+comments only in the authenticated v2 detail response and the downloadable bundle. V2 lists,
+ingest responses, and webhooks never include them; v2 has no webhook path. The root name is
+reserved for the optional comments entry, so a stored media artifact using that name is
+rejected rather than allowed to collide with it.
+
+The v2 validator also bounds the archive before storing it. The global
+`HIGHLITE_RELAY_MAX_UPLOAD_MB` compressed-body limit (64 MiB by default),
+`HIGHLITE_RELAY_MAX_UNCOMPRESSED_MB` declared-size aggregate (256 MiB), and
+`HIGHLITE_RELAY_MAX_FILES` apply to v2. Inside those aggregates, one `manifest.json`, `web/`
+view, `report.json`, `analysis.json`, or `summary.md` member may be up to 64 MiB, matching the
+browser compiler's compiled-output bound, and one rendered frame may be up to 32 MiB. The
+browser SDK pretty-prints the manifest and views, so the relay does not apply the smaller
+8 MiB compact compile-input bound to those members. The stored summary is clamped to 131,072
+characters (128 Ki), and `comments.txt` keeps its 8 KiB limit. These per-member caps are relay
+constants, not settings. The 24-frame selection and 32 MiB rendered-frame limits are fixed by
+the supported browser compiler, not relay settings.
+
+Large or 4K captures can exceed the default aggregates. Raise
+`HIGHLITE_RELAY_MAX_UPLOAD_MB` and `HIGHLITE_RELAY_MAX_UNCOMPRESSED_MB` together for that
+deployment; the accepted archive size stays bounded by the configured values, and the
+per-member caps still bound each read and allocation. An archive above the configured
+aggregates, or one whose pretty-printed members expand past a per-member cap, is rejected
+rather than stored partially.
+
+### V1 compatibility
+
 | Method | Path                                 | Auth   | Purpose                           |
 | ------ | ------------------------------------ | ------ | --------------------------------- |
 | POST   | `/v1/sessions`                       | ingest | Upload `application/zip` capture  |
 | GET    | `/v1/sessions`                       | read   | List stored sessions              |
-| GET    | `/v1/sessions/{id}`                  | read   | Status, summary, and bundle links |
+| GET    | `/v1/sessions/{id}`                  | read   | Status, summary, comments, links  |
 | GET    | `/v1/sessions/{id}/bundle.zip`       | read   | Download the compiled bundle      |
 | GET    | `/v1/sessions/{id}/runs`             | read   | Pipeline runs for a session       |
 | POST   | `/v1/sessions/{id}/pipelines/{name}` | read   | Start a pipeline run              |
 | GET    | `/v1/pipelines`                      | read   | Configured pipelines              |
 | GET    | `/v1/runs/{id}`                      | read   | Run status, exit code, and output |
-| GET    | `/healthz`                           | none   | Liveness check                    |
-| GET    | `/`                                  | none   | Local sessions UI                 |
+| GET    | `/healthz`                           | none   | Liveness check (shared)           |
+
+`/healthz` is shared by both capture paths. The relay serves no HTML page at `/` and no
+other UI route.
 
 ```sh
 curl -X POST http://127.0.0.1:8787/v1/sessions \
-  -H "Authorization: Bearer $HIGHLITE_INGEST_TOKEN" \
+  -H "Authorization: Bearer $HIGHLITE_RELAY_INGEST_TOKEN" \
   -H "Content-Type: application/zip" \
   --data-binary @highlite-session.zip
 
-curl -H "Authorization: Bearer $HIGHLITE_READ_TOKEN" \
+curl -H "Authorization: Bearer $HIGHLITE_RELAY_READ_TOKEN" \
   http://127.0.0.1:8787/v1/sessions/<session-id>
 
-curl -H "Authorization: Bearer $HIGHLITE_READ_TOKEN" \
+curl -H "Authorization: Bearer $HIGHLITE_RELAY_READ_TOKEN" \
   -o bundle.zip \
   http://127.0.0.1:8787/v1/sessions/<session-id>/bundle.zip
 ```
 
-A successful POST returns the session metadata immediately, or `200` when the same
-session was already compiled. Uploads are compiled synchronously; duplicate concurrent
-uploads for one session return `409`.
+V1 remains the raw-capture path for standalone SDK clients, desktop/native clients, and
+manual raw uploads. The portal no longer serves a browser v1 runtime.
+A successful POST returns the session metadata immediately, or `200` when the same session
+was already compiled. Uploads are compiled synchronously; duplicate concurrent uploads for
+one session return `409`.
 
-## Local sessions UI
+A v1 capture may include one optional `comments.txt` at the ZIP root. The relay accepts it
+only when it is valid UTF-8 and at most 8 KiB, and copies its exact contents into the
+compiled bundle and download ZIP. Blank or whitespace-only comments are omitted. The ingest
+response, session list, and webhook payloads never contain the comments; only the
+authenticated `GET /v1/sessions/{id}` detail response exposes them as `comments`. The name is
+reserved case-insensitively when owner comments are present, so a capture media artifact using
+that name is rejected rather than allowed to collide with the relay-written file. Historical
+captures with such media but no owner comments still compile unchanged, and their detail never
+exposes that media as comments. A duplicate upload that is already ready keeps the first
+successfully compiled session, bundle, and comments.
 
-Serve a single-page session browser at `/` with `--ui` or `HIGHLITE_RELAY_UI=true`:
+V2 reuses the ingest token list for ingest and the read token list for reads; it does not add a
+third credential. A value that is valid for both lists still works for legacy v1 reads, but v2
+reads reject it. Keep ingest and read roles separate, and never give either browser client the
+read token.
 
-```sh
-pnpm relay -- --env-file ./relay.env --ui
-```
+## Local access and hosting
 
-Startup prints a URL with the read token in the fragment:
+The relay serves no HTML UI and has no dashboard route. There is no `--ui` flag,
+`HIGHLITE_RELAY_UI` setting, or `GET /` page, and startup prints the listener address and
+data directory only; it never prints a token or tokenized URL. Review sessions with the
+authenticated read routes, the portal's authenticated Sessions view when its gateway is
+configured, or an existing native client. The macOS app keeps its native Sessions viewer. The
+Linux shell keeps minimal native status and controls, not a relay-served dashboard. The only
+in-repository web Sessions viewer is the portal's read-only v2 view; there is no separate
+viewer app or hosted dashboard, and the relay must not grow one.
 
-```text
-highlite sessions UI: http://127.0.0.1:8787/#token=...
-```
+Browser capture access is limited to ingest. Browsers send an `Origin` header, so set
+`HIGHLITE_RELAY_ALLOWED_ORIGINS` to the exact embedding origins. With no origin allowlist,
+the relay rejects cross-origin browser requests, including ingest; non-browser clients that
+send no `Origin` are unaffected. Set `HIGHLITE_RELAY_ALLOWED_HOSTS` to the exact relay hosts
+(including the port), and serve TLS for any non-loopback bind. Keep the read token
+server-side: the browser embed receives only the ingest token. V2 list, detail, bundle, and
+frame reads require the read token plus the exact `Origin`/`Host` checks; the source label
+or UI state is never an authorization boundary. If the configured read token is also listed
+for ingest, v2 reads return `401` while v1 reads stay usable.
 
-The fragment is never sent to the server; the page moves it into `sessionStorage` and
-clears the address bar. The UI lists sessions newest first, shows page, duration, size,
-and the compiled summary, and runs configured pipelines. Uploads still come from the
-embedded SDK; the UI never accepts file imports.
-
-Recipe setup and later edits use the same compact four-step walkthrough. An explicit
-**Test connection** action checks Jira credentials without saving or creating an issue;
-project and issue-type dropdowns load choices from Jira instead of asking for IDs.
-Sessions, Recipes, and Providers have separate views in the main navigation, so
-configuration forms do not share the session-review screen.
-The framework-free UI shares a central theme and reusable controls; see
-[the relay UI guide](../../docs/relay-ui.md) for its structure and validation workflow.
-
-Same-origin requests from the bundled UI are accepted even when
-`HIGHLITE_RELAY_ALLOWED_ORIGINS` is empty. All other origins still need to be allowlisted.
+Any Sessions viewer must be an authenticated read client: keep the read token in a server-side
+or OS credential store, never give the embed list, detail, bundle, frame, or read-link access,
+and label rows by source if a viewer ever shows v1 and v2 sessions together. The portal
+Sessions view meets this by keeping the read token in Worker code, exposing only authenticated
+same-origin `no-store` reads, and reading only `/v2`. It is single-workspace by deployment: one
+dedicated relay and one Better Auth organization, with no per-session tenant field and no
+promise of isolation between workspaces sharing a relay. The
+[hosted architecture diagram](../../docs/hosted-architecture.svg) is a contextual future
+workflow, not a deployment in this repository or a commitment to a hosted dashboard.
 
 ## AI provider connections
 
+V2 sessions never use provider connections. The following management and recipe behavior is
+v1-only.
+
 Configure provider connections once for future recipes, independently of session
-storage. Both the CLI and local UI read and update the same central config file;
-changes are visible without restarting the relay. This slice stores connections
+storage. Both the CLI and the loopback HTTP routes read and update the same central config
+file; changes are visible without restarting the relay. This slice stores connections
 and a default model/provider. Saving a connection does **not** verify credentials;
 the Jira recipe uses the selected connection when generating a draft.
 
@@ -161,18 +299,15 @@ The first connection becomes the default automatically; use `--default` while
 connecting, or `providers default <id>`, to change it. Removing the default leaves
 no default rather than silently selecting another provider.
 
-### UI
-
-Start a **loopback-bound** relay with `--ui`, authenticate with its read token, and
-open **Providers** in the header. Add or edit a connection, replace its key, choose
-the default, or disconnect it. Editing never retrieves a saved key: a blank key
-preserves it only for the same provider kind and endpoint. API keys are cleared from
-the form on submission, leaving Providers, and sign-out; they are never placed in
-browser storage.
+### HTTP
 
 Provider HTTP routes require the read token, like local pipeline execution. Treat
 that token as local administrative access. HTTP provider management is disabled for
-non-loopback binds, and ingest tokens cannot manage providers.
+non-loopback binds, and ingest tokens cannot manage providers. Add or edit a connection,
+replace its key, choose the default, or disconnect it. Editing never retrieves a saved key:
+a blank key preserves it only for the same provider kind and endpoint. Never put an API key
+in a URL; send it in the JSON body over loopback. The native macOS app's **Providers**
+screen uses these routes.
 
 | Method | Path                            | Purpose                                                               |
 | ------ | ------------------------------- | --------------------------------------------------------------------- |
@@ -199,29 +334,30 @@ secrets. Keep it out of source control and protect backups. On Unix, the folder 
 be private (`0700`) and files private (`0600`); Highlite creates them with these modes
 and refuses existing files/folders with broader permissions. On Windows, restrict
 the folder's ACL to the relay account. Writes use atomic replacement and a
-cross-process lock so concurrent CLI/UI updates do not overwrite each other.
+cross-process lock so concurrent CLI/HTTP updates do not overwrite each other.
 Malformed or unsupported config files are not overwritten. Credentials are not
 included in capture bundles, provider HTTP responses, or provider CLI output.
 
 ## Jira issue recipe
 
-The built-in `jira-issue` recipe analyzes compiled sessions with a custom prompt and
-the default AI provider and can automatically draft issues for new sessions. Choose
-**Review first** to edit and approve the draft, or **Publish automatically** to create
-the Jira Cloud issue without review. Configure it from **Recipes** in the local UI; no
-shell pipeline is required. It is disabled by default. Jira credentials live in the
-private central config folder, separate from captured sessions and run output. AI image
-sharing and Jira attachment uploads are separate opt-ins; attachment source files are
-resolved from a server-owned allowlist of capture PNGs. Ambiguous issue-creation and
-attachment-upload failures are never automatically retried.
+The built-in `jira-issue` recipe is v1-only. It analyzes v1 compiled sessions with a custom
+prompt and the default AI provider and can automatically draft issues for new sessions.
+Choose **Review first** to edit and approve the draft, or **Publish automatically** to create
+the Jira Cloud issue without review. V2 sessions never start it and are not eligible input.
+Configure it through the loopback HTTP routes or the native macOS recipe editor; no shell
+pipeline is required. It is disabled by default. Jira credentials live in the private central
+config folder, separate from captured sessions and run output. AI image sharing and Jira attachment uploads are separate opt-ins;
+attachment source files are resolved from a server-owned allowlist of capture PNGs. Ambiguous
+issue-creation and attachment-upload failures are never automatically retried.
 
 See [the Jira recipe guide](../../docs/jira-recipe.md) for setup, HTTP endpoints,
 credentials, supported models, data sharing, and recovery behavior.
 
 ## Pipelines
 
-Pipelines are trusted local commands attached to a compiled session. They are disabled by
-default. Enable them with a loopback bind:
+Pipelines are trusted local commands attached to a v1 compiled session. They are disabled by
+default, are never offered for v2 sessions, and never receive a v2 stored ZIP or its
+metadata. Enable them with a loopback bind:
 
 ```sh
 HIGHLITE_RELAY_ALLOW_PIPELINES=true
@@ -280,7 +416,27 @@ and stdout/stderr (each truncated to 64 KiB). Runs queue up to the configured
 concurrency. Anything holding the read token can start a pipeline, so keep the relay
 local.
 
-## Consuming compiled sessions
+## Consuming sessions
+
+### V2 browser-compiled sessions
+
+The browser only needs the ingest token. Keep the read token on a trusted backend, such as a
+read service or the portal's Sessions gateway:
+
+1. The browser's explicit Send receives `{ sessionId, status: 'ready' }`. Forward the
+   `sessionId` to your backend, or let the backend read it from the v2 data namespace.
+2. The backend calls `GET /v2/sessions/{id}` with `Authorization: Bearer $READ_TOKEN` and the
+   operator's origin/host checks. The response carries the stored metadata, source, and
+   comments; it does not recompile anything.
+3. The backend calls `GET /v2/sessions/{id}/bundle.zip` with the same read token and receives
+   the exact approved ZIP bytes the browser uploaded.
+
+The v2 ZIP is the browser's compiled evidence. Its contents depend on the browser bundle and
+may include `manifest.json`, `summary.md`, `report.json`, `analysis.json`, selected frames,
+media, and optional `comments.txt`; the relay does not guarantee `bundle.json`, `scrawl.json`,
+or `contact-sheet.png`. Treat it as stored evidence, not as compiler attestation.
+
+### V1 compatibility sessions
 
 The browser only needs the ingest token. Keep the read token on a trusted backend:
 
@@ -292,7 +448,7 @@ The browser only needs the ingest token. Keep the read token on a trusted backen
 3. The backend calls `GET /v1/sessions/{id}/bundle.zip` with the same read token and
    unpacks the bundle.
 
-The ZIP contains the same agent bundle the CLI writes:
+The v1 ZIP contains the same agent bundle the CLI writes:
 
 ```text
 summary.md          paste-ready actions, narration, environment and limitations
@@ -302,6 +458,7 @@ scrawl.json         Scrawl v1 subset
 analysis.json       capture analysis and warnings
 manifest.json       compiled manifest
 contact-sheet.png   selected keyframes in one image
+comments.txt        optional verbatim owner comments from the capture root
 frames/frame-*.png  cropped frames with annotations burned in
 audio.*             narration, when present
 ```
@@ -310,10 +467,12 @@ An agent or worker should generally start with `summary.md` (human/LLM context) 
 load `report.json` (ordered observed actions) or `bundle.json` (all structured facts), plus
 the referenced frames and audio as needed.
 
-The relay also has an optional webhook, so a consumer can be notified when a session is
-compiled instead of polling.
+The relay also has an optional v1 webhook, so a consumer can be notified when a v1 session is
+compiled instead of polling. V2 sessions never emit webhooks.
 
 ## Webhooks
+
+Webhooks are v1-only.
 
 Configure a consumer endpoint and a signing secret in the env file:
 
@@ -398,7 +557,12 @@ responses, with exponential backoff. Delivery state is stored in
 deliveries are resumed when the relay restarts. Webhook delivery is asynchronous, so the
 upload response does not wait for the consumer.
 
-## SDK configuration
+## SDK configuration (v1 and native clients)
+
+The SDK relay configuration below targets the v1 `/v1/sessions` compatibility path and is
+unchanged for existing SDK and native clients. The portal's v2 embed does not use
+`relay.autoUpload`; its review Send posts an approved compiled ZIP to `/v2/sessions` only
+after an explicit user action.
 
 ```ts
 const capture = createHighlite({
@@ -416,28 +580,49 @@ unreachable, and emits `relay-failed`. Successful uploads emit `relay-uploaded`.
 The ingest token is visible to the browser. Treat it as a scoped capability, not a
 server secret: serve the relay over HTTPS, put it behind a reverse proxy with its own
 rate limits/WAF, rotate the token, and configure `HIGHLITE_RELAY_ALLOWED_ORIGINS` and
-`HIGHLITE_RELAY_ALLOWED_HOSTS` for the exact frontend and relay hostnames. Keep the read token on the
-server side; the browser does not need it.
+`HIGHLITE_RELAY_ALLOWED_HOSTS` for the exact frontend and relay hostnames. Keep the read
+token on the server side; the browser does not need it. V1 and v2 ingest share this ingest
+role by design, while v2 reads require a read token that is not also an ingest value. Never
+put the read token in either browser client.
 
 ## Security controls
 
-- Separately scoped bearer tokens for ingestion and reads, compared in constant time.
+- Bearer tokens for ingest (v1 and v2) and reads, compared in constant time. Keep the ingest
+  list separate from the read list; v2 reads reject a value that appears in both. V2 ingest
+  fails closed when no ingest token is configured and never falls back to unauthenticated
+  ingest. Legacy v1 keeps its historical shared-token behavior.
 - Configuration comes from an explicit env file; keep it out of version control and mode
   `0600` because it contains tokens and the webhook secret.
+- The v2 route stores the uploaded ZIP verbatim in `v2/` and never compiles, executes,
+  transcodes, or runs recipes or pipelines on it. It reads only the optional `comments.txt`
+  entry under the documented UTF-8 and 8 KiB bound.
+- V2 list, detail, bundle, and frame routes require the read token and exact `Origin`/`Host`
+  checks, in addition to the global allowlists.
+- V2 sessions are isolated from v1 recipes, providers, pipelines, webhooks, ASR, and compiler
+  settings. A source label in any future merged view is presentation, not authorization.
 - Pipelines are disabled by default, require a loopback bind, run without relay secrets in
   their environment, and are bounded by a timeout and concurrency limit.
 - Optional `Host` allowlist to reduce DNS-rebinding exposure.
 - Optional CORS `Origin` allowlist; disallowed browser origins receive `403`.
-- Upload size, uncompressed size, file-count, path-depth, and symlink limits.
+- Upload size, uncompressed size, file-count, path-depth, and symlink limits. V2 enforces the
+  compressed upload bound, the declared uncompressed-size aggregate, the entry-count limit,
+  and the per-member caps before storage; v1 extraction keeps its path-depth and symlink
+  controls, and v2 also rejects unsafe paths and symlinks.
 - ZIP entries are rejected unless they stay inside the extraction directory.
-- Session ids are validated before they are used in filesystem paths.
+- Session ids are validated before they are used in filesystem paths; v2 ids are validated
+  before any `v2/` lookup.
 - Compile concurrency is bounded, and duplicate in-flight sessions are rejected.
 - Request bodies must be `application/zip`; redirects are not followed by the SDK.
 - Webhooks are HMAC-SHA256 signed, timestamped, delivery-id-stamped, and never follow
   redirects; non-loopback endpoints must use HTTPS.
-- Uploaded archives are deleted after extraction unless `HIGHLITE_RELAY_KEEP_UPLOADS=true`.
+- Uploaded v1 archives are deleted after extraction unless `HIGHLITE_RELAY_KEEP_UPLOADS=true`.
+  A v2 upload is the stored bundle, so it is always retained in `v2/`; that setting applies
+  only to the v1 extraction input.
 
-The relay does not transcribe narration by default. An explicit
+The following transcription behavior is v1-only. V2 never runs ASR, `ffmpeg`, or a native
+transcriber; its stored ZIP stays exactly as uploaded.
+
+The v1 relay does not transcribe narration by default. An explicit
 `HIGHLITE_RELAY_TRANSCRIBER_COMMAND` (or `HIGHLITE_ASR_COMMAND`) always wins: it runs an ASR
 command that prints transcript JSON on stdout, for example the same command accepted by
 `highlite-compiler bundle --transcribe command`. A broken explicit command fails the upload,
@@ -476,13 +661,51 @@ them, the bundle keeps the audio and records a warning that narration was not tr
 
 ```text
 highlite-relay-data/
-  inbox/                  temporary extraction (removed after each upload)
-  sessions/<id>.json      status, summary, links, and webhook delivery state
-  bundles/<id>/           compiled bundle directory
-  downloads/<id>.zip      zipped compiled bundle
-  uploads/<id>.zip        original upload, only with HIGHLITE_RELAY_KEEP_UPLOADS
-  runs/<run-id>.json      pipeline run status, exit code, and output
+  v2/                         separate v2 namespace; never reuse the v1 trees
+    sessions/<id>/
+      bundle.zip              exact approved browser-compiled ZIP, stored verbatim
+      session.json            stored metadata, source, and frame count
+      comments.txt            optional comments copied from the uploaded ZIP
+    staging/                  transient staging dirs, recovered at startup
+  inbox/                      v1 temporary extraction (removed after each upload)
+  sessions/<id>.json          v1 status, summary, links, and webhook delivery state
+  bundles/<id>/               v1 compiled bundle directory
+  downloads/<id>.zip          v1 zipped compiled bundle
+  uploads/<id>.zip            v1 original upload, only with HIGHLITE_RELAY_KEEP_UPLOADS
+  runs/<run-id>.json          v1 pipeline run status, exit code, and output
 ```
 
-Point `HIGHLITE_RELAY_DATA_DIR` at durable storage and back it up according to your retention
-policy. The relay does not expire sessions automatically.
+A v2 upload is written into `v2/staging`, synced, and published with one directory rename to
+`v2/sessions/<id>`, so list, detail, bundle, and frame reads never observe a partial session.
+Startup removes stale staging directories and leaves published sessions untouched. V2 data
+must stay in its own namespace and must not be linked into `bundles/`, `downloads/`,
+`sessions/`, or `runs/`. Point `HIGHLITE_RELAY_DATA_DIR` at durable storage and back it up
+according to your retention policy. The relay does not expire sessions automatically.
+
+## Verification
+
+Run the existing `cargo test -p highlite-relay` and `pnpm check` checks; use the existing Rust
+test harness and local fake services. Do not add a CI job, service, or dependency for v2.
+
+The v2 route tests in `reviewed_sessions.rs`, together with `reviewed_archive.rs`, cover:
+
+- POST stores the request bytes byte-for-byte and returns exactly
+  `{ sessionId, status: 'ready' }`, with `201` for the first upload and `200` for a duplicate,
+  and no compile, render, transcription, recipe, or pipeline work;
+- list, detail, bundle, and frame reads require a distinct read token **and** the exact
+  Origin/Host checks, and reject before data access without them;
+- the frame route is 1-based and numeric, serves a verified PNG, and rejects zero, names, and
+  out-of-range indices;
+- `comments.txt` is exposed only in detail and bundle, never in list or ingest responses,
+  with the documented UTF-8, 8 KiB, and blank-input rules;
+- a pretty-printed manifest or summary above the old compact-input caps is accepted up to the
+  documented per-member caps and the summary is clamped for display, while the global
+  aggregate limits still reject an oversized archive;
+- v2 sessions never appear as v1 sessions or feed recipes, providers, pipelines, webhooks,
+  ASR, or compiler settings;
+- v1 upload, compile, comments, replay, pipeline, and webhook behavior is unchanged.
+
+These are route and archive tests. They do not test a served UI, do not constitute an
+end-to-end browser-to-relay verification, and this document does not claim one. The portal's
+Sessions gateway has its own route tests against a fake relay; those do not prove relay
+behavior or a deployed portal, and neither side proves a browser-to-relay-to-viewer flow.
