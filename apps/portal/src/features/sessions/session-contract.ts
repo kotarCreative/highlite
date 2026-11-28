@@ -28,6 +28,8 @@ export const SESSIONS_MAX_PAGE_TITLE_LENGTH = 1_000;
 export const SESSIONS_MAX_PAGE_URL_LENGTH = 4_096;
 export const SESSIONS_MAX_SUMMARY_LENGTH = 32_768;
 export const SESSIONS_MAX_COMMENTS_LENGTH = 8 * 1_024;
+/** One compiler-aligned excerpt shown beside its matching screenshot. */
+export const SESSIONS_MAX_FRAME_NARRATION_LENGTH = 1_024;
 
 export interface SessionRow {
   sessionId: string;
@@ -40,8 +42,15 @@ export interface SessionRow {
   frameCount: number;
 }
 
+/** One-based frame number plus the compiler's aligned plain-text excerpt. */
+export interface SessionFrameNarration {
+  frame: number;
+  said: string;
+}
+
 export interface SessionDetail extends SessionRow {
   comments?: string;
+  frameNarration?: SessionFrameNarration[];
 }
 
 /** Normalized list. `truncated` is always a boolean for view consumers. */
@@ -106,30 +115,82 @@ export function isFrameNumber(value: unknown): value is number {
   );
 }
 
+/**
+ * Bound by Unicode code points, not UTF-16 code units, so astral characters are
+ * never split and a limit means the same thing here as it does in Rust.
+ */
+function truncateCodePoints(value: string, limit: number): string {
+  // UTF-16 length is never smaller than the code-point count, so this is a
+  // valid fast path that also avoids iterating a typical bounded value.
+  if (value.length <= limit) return value;
+  let bounded = '';
+  let count = 0;
+  for (const character of value) {
+    if (count >= limit) break;
+    bounded += character;
+    count += 1;
+  }
+  return bounded;
+}
+
 function sanitizeTitle(value: string): string | undefined {
   let clean = '';
   for (const character of value) {
     const code = character.charCodeAt(0);
     clean += code < 0x20 || code === 0x7f ? ' ' : character;
   }
-  const title = clean.replace(/\s+/g, ' ').trim();
-  return title ? title.slice(0, SESSIONS_MAX_PAGE_TITLE_LENGTH).trimEnd() : undefined;
+  const title = truncateCodePoints(
+    clean.replace(/\s+/g, ' ').trim(),
+    SESSIONS_MAX_PAGE_TITLE_LENGTH,
+  ).trimEnd();
+  return title ? title : undefined;
 }
 
 function sanitizeSummary(value: string): string | undefined {
   const normalized = value.replace(/\r\n?/g, '\n');
   let summary = '';
+  let count = 0;
 
   // Keep intentional line breaks and tabs; drop other control characters.
   for (const character of normalized) {
-    const code = character.charCodeAt(0);
+    const code = character.codePointAt(0) ?? 0;
     if (code !== 0x09 && code !== 0x0a && (code < 0x20 || code === 0x7f)) continue;
     summary += character;
-    if (summary.length >= SESSIONS_MAX_SUMMARY_LENGTH) break;
+    count += 1;
+    if (count >= SESSIONS_MAX_SUMMARY_LENGTH) break;
   }
 
   const trimmed = summary.trim();
-  return trimmed ? trimmed.slice(0, SESSIONS_MAX_SUMMARY_LENGTH).trimEnd() : undefined;
+  return trimmed ? truncateCodePoints(trimmed, SESSIONS_MAX_SUMMARY_LENGTH).trimEnd() : undefined;
+}
+
+/**
+ * Normalize one compiler-aligned excerpt as a single bounded plain-text line.
+ * Build only the bounded prefix instead of materializing the whole member.
+ */
+function sanitizeFrameNarration(value: string): string | undefined {
+  let text = '';
+  let count = 0;
+  let pendingSpace = false;
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/u.test(character)) {
+      if (text) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      if (count >= SESSIONS_MAX_FRAME_NARRATION_LENGTH) break;
+      text += ' ';
+      count += 1;
+      pendingSpace = false;
+      if (count >= SESSIONS_MAX_FRAME_NARRATION_LENGTH) break;
+    }
+    if (count >= SESSIONS_MAX_FRAME_NARRATION_LENGTH) break;
+    text += character;
+    count += 1;
+  }
+  const bounded = text.trimEnd();
+  return bounded ? bounded : undefined;
 }
 
 /**
@@ -259,8 +320,38 @@ export function filterSessionList(value: unknown): SessionList | null {
 }
 
 /**
+ * Strict parser for detail-only per-frame narration. Entries must identify a
+ * real frame in ascending order; blank or control-only excerpts are dropped.
+ */
+function parseFrameNarration(
+  value: unknown,
+  frameCount: number,
+): SessionFrameNarration[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > frameCount) return null;
+
+  const narration: SessionFrameNarration[] = [];
+  let previousFrame = 0;
+  for (const item of value) {
+    const record = asRecord(item);
+    if (!record) return null;
+    const frame = record.frame;
+    if (!isFrameNumber(frame) || frame > frameCount || frame <= previousFrame) return null;
+    previousFrame = frame;
+
+    if (typeof record.said !== 'string') return null;
+    const said = sanitizeFrameNarration(record.said);
+    if (said) narration.push({ frame, said });
+  }
+
+  return narration.length > 0 ? narration : undefined;
+}
+
+/**
  * Strict detail parser. Comments are relay-written plain text, bounded to the
  * relay's 8 KiB limit; whitespace-only comments are omitted, matching ingest.
+ * Per-frame narration is optional, detail-only, and omitted when no frame has
+ * an aligned excerpt.
  */
 export function parseSessionDetail(value: unknown): SessionDetail | null {
   const row = parseSessionRow(value);
@@ -269,14 +360,18 @@ export function parseSessionDetail(value: unknown): SessionDetail | null {
   const record = asRecord(value);
   if (!record) return null;
 
-  if (record.comments === undefined) return row;
+  const frameNarration = parseFrameNarration(record.frameNarration, row.frameCount);
+  if (frameNarration === null) return null;
+  const detail = frameNarration === undefined ? row : { ...row, frameNarration };
+
+  if (record.comments === undefined) return detail;
   if (typeof record.comments !== 'string') return null;
-  if (record.comments.trim().length === 0) return row;
+  if (record.comments.trim().length === 0) return detail;
   if (new TextEncoder().encode(record.comments).byteLength > SESSIONS_MAX_COMMENTS_LENGTH) {
     return null;
   }
 
-  return { ...row, comments: record.comments };
+  return { ...detail, comments: record.comments };
 }
 
 function workspaceSearch(orgId: string): string {

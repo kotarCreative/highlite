@@ -1,4 +1,8 @@
-import { SESSIONS_MAX_FRAMES, type SessionRow } from '@/features/sessions/session-contract';
+import {
+  SESSIONS_MAX_FRAMES,
+  type SessionFrameNarration,
+  type SessionRow,
+} from '@/features/sessions/session-contract';
 
 /** Presentation-only helpers for reviewed session rows and detail. */
 
@@ -72,4 +76,15 @@ export function displayedFrameNumbers(frameCount: number): number[] {
   if (!Number.isSafeInteger(frameCount) || frameCount <= 0) return [];
   const count = Math.min(frameCount, SESSIONS_MAX_FRAMES);
   return Array.from({ length: count }, (_, index) => index + 1);
+}
+
+/** Map detail-only excerpts onto their one-based frame numbers. */
+export function frameNarrationByFrame(
+  narration: readonly SessionFrameNarration[] | undefined,
+): ReadonlyMap<number, string> {
+  const byFrame = new Map<number, string>();
+  for (const entry of narration ?? []) {
+    byFrame.set(entry.frame, entry.said);
+  }
+  return byFrame;
 }

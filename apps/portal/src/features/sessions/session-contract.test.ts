@@ -12,7 +12,10 @@ import {
   sessionDetailUrl,
   sessionFrameUrl,
   sessionListUrl,
+  SESSIONS_MAX_FRAME_NARRATION_LENGTH,
   SESSIONS_MAX_LIST_ROWS,
+  SESSIONS_MAX_PAGE_TITLE_LENGTH,
+  SESSIONS_MAX_SUMMARY_LENGTH,
 } from './session-contract';
 
 const ROW = {
@@ -71,6 +74,7 @@ describe('parseSessionRow', () => {
       status: 'ready',
       statusUrl: '/v2/sessions/x',
       bundleUrl: '/v2/sessions/x/bundle.zip',
+      frameNarration: [{ frame: 1, said: 'detail only' }],
       secret: 'never-forwarded',
     });
 
@@ -130,6 +134,23 @@ describe('parseSessionRow', () => {
 
     expect(row?.pageTitle).toHaveLength(1_000);
     expect(row?.summary).toHaveLength(32_768);
+  });
+
+  it('bounds optional text by Unicode code points without splitting astral characters', () => {
+    const row = parseSessionRow({
+      ...ROW,
+      pageTitle: '😀'.repeat(SESSIONS_MAX_PAGE_TITLE_LENGTH + 100),
+      summary: '😀'.repeat(SESSIONS_MAX_SUMMARY_LENGTH + 100),
+    });
+
+    for (const [value, limit] of [
+      [row?.pageTitle, SESSIONS_MAX_PAGE_TITLE_LENGTH],
+      [row?.summary, SESSIONS_MAX_SUMMARY_LENGTH],
+    ] as const) {
+      expect(Array.from(value ?? '')).toHaveLength(limit);
+      expect(value?.endsWith('😀')).toBe(true);
+      expect(value).not.toContain('\uFFFD');
+    }
   });
 
   it.each([
@@ -211,6 +232,71 @@ describe('detail parsing', () => {
     [{ ...ROW, comments: '😀'.repeat(2_049) }],
   ])('rejects an invalid comments field', (value) => {
     expect(parseSessionDetail(value)).toBeNull();
+  });
+
+  it('maps compiler narration to its matching frames as escaped plain text', () => {
+    const detail = parseSessionDetail({
+      ...ROW,
+      frameNarration: [
+        { frame: 1, said: '  <b>First</b>\u0000 line  ' },
+        { frame: 3, said: 'Last line.' },
+      ],
+    });
+
+    expect(detail?.frameNarration).toEqual([
+      { frame: 1, said: '<b>First</b> line' },
+      { frame: 3, said: 'Last line.' },
+    ]);
+  });
+
+  it('omits narration when no frame has an excerpt', () => {
+    for (const frameNarration of [undefined, [], [{ frame: 1, said: ' \n\t ' }]]) {
+      const detail = parseSessionDetail({ ...ROW, frameNarration });
+      expect(detail).not.toBeNull();
+      expect(detail).not.toHaveProperty('frameNarration');
+    }
+  });
+
+  it('bounds one frame excerpt and rejects invalid frame mapping', () => {
+    const bounded = parseSessionDetail({
+      ...ROW,
+      frameNarration: [{ frame: 1, said: 's'.repeat(SESSIONS_MAX_FRAME_NARRATION_LENGTH + 100) }],
+    });
+    expect(bounded?.frameNarration?.[0]?.said).toHaveLength(SESSIONS_MAX_FRAME_NARRATION_LENGTH);
+
+    // One astral character is two UTF-16 code units. The bound counts code
+    // points, so the full excerpt is preserved and no surrogate is split.
+    const astral = parseSessionDetail({
+      ...ROW,
+      frameNarration: [
+        {
+          frame: 1,
+          said: `  ${'😀'.repeat(SESSIONS_MAX_FRAME_NARRATION_LENGTH + 100)}  `,
+        },
+      ],
+    });
+    const said = astral?.frameNarration?.[0]?.said;
+    expect(Array.from(said ?? '')).toHaveLength(SESSIONS_MAX_FRAME_NARRATION_LENGTH);
+    expect(said?.endsWith('😀')).toBe(true);
+    expect(said).not.toContain('\uFFFD');
+    expect(said?.length).toBe(SESSIONS_MAX_FRAME_NARRATION_LENGTH * 2);
+
+    for (const frameNarration of [
+      'not a list',
+      [{ frame: 0, said: 'zero' }],
+      [{ frame: 4, said: 'past the frame count' }],
+      [
+        { frame: 2, said: 'second' },
+        { frame: 1, said: 'first' },
+      ],
+      [
+        { frame: 1, said: 'first' },
+        { frame: 1, said: 'duplicate' },
+      ],
+      [{ frame: 1, said: 7 }],
+    ]) {
+      expect(parseSessionDetail({ ...ROW, frameNarration })).toBeNull();
+    }
   });
 });
 

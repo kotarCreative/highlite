@@ -232,6 +232,7 @@ describe('list reads', () => {
               receivedAtMs: 3,
               pageTitle: '  Checkout\n\t review  ',
               comments: 'must never appear in a list',
+              frameNarration: [{ frame: 1, said: 'must stay on detail' }],
             },
             { ...ROW, sessionId: 'bad/id' },
           ],
@@ -275,6 +276,8 @@ describe('list reads', () => {
     expect(JSON.stringify(body)).not.toContain('statusUrl');
     expect(JSON.stringify(body)).not.toContain('browser-reviewed');
     expect(JSON.stringify(body)).not.toContain('must never appear in a list');
+    expect(JSON.stringify(body)).not.toContain('must stay on detail');
+    expect(body.sessions[0]).not.toHaveProperty('frameNarration');
 
     expect(run.authOrgs).toEqual([ORG]);
     expect(run.calls).toHaveLength(1);
@@ -401,7 +404,16 @@ describe('list reads', () => {
 
 describe('detail reads', () => {
   it('requires auth and returns comments plus the same row DTO', async () => {
-    const run = harness(() => json({ ...ROW, comments: '  Keep this.\nAnd this.  ' }));
+    const run = harness(() =>
+      json({
+        ...ROW,
+        comments: '  Keep this.\nAnd this.  ',
+        frameNarration: [
+          { frame: 1, said: '<b>First</b>' },
+          { frame: 3, said: 'Third.' },
+        ],
+      }),
+    );
     const response = await handleSessionRequest(
       request('/api/sessions/reviewed-abc?workspace=org_alpha'),
       run.deps,
@@ -410,6 +422,10 @@ describe('detail reads', () => {
 
     expect(response.status).toBe(200);
     expect(body.comments).toBe('  Keep this.\nAnd this.  ');
+    expect(body.frameNarration).toEqual([
+      { frame: 1, said: '<b>First</b>' },
+      { frame: 3, said: 'Third.' },
+    ]);
     expect(body.pageUrl).toBe('https://shop.example.com/cart');
     expect(body).not.toHaveProperty('statusUrl');
     expect(run.authOrgs).toEqual([ORG]);
@@ -431,12 +447,17 @@ describe('detail reads', () => {
     expect(first.status).toBe(404);
     expect(await errorBody(first)).toEqual({ error: 'not_found' });
 
-    const malformed = harness(() => json({ ...ROW, comments: 42 }));
-    const second = await handleSessionRequest(
-      request('/api/sessions/reviewed-abc?workspace=org_alpha'),
-      malformed.deps,
-    );
-    expect(second.status).toBe(503);
+    for (const detail of [
+      { ...ROW, comments: 42 },
+      { ...ROW, frameNarration: [{ frame: 9, said: 'past the frame count' }] },
+    ]) {
+      const malformed = harness(() => json(detail));
+      const second = await handleSessionRequest(
+        request('/api/sessions/reviewed-abc?workspace=org_alpha'),
+        malformed.deps,
+      );
+      expect(second.status).toBe(503);
+    }
   });
 });
 

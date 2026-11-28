@@ -76,6 +76,7 @@ function SessionDetailView({ session, orgId }: { session: SessionDetail; orgId: 
           orgId={orgId}
           sessionId={session.sessionId}
           frameCount={session.frameCount}
+          frameNarration={session.frameNarration}
         />
       </section>
 

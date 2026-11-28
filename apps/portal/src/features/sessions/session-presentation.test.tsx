@@ -95,4 +95,36 @@ describe('session screenshot strip', () => {
     expect(markup).toContain('No screenshots');
     expect(markup).not.toContain('<img');
   });
+
+  it('renders matching frame narration as escaped plain text', () => {
+    const markup = render(
+      createElement(SessionFrameStrip, {
+        orgId: 'org-1',
+        sessionId: 'sess-1',
+        frameCount: 3,
+        frameNarration: [
+          { frame: 1, said: '<b>First</b> & <img src=x onerror=alert(1)>' },
+          { frame: 3, said: 'Third frame.' },
+        ],
+      }),
+    );
+
+    expect(markup.match(/Narration/g)).toHaveLength(2);
+    expect(markup).toContain('&lt;b&gt;First&lt;/b&gt; &amp; &lt;img');
+    expect(markup).toContain('Third frame.');
+    expect(markup).not.toContain('<b>First</b>');
+    expect(markup).not.toContain('<img src=x');
+  });
+
+  it('does not add narration labels for frames without an excerpt', () => {
+    const markup = render(
+      createElement(SessionFrameStrip, {
+        orgId: 'org-1',
+        sessionId: 'sess-1',
+        frameCount: 2,
+      }),
+    );
+
+    expect(markup).not.toContain('Narration');
+  });
 });

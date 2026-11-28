@@ -73,6 +73,18 @@ struct ReviewedSessionDetail {
     session: ReviewedSessionView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     comments: Option<String>,
+    /// Compiler-aligned narration excerpts, only on detail and only for the
+    /// frames that actually have spoken text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    frame_narration: Vec<FrameNarration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FrameNarration {
+    /// One-based frame number, matching the `/frames/{n}` route.
+    frame: usize,
+    said: String,
 }
 
 impl ReviewedRecord {
@@ -421,15 +433,17 @@ async fn get_session(State(state): State<AppState>, RoutePath(id): RoutePath<Str
     let result = tokio::task::spawn_blocking(move || {
         let record = read_record(&data_dir, &id)?;
         let comments = read_comments(&data_dir, &id);
-        Ok::<_, UploadError>((record, comments))
+        let frame_narration = read_frame_narration(&data_dir, &id, record.frame_count);
+        Ok::<_, UploadError>((record, comments, frame_narration))
     })
     .await;
     match result {
-        Ok(Ok((record, comments))) => (
+        Ok(Ok((record, comments, frame_narration))) => (
             StatusCode::OK,
             Json(ReviewedSessionDetail {
                 session: record.view(),
                 comments,
+                frame_narration,
             }),
         )
             .into_response(),
@@ -611,6 +625,38 @@ fn read_comments(data_dir: &Path, id: &str) -> Option<String> {
     }
 }
 
+/// Read display-only per-frame narration from the stored archive on detail.
+///
+/// This deliberately does not persist an index or a second artifact: the
+/// uploaded ZIP remains the only source, and records written before this field
+/// existed keep working because the lookup degrades to no excerpts.
+fn read_frame_narration(data_dir: &Path, id: &str, frame_count: usize) -> Vec<FrameNarration> {
+    let Ok(file) = fs::File::open(session_dir(data_dir, id).join(ARCHIVE_FILE_NAME)) else {
+        return Vec::new();
+    };
+    match reviewed_archive::read_frame_narrations(file, frame_count) {
+        Ok(narrations) => narrations
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, said)| {
+                said.map(|said| FrameNarration {
+                    frame: index + 1,
+                    said,
+                })
+            })
+            .collect(),
+        Err(error) => {
+            // Narration is optional context; a corrupt optional member must not
+            // turn an otherwise readable session into a failed detail request.
+            eprintln!(
+                "could not read reviewed frame narration for {id}: {}",
+                error.message
+            );
+            Vec::new()
+        }
+    }
+}
+
 fn sessions_root(data_dir: &Path) -> PathBuf {
     data_dir.join("v2").join("sessions")
 }
@@ -703,6 +749,27 @@ mod tests {
     /// Build the closed browser-compiled layout the archive validator accepts:
     /// the fixture's consistent manifest/report/analysis with reviewed frame names.
     fn reviewed_zip(session_id: &str, summary: &str, comments: Option<&str>) -> Vec<u8> {
+        reviewed_zip_with_analysis(session_id, summary, comments, true, |_| {})
+    }
+
+    fn reviewed_zip_without_analysis(
+        session_id: &str,
+        summary: &str,
+        comments: Option<&str>,
+    ) -> Vec<u8> {
+        reviewed_zip_with_analysis(session_id, summary, comments, false, |_| {})
+    }
+
+    fn reviewed_zip_with_analysis<F>(
+        session_id: &str,
+        summary: &str,
+        comments: Option<&str>,
+        include_analysis: bool,
+        adjust_analysis: F,
+    ) -> Vec<u8>
+    where
+        F: FnOnce(&mut Value),
+    {
         let fixture: Value = serde_json::from_str(FIXTURE).expect("fixture JSON");
         let mut manifest = fixture["manifest"].clone();
         manifest["sessionId"] = json!(session_id);
@@ -720,6 +787,7 @@ mod tests {
             manifest["keyframes"][index]["imagePath"] = json!(path);
             analysis["keyframes"][index]["imagePath"] = json!(path);
         }
+        adjust_analysis(&mut analysis);
 
         let mut files: Vec<(String, Vec<u8>)> = vec![
             (
@@ -743,11 +811,13 @@ mod tests {
                 "report.json".to_owned(),
                 serde_json::to_vec(&report).unwrap(),
             ),
-            (
+        ];
+        if include_analysis {
+            files.push((
                 "analysis.json".to_owned(),
                 serde_json::to_vec(&analysis).unwrap(),
-            ),
-        ];
+            ));
+        }
         for index in 0..frame_count {
             files.push((
                 format!("frames/frame-{:02}.png", index + 1),
@@ -931,6 +1001,116 @@ mod tests {
                 .join("v2/sessions/reviewed-duplicate")
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn detail_returns_the_compiler_aligned_narration_for_matching_frames_only() {
+        let temp = TempDir::new().unwrap();
+        let (app, _) = test_app(&temp);
+        let response = app
+            .clone()
+            .oneshot(v2_upload(
+                reviewed_zip("reviewed-narration", "summary", None),
+                "ingest-secret",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let detail = body_json(
+            app.clone()
+                .oneshot(token_request(
+                    Method::GET,
+                    "/v2/sessions/reviewed-narration",
+                    "read-secret",
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            detail["frameNarration"],
+            json!([
+                {
+                    "frame": 1,
+                    "said": "This is the filter that breaks the chart."
+                },
+                {
+                    "frame": 2,
+                    "said": "And here the retention number drops."
+                },
+                {
+                    "frame": 3,
+                    "said": "I am circling the number that moved."
+                }
+            ])
+        );
+        assert_eq!(detail["frameCount"], 4);
+
+        let list = body_json(
+            app.oneshot(token_request(Method::GET, "/v2/sessions", "read-secret"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            list["sessions"][0].get("frameNarration").is_none(),
+            "per-frame narration is detail-only"
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_keeps_old_records_without_analysis_or_aligned_text_readable() {
+        let temp = TempDir::new().unwrap();
+        let (app, _) = test_app(&temp);
+
+        for (id, zip) in [
+            (
+                "reviewed-old-no-analysis",
+                reviewed_zip_without_analysis("reviewed-old-no-analysis", "summary", None),
+            ),
+            (
+                "reviewed-old-no-said",
+                reviewed_zip_with_analysis(
+                    "reviewed-old-no-said",
+                    "summary",
+                    None,
+                    true,
+                    |analysis| {
+                        for frame in analysis["keyframes"]
+                            .as_array_mut()
+                            .expect("fixture analysis keyframes")
+                        {
+                            frame.as_object_mut().expect("frame object").remove("said");
+                        }
+                    },
+                ),
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(v2_upload(zip, "ingest-secret"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED, "{id}");
+
+            let response = app
+                .clone()
+                .oneshot(token_request(
+                    Method::GET,
+                    &format!("/v2/sessions/{id}"),
+                    "read-secret",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{id}");
+            let detail = body_json(response).await;
+            assert_eq!(detail["frameCount"], 4);
+            assert!(
+                detail.get("frameNarration").is_none(),
+                "{id} must still open without narration"
+            );
+        }
     }
 
     #[tokio::test]

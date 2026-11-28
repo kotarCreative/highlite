@@ -61,6 +61,15 @@ const MAX_TITLE_CHARS: usize = 512;
 const MAX_URL_CHARS: usize = 2_048;
 /// The stored summary is a display value, not the evidence archive.
 const MAX_SUMMARY_CHARS: usize = 128 * 1024;
+/// A per-frame excerpt is display-only context shown beside one screenshot.
+/// The compiler already partitions narration by clause; this bound only keeps a
+/// malformed or hostile `analysis.json` from inflating the detail response.
+const MAX_FRAME_NARRATION_CHARS: usize = 1_024;
+/// Detail reads the same optional `analysis.json` member the ingest path already
+/// accepted and validated. Reuse that exact ceiling: a smaller detail-only bound
+/// would hide valid narration from an archive ingest accepted, while detail still
+/// degrades to no excerpts on any read or parse failure.
+const MAX_FRAME_NARRATION_BYTES: u64 = MAX_STRUCTURED_BYTES;
 /// Archive member names in the closed v2 layout are short ASCII strings.
 const MAX_ENTRY_NAME_BYTES: usize = 255;
 
@@ -315,6 +324,102 @@ pub(super) fn read_frame<R: Read + Seek>(archive: R, frame: usize) -> Result<Vec
         ));
     }
     Ok(bytes)
+}
+
+/// Read the compiler's per-frame aligned narration (`analysis.keyframes[].said`).
+///
+/// `analysis.json` is optional in the reviewed layout, and older records may
+/// predate it or omit `said`; both cases yield one `None` per frame. The result
+/// is ordered exactly like the stored keyframes, so frame `n` maps to index
+/// `n - 1`. It reads only the bounded analysis member and never rewrites or
+/// stores anything.
+pub(super) fn read_frame_narrations<R: Read + Seek>(
+    archive: R,
+    frame_count: usize,
+) -> Result<Vec<Option<String>>, UploadError> {
+    if frame_count == 0 || frame_count > MAX_FRAME_COUNT {
+        return Ok(Vec::new());
+    }
+
+    let mut archive = ZipArchive::new(archive).map_err(|_| frame_narration_error())?;
+    if archive.offset() != 0 {
+        return Err(frame_narration_error());
+    }
+    archive
+        .validate_header_consistency()
+        .map_err(|_| frame_narration_error())?;
+
+    let Some(index) = archive.index_for_name("analysis.json") else {
+        return Ok(vec![None; frame_count]);
+    };
+    let mut entry = archive
+        .by_index(index)
+        .map_err(|_| frame_narration_error())?;
+    if entry.is_dir()
+        || entry.is_symlink()
+        || entry.encrypted()
+        || !matches!(
+            entry.compression(),
+            CompressionMethod::Stored | CompressionMethod::Deflated
+        )
+    {
+        return Err(frame_narration_error());
+    }
+
+    let declared = entry.size();
+    if declared > MAX_FRAME_NARRATION_BYTES {
+        return Err(UploadError::unprocessable(
+            "the reviewed frame narration is too large",
+        ));
+    }
+    // Deserialize straight from the bounded member and keep only the fields the
+    // detail view uses. `analysis.json` also carries targets, annotations, and
+    // other arrays; building the whole member in memory only to discard them
+    // would double the cost of a valid large analysis.
+    let reader = (&mut entry).take(declared.saturating_add(1));
+    let analysis: FrameNarrationFile = serde_json::from_reader(reader)
+        .map_err(|_| UploadError::unprocessable("the reviewed frame narration JSON is invalid"))?;
+    if analysis.keyframes.len() != frame_count {
+        return Ok(vec![None; frame_count]);
+    }
+
+    Ok(analysis
+        .keyframes
+        .into_iter()
+        .map(|frame| frame.said.as_deref().and_then(bounded_frame_narration))
+        .collect())
+}
+
+fn bounded_frame_narration(value: &str) -> Option<String> {
+    let mut clean = String::with_capacity(value.len());
+    for character in value.chars() {
+        clean.push(if character.is_control() {
+            ' '
+        } else {
+            character
+        });
+    }
+    let text = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.chars().take(MAX_FRAME_NARRATION_CHARS).collect())
+    }
+}
+
+fn frame_narration_error() -> UploadError {
+    UploadError::internal("could not read the reviewed frame narration")
+}
+
+#[derive(Deserialize)]
+struct FrameNarrationFile {
+    keyframes: Vec<FrameNarrationFrame>,
+}
+
+#[derive(Deserialize)]
+struct FrameNarrationFrame {
+    #[serde(default)]
+    said: Option<String>,
 }
 
 fn frame_not_found() -> UploadError {
@@ -1364,6 +1469,82 @@ mod tests {
         assert_eq!(frame, png_bytes());
         assert!(read_frame(Cursor::new(&bytes), 0).is_err());
         assert!(read_frame(Cursor::new(&bytes), 25).is_err());
+
+        let narration = read_frame_narrations(Cursor::new(&bytes), reviewed.frame_count)
+            .expect("frame narration");
+        assert_eq!(
+            narration,
+            vec![
+                Some("This is the filter that breaks the chart.".to_owned()),
+                Some("And here the retention number drops.".to_owned()),
+                Some("I am circling the number that moved.".to_owned()),
+                None,
+            ],
+            "fixture narration stays attached to its keyframe order"
+        );
+    }
+
+    #[test]
+    fn frame_narration_is_optional_and_bounded_plain_text() {
+        let mut parts = Parts::browser_realistic();
+        let analysis = parts.analysis.as_mut().expect("fixture analysis");
+        analysis["keyframes"][0]["said"] = json!("  <b>first</b>\u{0}\n line  ");
+        analysis["keyframes"][1]["said"] = json!("x".repeat(MAX_FRAME_NARRATION_CHARS + 50));
+        analysis["keyframes"][2]
+            .as_object_mut()
+            .expect("frame object")
+            .remove("said");
+
+        let reviewed = inspect_parts(&parts).expect("bounded narration");
+        let narration =
+            read_frame_narrations(Cursor::new(parts.archive()), reviewed.frame_count).unwrap();
+        assert_eq!(
+            narration[0].as_deref(),
+            Some("<b>first</b> line"),
+            "controls are normalized as plain text, not HTML"
+        );
+        assert_eq!(
+            narration[1].as_ref().unwrap().chars().count(),
+            MAX_FRAME_NARRATION_CHARS
+        );
+        assert_eq!(narration[2], None);
+        assert_eq!(narration[3], None);
+
+        let mut without_analysis = Parts::browser_realistic();
+        without_analysis.analysis = None;
+        let reviewed = inspect_parts(&without_analysis).expect("analysis is optional");
+        assert_eq!(
+            read_frame_narrations(
+                Cursor::new(without_analysis.archive()),
+                reviewed.frame_count
+            )
+            .unwrap(),
+            vec![None; reviewed.frame_count]
+        );
+    }
+
+    #[test]
+    fn frame_narration_reads_analysis_larger_than_the_former_detail_cap() {
+        const FORMER_DETAIL_CAP: usize = 8 * 1024 * 1024;
+        assert_eq!(
+            MAX_FRAME_NARRATION_BYTES, MAX_STRUCTURED_BYTES,
+            "detail must accept the same analysis.json bound as ingest"
+        );
+
+        let mut parts = Parts::browser_realistic();
+        // Ingest already accepts and validates this member at the compiled-output
+        // bound. A detail-only 8 MiB cap used to reject it after storage.
+        parts.analysis.as_mut().expect("fixture analysis")["unmodeledAnalysisMetadata"] =
+            json!("a".repeat(FORMER_DETAIL_CAP + 1_024));
+
+        let reviewed = inspect_parts(&parts).expect("ingest accepts the larger analysis");
+        let narration =
+            read_frame_narrations(Cursor::new(parts.archive()), reviewed.frame_count).unwrap();
+        assert_eq!(
+            narration[0].as_deref(),
+            Some("This is the filter that breaks the chart.")
+        );
+        assert_eq!(narration[3], None);
     }
 
     #[test]

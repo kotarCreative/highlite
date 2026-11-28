@@ -6,6 +6,7 @@ import {
   formatBytes,
   formatDuration,
   formatSessionDate,
+  frameNarrationByFrame,
   sessionDisplayTitle,
   sessionHost,
 } from '@/features/sessions/format';
@@ -63,5 +64,16 @@ describe('session formatting', () => {
     const bounded = displayedFrameNumbers(SESSIONS_MAX_FRAMES + 5);
     expect(bounded).toHaveLength(SESSIONS_MAX_FRAMES);
     expect(bounded.at(-1)).toBe(SESSIONS_MAX_FRAMES);
+  });
+
+  it('maps narration only onto its matching frame numbers', () => {
+    const byFrame = frameNarrationByFrame([
+      { frame: 1, said: 'First.' },
+      { frame: 3, said: 'Third.' },
+    ]);
+    expect(byFrame.get(1)).toBe('First.');
+    expect(byFrame.get(2)).toBeUndefined();
+    expect(byFrame.get(3)).toBe('Third.');
+    expect(frameNarrationByFrame(undefined).size).toBe(0);
   });
 });

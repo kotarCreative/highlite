@@ -3,19 +3,25 @@ import { useId, useState } from 'react';
 
 import { EmptyState } from '@/components/portal/state-panel';
 import { Badge } from '@/components/ui/badge';
-import { SESSIONS_MAX_FRAMES, sessionFrameUrl } from '@/features/sessions/session-contract';
-import { displayedFrameNumbers } from '@/features/sessions/format';
+import {
+  SESSIONS_MAX_FRAMES,
+  sessionFrameUrl,
+  type SessionFrameNarration,
+} from '@/features/sessions/session-contract';
+import { displayedFrameNumbers, frameNarrationByFrame } from '@/features/sessions/format';
 
 function SessionFrame({
   orgId,
   sessionId,
   frameNumber,
   frameCount,
+  narration,
 }: {
   orgId: string;
   sessionId: string;
   frameNumber: number;
   frameCount: number;
+  narration?: string;
 }) {
   const [failed, setFailed] = useState(false);
   const source = sessionFrameUrl(orgId, sessionId, frameNumber);
@@ -48,6 +54,14 @@ function SessionFrame({
           {frameNumber} / {frameCount}
         </Badge>
       </div>
+      {narration ? (
+        <figcaption className="mt-2 space-y-0.5">
+          <span className="block text-[0.6875rem] font-semibold tracking-wide text-muted-foreground uppercase">
+            Narration
+          </span>
+          <span className="block text-sm leading-5 break-words text-foreground">{narration}</span>
+        </figcaption>
+      ) : null}
     </figure>
   );
 }
@@ -56,13 +70,16 @@ export function SessionFrameStrip({
   orgId,
   sessionId,
   frameCount,
+  frameNarration,
 }: {
   orgId: string;
   sessionId: string;
   frameCount: number;
+  frameNarration?: readonly SessionFrameNarration[];
 }) {
   const hintId = useId();
   const frameNumbers = displayedFrameNumbers(frameCount);
+  const narrationByFrame = frameNarrationByFrame(frameNarration);
 
   if (frameNumbers.length === 0) {
     return (
@@ -94,6 +111,7 @@ export function SessionFrameStrip({
             sessionId={sessionId}
             frameNumber={frameNumber}
             frameCount={frameCount}
+            narration={narrationByFrame.get(frameNumber)}
           />
         ))}
       </div>
