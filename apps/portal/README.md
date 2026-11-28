@@ -51,9 +51,12 @@ authorizes a production deployment, custom domain, hosted relay, or cloud resour
 repository work is local-only until a task explicitly asks for deployment; relay delivery and
 the Sessions read gateway are between the site operator and a relay they run. The gateway
 variables below are documented as placeholders only: this repository does not set values,
-connect to a relay, or deploy. See
-[Browser evidence compiler](../../docs/browser-evidence-compiler.md) for the v2 local-compile
-contract, CSP requirements, failure semantics, seams, and open launch risks.
+connect to a relay, or deploy. For an operator-run staging runbook that keeps staging and
+production Worker names, Convex deployments, relays, data, and organization pins separate,
+see [the deployment runbook](../../docs/deployment.md). It is preparation only and does not
+authorize a production launch. For the local-compile contract, CSP requirements, failure
+semantics, seams, and open launch risks, see
+[Browser evidence compiler](../../docs/browser-evidence-compiler.md).
 
 ## Stack
 

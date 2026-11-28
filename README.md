@@ -206,7 +206,10 @@ the authenticated read routes, and run pipelines defined in `<data-dir>/pipeline
 compiled bundle paths in their environment. See the
 [relay README](crates/highlite-relay/README.md) for the pipeline format and run states,
 CORS allowlists, and hosting guidance. The portal remains configuration-only and this
-repository deploys neither the relay nor the portal.
+repository deploys neither the relay nor the portal. For an operator-run staging setup,
+including a systemd relay unit, Caddy TLS proxy sample, isolation checklist, smoke test,
+rollback, and backup guidance, see [the deployment runbook](docs/deployment.md) and
+[`deploy/relay`](deploy/relay).
 
 Configure shared AI provider connections with `pnpm relay providers connect <name>
 --kind openai --model <model-id>` (hidden key prompt), or the relay's loopback provider

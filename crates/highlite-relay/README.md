@@ -254,6 +254,14 @@ promise of isolation between workspaces sharing a relay. The
 [hosted architecture diagram](../../docs/hosted-architecture.svg) is a contextual future
 workflow, not a deployment in this repository or a commitment to a hosted dashboard.
 
+For an operator-run staging deployment, the repository includes a template systemd unit, a
+Caddy TLS reverse-proxy sample, and a minimal staging env example under
+[`deploy/relay`](../../deploy/relay). [The deployment runbook](../../docs/deployment.md)
+covers isolated staging/production names and data, exact Host/Origin setup, the ordered
+browser → local compile → explicit Send → member Sessions smoke test, rollback, backup, and
+security/observability caveats. These are samples and preparation only; this repository does
+not deploy or provision the relay.
+
 ## AI provider connections
 
 V2 sessions never use provider connections. The following management and recipe behavior is

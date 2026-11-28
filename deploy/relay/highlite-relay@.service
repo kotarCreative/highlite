@@ -1,0 +1,63 @@
+# Sample systemd template unit for an operator-run Highlite relay.
+#
+# Install as /etc/systemd/system/highlite-relay@.service. The instance name
+# selects both the environment file and the data directory:
+#
+#   highlite-relay@staging.service    -> /etc/highlite/relay-staging.env
+#   highlite-relay@production.service -> /etc/highlite/relay-production.env
+#
+# The env file must be readable by User=highlite: install it root:highlite 0640,
+# or chown it to highlite and use 0600. Do not use root:root 0600.
+#
+# See docs/deployment.md for installation, validation, backup, and rollback.
+# Do not put tokens in this unit file.
+
+[Unit]
+Description=Highlite relay (%i)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=highlite
+Group=highlite
+ExecStart=/usr/local/bin/highlite-relay --env-file /etc/highlite/relay-%i.env
+WorkingDirectory=/var/lib/highlite-relay-%i
+StateDirectory=highlite-relay-%i
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+UMask=0077
+
+# Hardening. The relay only needs its data directory, its env file, and the
+# loopback listener. If v1 transcription is enabled with a native ASR child,
+# test that child against MemoryDenyWriteExecute and relax only that setting if
+# the child genuinely needs executable memory.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+LimitNOFILE=65536
+LimitCORE=0
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

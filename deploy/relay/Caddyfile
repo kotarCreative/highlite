@@ -1,0 +1,66 @@
+# Sample Caddy TLS reverse proxy for an operator-run Highlite relay.
+#
+# Caddy terminates TLS and forwards to the relay's loopback listener. The relay
+# still enforces its own bearer tokens and exact Host/Origin allowlists; Caddy
+# is transport, not an authorization boundary.
+#
+# This sample exposes only the v2 routes and /healthz. Legacy v1 compatibility
+# routes and any HTML/UI path return 404 at the edge. If this relay must also
+# serve v1 clients, remove the allowlist deliberately and review the extra
+# surface rather than mixing v1 and v2 traffic by accident.
+#
+# Per-request access logging is intentionally not enabled. It can record client
+# IPs and session IDs in /v2/sessions/{id}. If you enable it, define redaction
+# and retention first, and never log Authorization or Cookie headers.
+#
+# Replace the reserved example.com host names and the ACME email with the
+# operator's real values outside this repository. Keep production disabled
+# until a launch has been explicitly approved.
+{
+	email admin@example.com
+	# Uncomment to disable Caddy's local admin API. If you do, restart Caddy
+	# after edits (`systemctl restart caddy`) instead of using the admin API.
+	# admin off
+}
+
+# Staging relay. DNS for relay-staging.example.com must point at this host and
+# TCP 80/443 must be reachable for automatic certificate issuance and renewal.
+relay-staging.example.com {
+	@relay_v2 path /v2/* /healthz
+
+	handle @relay_v2 {
+		reverse_proxy 127.0.0.1:8788 {
+			health_uri /healthz
+			# The relay applies its Host allowlist to /healthz too.
+			health_headers {
+				Host relay-staging.example.com
+			}
+			health_interval 30s
+			health_timeout 5s
+		}
+	}
+
+	respond 404
+}
+
+# Production relay. Enable only after production is explicitly authorized,
+# DNS points at the production host, and its own relay service is running.
+# Keep this block disabled while only staging exists so Caddy does not request
+# certificates for a hostname that is not ready.
+#
+# relay.example.com {
+# 	@relay_v2 path /v2/* /healthz
+#
+# 	handle @relay_v2 {
+# 		reverse_proxy 127.0.0.1:8787 {
+# 			health_uri /healthz
+# 			health_headers {
+# 				Host relay.example.com
+# 			}
+# 			health_interval 30s
+# 			health_timeout 5s
+# 		}
+# 	}
+#
+# 	respond 404
+# }
