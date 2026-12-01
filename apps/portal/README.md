@@ -1220,11 +1220,11 @@ boundary:
   handling, a deliberate-stop snapshot frozen across retry, UTF-8 `X-Highlite-Session-Metadata`
   on the actual POST, invalid headers rejected generically, old clients without the header,
   first-retry metadata immutability, tenant-only queue DTOs, and generic filter empty-versus-
-  no-match states. The route and queued panel are implemented here but not deployed to
-  production. Isolated Convex
-  HTTP/storage checks passed against real loopback Convex. The synthetic Chromium smoke passed against a
-  simulated capture stream and mock upload edge. Do not report these as a hosted end-to-end or
-  production validation.
+  no-match states. The route and queued panel are deployed; see the
+  [production record](../../deploy/production/README.md). Isolated Convex HTTP/storage checks
+  passed against real loopback Convex. The synthetic Chromium smoke passed against a simulated
+  capture stream and mock upload edge. Do not report these as a hosted end-to-end or production
+  validation.
 - **Superseded portal embed plan:** the v2 browser compiler and local-compile review tests
   (compile-gated opening, marker-driven raw fallback, compiled/raw filenames, local save,
   failed ZIP retry) remain coverage for the old plan or standalone work, not acceptance tests

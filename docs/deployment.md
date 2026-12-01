@@ -315,9 +315,10 @@ reported backfill and verify staging before moving on.
 
 ### 3.1 Current portal embed upload
 
-`/api/capture-upload` and the queued panel are **implemented here but not deployed to
-production**. The current portal embed requires the exact upload endpoint and one server-only
-signing key; each registered site's upload capability is derived automatically, so owners and
+`/api/capture-upload` and the queued panel are deployed; see the
+[production record](../deploy/production/README.md). The current portal embed requires the exact
+upload endpoint and one server-only signing key; each registered site's upload capability is
+derived automatically, so owners and
 admins copy the snippet without editing a token. There is no local-compile, local-save, or
 relay fallback. Set these variables on the target Convex deployment (the optional staging
 example uses the staging deployment); they are not Worker settings and not `VITE_` values. Use
@@ -703,10 +704,10 @@ record its exact command here.
 
 ### 5.6 Current portal embed local contract check
 
-The upload route and queued panel are **implemented here but not deployed to production**.
-Isolated Convex HTTP/storage checks passed against real loopback Convex, and the synthetic
-Chromium smoke passed against a simulated capture stream and a mock upload edge; neither is a
-hosted end-to-end validation. Run this local check against the local implementation as a
+The upload route and queued panel are deployed; see the
+[production record](../deploy/production/README.md). Isolated Convex HTTP/storage checks
+passed against real loopback Convex, and the synthetic Chromium smoke passed against a simulated
+capture stream and a mock upload edge; neither is a hosted end-to-end validation. Run this local check against the local implementation as a
 contract check. Prefer a **local** Convex deployment and a loopback test page; keep all writes
 inside that local data directory and do not point the test at staging or production. If the
 route is unavailable in the local build, record the check as **not run** rather than simulating
