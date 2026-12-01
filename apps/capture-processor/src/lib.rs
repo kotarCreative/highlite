@@ -21,7 +21,7 @@ pub use archive::{ArchiveError, ArchiveLimits, ExtractedCapture, extract_capture
 pub use artifacts::{
     ArtifactError, ArtifactStore, PublicFrame, PublicRecording, RecordingFile, StoredFrame,
 };
-pub use config::{AsrConfig, AsrMode, Config, ConfigError};
+pub use config::{AsrConfig, Config, ConfigError};
 pub use convex::{ApiError, ConvexClient, Job, Outcome, OutcomeAck, ProcessorApi};
 pub use instance::InstanceLock;
 pub use orchestrator::{CycleStats, Processor, RunError};

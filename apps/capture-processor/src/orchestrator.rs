@@ -14,7 +14,7 @@ use highlite_compiler::{CompileInput, compile_capture, shift_transcript};
 use crate::archive::{ArchiveError, extract_capture};
 use crate::artifacts::{ArtifactError, ArtifactStore, PublishOutcome, now_ms};
 use crate::asr::{AsrError, transcribe_audio};
-use crate::config::{AsrMode, Config};
+use crate::config::Config;
 use crate::convex::{ApiError, Job, Outcome, OutcomeAck, ProcessorApi};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -225,7 +225,6 @@ fn process_source(
     let mut manifest = extracted.manifest;
 
     if manifest.transcript.is_empty()
-        && config.asr.mode != AsrMode::Off
         && let Some(audio) = &manifest.artifacts.audio
     {
         let audio_path = resolve_capture_path(&extracted.capture_dir, audio)
@@ -362,7 +361,7 @@ mod tests {
             bind: "127.0.0.1:8789".parse::<SocketAddr>().unwrap(),
             poll_interval: Duration::from_secs(1),
             reap_interval: Duration::from_secs(60),
-            asr: AsrConfig::disabled(),
+            asr: AsrConfig::fixture(),
             limits: ArchiveLimits::default(),
         })
     }
@@ -371,7 +370,7 @@ mod tests {
         ArtifactStore::open(root.to_path_buf()).unwrap()
     }
 
-    fn capture_zip(with_narration: bool) -> Vec<u8> {
+    fn capture_zip(with_narration: bool, with_audio: bool) -> Vec<u8> {
         use std::io::Write;
         use zip::ZipWriter;
         use zip::write::SimpleFileOptions;
@@ -411,7 +410,7 @@ mod tests {
                 "transcriptSegmentIds": keyframe_transcript,
                 "reason": "mark", "eventIds": ["e1"]
             }],
-            "artifacts": {},
+            "artifacts": if with_audio { serde_json::json!({ "audio": "audio.webm" }) } else { serde_json::json!({}) },
             "captureWarnings": []
         });
 
@@ -424,6 +423,12 @@ mod tests {
             .start_file("frames/0001.png", SimpleFileOptions::default())
             .unwrap();
         writer.write_all(&png).unwrap();
+        if with_audio {
+            writer
+                .start_file("audio.webm", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"synthetic audio").unwrap();
+        }
         writer.finish().unwrap().into_inner()
     }
 
@@ -431,7 +436,7 @@ mod tests {
     async fn publishes_then_acknowledges_and_is_idempotent() {
         let root = tempfile::tempdir().unwrap();
         let store = store(root.path());
-        let api = Arc::new(FakeApi::new(capture_zip(false)));
+        let api = Arc::new(FakeApi::new(capture_zip(false, false)));
         let processor = Processor::new(api.clone(), store.clone(), config(root.path()));
 
         let stats = processor.run_once().await.unwrap();
@@ -459,7 +464,8 @@ mod tests {
     async fn keeps_narration_when_the_source_already_has_it() {
         let root = tempfile::tempdir().unwrap();
         let store = store(root.path());
-        let api = Arc::new(FakeApi::new(capture_zip(true)));
+        // Even with audio present, an existing transcript must not invoke ASR.
+        let api = Arc::new(FakeApi::new(capture_zip(true, true)));
         let processor = Processor::new(api, store.clone(), config(root.path()));
 
         processor.run_once().await.unwrap();
@@ -467,6 +473,36 @@ mod tests {
         assert!(recording.transcript_available);
         assert_eq!(recording.frames[0].transcript, "Look here");
         assert!(!recording.frames[0].caption.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transcribes_uploaded_audio_with_parakeet() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let compiler = root.path().join("fake-compiler");
+        std::fs::write(
+            &compiler,
+            concat!(
+                "#!/bin/sh\n",
+                "[ \"$1\" = transcribe ] && [ -s \"$2\" ] && ",
+                "[ \"$3\" = --transcribe ] && [ \"$4\" = parakeet ] || exit 1\n",
+                "printf '%s\\n' '[{\"startMs\":900,\"endMs\":1900,\"text\":\"Look here\"}]'\n",
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut config = config(root.path());
+        Arc::get_mut(&mut config).unwrap().asr.compiler_bin = compiler;
+        let store = store(root.path());
+        let api = Arc::new(FakeApi::new(capture_zip(false, true)));
+        let processor = Processor::new(api, store.clone(), config);
+
+        assert_eq!(processor.run_once().await.unwrap().processed, 1);
+        let recording = store.load_public(SESSION, now_ms()).unwrap();
+        assert!(recording.transcript_available);
+        assert_eq!(recording.frames[0].transcript, "Look here");
     }
 
     #[tokio::test]

@@ -25,7 +25,6 @@ const ARTIFACT_BIND_ENV: &str = "HIGHLITE_CAPTURE_ARTIFACT_BIND";
 const ALLOW_NON_LOOPBACK_ENV: &str = "HIGHLITE_CAPTURE_ARTIFACT_ALLOW_NON_LOOPBACK";
 const POLL_INTERVAL_ENV: &str = "HIGHLITE_CAPTURE_POLL_INTERVAL_SECONDS";
 const REAP_INTERVAL_ENV: &str = "HIGHLITE_CAPTURE_ARTIFACT_REAP_INTERVAL_SECONDS";
-const TRANSCRIBE_ENV: &str = "HIGHLITE_CAPTURE_TRANSCRIBE";
 const LANGUAGE_ENV: &str = "HIGHLITE_CAPTURE_LANGUAGE";
 const COMPILER_BIN_ENV: &str = "HIGHLITE_COMPILER_BIN";
 const ASR_TIMEOUT_ENV: &str = "HIGHLITE_CAPTURE_ASR_TIMEOUT_SECONDS";
@@ -56,50 +55,24 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AsrMode {
-    Off,
-    Parakeet,
-    Whisper,
-}
-
-impl AsrMode {
-    fn parse(value: &str) -> Result<Self, ConfigError> {
-        match value {
-            "off" | "none" => Ok(Self::Off),
-            "parakeet" => Ok(Self::Parakeet),
-            "whisper" => Ok(Self::Whisper),
-            other => Err(ConfigError::new(format!(
-                "{TRANSCRIBE_ENV} must be off, parakeet, or whisper, got {other:?}"
-            ))),
-        }
-    }
-}
-
-/// Local speech-to-text only. There is no default remote endpoint and no
-/// generic command backend.
+/// Local Parakeet speech-to-text configuration for portal recordings.
 #[derive(Debug, Clone)]
 pub struct AsrConfig {
-    pub mode: AsrMode,
     pub language: Option<String>,
     pub compiler_bin: PathBuf,
     pub parakeet_bin: Option<PathBuf>,
-    pub parakeet_model: Option<PathBuf>,
-    pub whisper_bin: Option<PathBuf>,
-    pub whisper_model: Option<PathBuf>,
+    pub parakeet_model: PathBuf,
     pub timeout: Duration,
 }
 
+#[cfg(test)]
 impl AsrConfig {
-    pub fn disabled() -> Self {
+    pub(crate) fn fixture() -> Self {
         Self {
-            mode: AsrMode::Off,
             language: None,
-            compiler_bin: PathBuf::from("highlite-compiler"),
+            compiler_bin: PathBuf::from("/nonexistent/highlite-compiler"),
             parakeet_bin: None,
-            parakeet_model: None,
-            whisper_bin: None,
-            whisper_model: None,
+            parakeet_model: PathBuf::from("/nonexistent/parakeet.gguf"),
             timeout: DEFAULT_ASR_TIMEOUT,
         }
     }
@@ -307,70 +280,27 @@ fn require_file(name: &str, path: &Path) -> Result<PathBuf, ConfigError> {
 }
 
 fn read_asr() -> Result<AsrConfig, ConfigError> {
-    let mode = optional(TRANSCRIBE_ENV)
-        .map(|value| AsrMode::parse(&value))
-        .transpose()?
-        .unwrap_or(AsrMode::Off);
-    if mode == AsrMode::Off {
-        return Ok(AsrConfig::disabled());
-    }
-
     let compiler_raw = optional(COMPILER_BIN_ENV).unwrap_or_else(|| "highlite-compiler".to_owned());
     let compiler_bin = resolve_executable(&compiler_raw).ok_or_else(|| {
         ConfigError::new(format!(
             "{COMPILER_BIN_ENV} must name the canonical highlite-compiler binary"
         ))
     })?;
-    let timeout = parse_seconds(ASR_TIMEOUT_ENV, DEFAULT_ASR_TIMEOUT, 1, 86_400)?;
-    let language = optional(LANGUAGE_ENV);
-
-    match mode {
-        AsrMode::Off => unreachable!(),
-        AsrMode::Parakeet => {
-            let model = optional("HIGHLITE_PARAKEET_MODEL").ok_or_else(|| {
-                ConfigError::new("HIGHLITE_PARAKEET_MODEL is required for parakeet ASR")
-            })?;
-            let model = require_file("HIGHLITE_PARAKEET_MODEL", Path::new(&model))?;
-            let binary = match optional("HIGHLITE_PARAKEET_BIN") {
-                None => None,
-                Some(value) => Some(resolve_executable(&value).ok_or_else(|| {
-                    ConfigError::new("HIGHLITE_PARAKEET_BIN does not resolve to a file")
-                })?),
-            };
-            Ok(AsrConfig {
-                mode,
-                language,
-                compiler_bin,
-                parakeet_bin: binary,
-                parakeet_model: Some(model),
-                whisper_bin: None,
-                whisper_model: None,
-                timeout,
-            })
-        }
-        AsrMode::Whisper => {
-            let model = optional("HIGHLITE_WHISPER_MODEL").ok_or_else(|| {
-                ConfigError::new("HIGHLITE_WHISPER_MODEL is required for whisper ASR")
-            })?;
-            let model = require_file("HIGHLITE_WHISPER_MODEL", Path::new(&model))?;
-            let binary = match optional("HIGHLITE_WHISPER_BIN") {
-                None => None,
-                Some(value) => Some(resolve_executable(&value).ok_or_else(|| {
-                    ConfigError::new("HIGHLITE_WHISPER_BIN does not resolve to a file")
-                })?),
-            };
-            Ok(AsrConfig {
-                mode,
-                language,
-                compiler_bin,
-                parakeet_bin: None,
-                parakeet_model: None,
-                whisper_bin: binary,
-                whisper_model: Some(model),
-                timeout,
-            })
-        }
-    }
+    let model = required("HIGHLITE_PARAKEET_MODEL")?;
+    let parakeet_model = require_file("HIGHLITE_PARAKEET_MODEL", Path::new(&model))?;
+    let parakeet_bin = optional("HIGHLITE_PARAKEET_BIN")
+        .map(|value| {
+            resolve_executable(&value)
+                .ok_or_else(|| ConfigError::new("HIGHLITE_PARAKEET_BIN does not resolve to a file"))
+        })
+        .transpose()?;
+    Ok(AsrConfig {
+        language: optional(LANGUAGE_ENV),
+        compiler_bin,
+        parakeet_bin,
+        parakeet_model,
+        timeout: parse_seconds(ASR_TIMEOUT_ENV, DEFAULT_ASR_TIMEOUT, 1, 86_400)?,
+    })
 }
 
 impl Config {

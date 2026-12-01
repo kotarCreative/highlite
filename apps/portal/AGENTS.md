@@ -264,8 +264,8 @@ tenancy rules are unchanged.
   capture, ZIP, comment file, or attachment, and stores no comments or session content. The
   current portal embed upload is a Convex HTTP route (`/api/capture-upload`), not a gateway
   route, and it never feeds this view. The separate authenticated Convex read path and queued
-  panel are implemented here but not deployed to production. Queued raw sources for
-  `HIGHLITE_CAPTURE_ORG_ID` are shown to current members and labelled `queued`, never as
+  panel are deployed (see the [production record](../../deploy/production/README.md)). Queued
+  raw sources for `HIGHLITE_CAPTURE_ORG_ID` are shown to current members and labelled `queued`, never as
   processed, compiled, or relay sessions. Isolated Convex HTTP/storage checks passed against
   real loopback Convex, and the synthetic Chromium smoke passed against a simulated capture
   stream and a mock upload edge; neither proves a hosted end-to-end deployment.
@@ -857,7 +857,7 @@ or generated guidelines.
   stable-UUID idempotency; visible failure with manual retry and no automatic retry; `queued`
   never relabelled `processed`; processor-only source read with no browser CORS or `getUrl`;
   and queued visibility limited to the caller's own current organization. The backend route
-  and queued panel are implemented here but not deployed to production. Isolated Convex
+  and queued panel are deployed. Isolated Convex
   HTTP/storage checks passed against real loopback Convex. The synthetic Chromium smoke passed
   against a simulated capture stream and a mock upload edge. These are bounded checks, not a
   hosted end-to-end deployment or production

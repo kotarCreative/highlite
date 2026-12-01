@@ -249,7 +249,7 @@ mod tests {
             bind: "127.0.0.1:8789".parse::<SocketAddr>().unwrap(),
             poll_interval: Duration::from_secs(1),
             reap_interval: Duration::from_secs(60),
-            asr: AsrConfig::disabled(),
+            asr: AsrConfig::fixture(),
             limits: ArchiveLimits::default(),
         }
     }

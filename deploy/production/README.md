@@ -1,0 +1,81 @@
+# Highlite production deployment
+
+This is the record of the live installation, not a provisioning script. Read it before
+looking for hosts, rebuilding artifacts, or planning a deployment. Update it after a
+successful rollout. The [generic runbook](../../docs/deployment.md) has staging examples;
+its placeholder names and relay configuration are not the production topology.
+
+## Live targets
+
+| Component                 | Target                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Portal and `/embed/v2.js` | Cloudflare Worker `highlite-portal` at `https://highlite-portal.kotarcreative.workers.dev`; no custom domain                   |
+| Convex                    | Production `useful-salamander-394`; use the paired public URLs in [`portal.env.example`](portal.env.example) for Worker builds |
+| Capture processor         | **Homebox**, user unit `highlite-capture-processor-test.service`; this is the live service despite the `-test` suffix          |
+| Processor ingress         | Homebox user unit `highlite-capture-test-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8789`                        |
+
+The browser uploads raw captures directly to Convex. Homebox polls the production queue,
+runs the canonical compiler and local Parakeet, and serves authenticated recording artifacts
+to the Worker. The legacy relay is not in this path.
+
+## Homebox operator notes
+
+- Homebox is the `homebox.tail184250.ts.net` machine; when you are already on it, use
+  `systemctl --user` locally. Its sshd is not enabled, and neither the unit nor its files need
+  sudo. The unit reads `~/.local/share/highlite-capture-test/processor.env`; its runner is
+  `run-processor.sh` and its binaries are under `processor-bin/` in the same directory. The old
+  on-host staging note describes the installation before production credentials were configured.
+  The unit description still says "local isolated staging": use the unit name, not that text.
+- Keep that environment file private (mode `0600`). The handoff only records paths and
+  setting names. Worker reader bindings are `HIGHLITE_CAPTURE_ARTIFACT_ORIGIN`,
+  `HIGHLITE_CAPTURE_ARTIFACT_TOKEN`, and `HIGHLITE_CAPTURE_ARTIFACT_ORG_ID`. Processor queue
+  credentials and organization pins stay in their existing server-side environment stores;
+  never copy values into Git.
+- Parakeet uses the pinned CPU CLI **v0.6.1** and `tdt_ctc-110m-q8_0.gguf` from model revision
+  `07a08a3a405d20c5434b9a1442f6e6cf571f57ad` (SHA-256
+  `614feee3a990cf0e672b0314f4da0c80ae8da9094507f5ccb7c42e43b5fc5a12`). The binary and model
+  are installed at `~/.cache/highlite/parakeet/`; the private env file names them. The current
+  code always uses Parakeet for audio without an existing transcript, so the
+  service environment no longer has a transcription mode setting.
+- For a processor upgrade, back up the current binaries and private env off-repo, install
+  the tested build, and restart **only** `highlite-capture-processor-test.service`. Check
+  the running binary and unit state. Do not restart the tunnel as part of that rollout:
+  Quick Tunnel URLs can change and the Worker pins its origin. The tunnel runner records
+  the current origin in `~/.local/share/highlite-capture-test/tunnel-origin`; do not put
+  the temporary URL in Git. The processor unit is manually started, restarts only on an
+  explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
+
+## Last verified release — 2026-12-01
+
+- **Worker:** `d3ee6b84-4bbf-4f0e-bd02-2c34c768fc6b` (`display-permission-fix`) at 100%.
+  The previous version for rollback is `969e0566-89ca-4c47-865b-c28d7b6c2ee5`.
+  `/sessions` returned 200 and live `/embed/v2.js` matched SHA-256
+  `e5affc64c3409813fb11f5bbd58fa9d98c3d6acd10d44fb48c6bff505230b24d`. The reader bindings
+  were preserved; no Convex deploy accompanied this change.
+- **Browser compiler:** unchanged WASM, SHA-256
+  `bf279cd0b04111994fa50cb35edb9ddee33e3e1d9bff0160a041d9a8613cc164`. For the JS-only fix,
+  the build reused this already verified asset; do not reuse it after compiler changes.
+- **Capture processor on Homebox:** `highlite-capture-processor` SHA-256
+  `6991d5856c741e75b5427d1e0642c04d71708f2ac40dccb61c88855d0088acae` and the canonical
+  `highlite-compiler` SHA-256 `290884c075e1f35eed2938708fa1c5deed3464a318d1eca99eae59644f4e8be3`.
+  The service is active with the previous transcription-mode line removed. Parakeet CLI SHA-256
+  `273d9a4695edb9fa930235e219bd6b254624bbf84a8062bb8d98498a615c3a0d`; model SHA-256 above.
+  A synthetic browser-format (Opus WebM) capture transcribed correctly through the installed
+  compiler and the service's exact ASR arguments. The tunnel was not restarted. The untagged
+  rollback copy from this rollout is off-repo; use the Worker version above for a Worker rollback,
+  and `~/.local/share/highlite-capture-backups/rollout-20261201T165143/` if a processor rollback
+  is needed.
+
+For Worker releases, load the public production pair from the repo root before building,
+not from `apps/portal/.env.local` (development):
+
+```sh
+set -a
+. deploy/production/portal.env.example
+set +a
+```
+
+Deploy the Vite-generated Worker config to `highlite-portal` through Wrangler;
+do not attach a domain or rewrite existing bindings for an embed-only change. Use the recorded
+release and checks as the baseline: verify only what changed, plus a targeted live check after a
+rollout. Recheck a target or artifact when it has changed or there is evidence of drift.

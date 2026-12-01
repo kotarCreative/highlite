@@ -6,6 +6,10 @@ provisions a relay, sets a secret, or adds a DNS record. The current product tar
 production environment**; the staging sequence is optional and is not the only supported path.
 Use it only when a separate staging environment is explicitly useful.
 
+For the actual deployed Worker, Convex deployment, and Homebox service, start with the
+[production deployment record](../deploy/production/README.md). Use this guide for generic
+procedures and optional staging, not as inventory of live hosts.
+
 This document does not create or update any deployment. An existing development deployment,
 if one exists, is outside this runbook; do not copy its origins, tokens, or other public
 details into these examples. `apps/portal/wrangler.jsonc` remains the build input, the
@@ -61,8 +65,8 @@ through the portal or Convex; the current portal embed upload is the explicit ex
 The current portal embed upload is described in
 [3.1 Current portal embed upload](#31-current-portal-embed-upload) and
 [5.2 Current portal embed raw upload](#52-current-portal-embed-raw-upload). The upload route and
-queued panel are **implemented here but not deployed to production**. Isolated Convex
-HTTP/storage checks passed against real loopback Convex, and the synthetic Chromium smoke
+queued panel are deployed; see the [production record](../deploy/production/README.md). Isolated
+Convex HTTP/storage checks passed against real loopback Convex, and the synthetic Chromium smoke
 passed against a simulated capture stream and a mock upload edge; neither is a hosted
 end-to-end production validation. Existing development deployments are outside this runbook;
 do not copy their public details or credentials. The Convex deployment

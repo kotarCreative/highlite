@@ -17,7 +17,7 @@ one Better Auth organization.
 2. Downloads one bounded source ZIP at a time from
    `GET /api/capture-upload/source?id=<sessionId>`.
 3. Extracts it under hard limits with no symlinks, traversal, duplicates, or encrypted entries.
-4. Transcribes narration locally when explicitly configured and the source already has no
+4. Transcribes recorded narration locally with Parakeet when the source has microphone audio but no
    transcript. Empty ASR output remains empty; the processor never invents narration.
 5. Compiles with the canonical compiler and atomically publishes only `frames/` plus
    `processor.json`.
@@ -61,31 +61,35 @@ outcome; the processor removes raw/bundle/audio/video files before publishing.
 All values are server-side environment variables. There are no browser values and no `VITE_`
 names.
 
-| Variable                                            | Required       | Meaning                                                                    |
-| --------------------------------------------------- | -------------- | -------------------------------------------------------------------------- |
-| `HIGHLITE_CAPTURE_PROCESSOR_TOKEN`                  | yes            | Convex queue/source/outcome bearer; 32-512 URL-safe characters             |
-| `HIGHLITE_CAPTURE_CONVEX_SITE`                      | yes            | Exact Convex `.site` origin, HTTPS (loopback HTTP allowed for local tests) |
-| `HIGHLITE_CAPTURE_ARTIFACT_TOKEN`                   | yes            | Independent artifact-read bearer; must differ from the processor token     |
-| `HIGHLITE_CAPTURE_ARTIFACT_DIR`                     | yes            | Absolute private persistent directory; `chmod 700`                         |
-| `HIGHLITE_CAPTURE_ARTIFACT_BIND`                    | no             | `IP:port`, default `127.0.0.1:8789`                                        |
-| `HIGHLITE_CAPTURE_ARTIFACT_ALLOW_NON_LOOPBACK`      | no             | Set to `1` to bind a non-loopback address                                  |
-| `HIGHLITE_CAPTURE_POLL_INTERVAL_SECONDS`            | no             | Default `15`, 1-3600                                                       |
-| `HIGHLITE_CAPTURE_ARTIFACT_REAP_INTERVAL_SECONDS`   | no             | Default `3600`, 60-86400                                                   |
-| `HIGHLITE_CAPTURE_TRANSCRIBE`                       | no             | `off` (default), `parakeet`, or `whisper`                                  |
-| `HIGHLITE_CAPTURE_LANGUAGE`                         | no             | Optional ASR language hint                                                 |
-| `HIGHLITE_COMPILER_BIN`                             | when ASR is on | Canonical `highlite-compiler` binary path or name                          |
-| `HIGHLITE_CAPTURE_ASR_TIMEOUT_SECONDS`              | no             | Default `600`, 1-86400                                                     |
-| `HIGHLITE_PARAKEET_BIN` / `HIGHLITE_PARAKEET_MODEL` | parakeet       | Local parakeet.cpp binary and GGUF model                                   |
-| `HIGHLITE_WHISPER_BIN` / `HIGHLITE_WHISPER_MODEL`   | whisper        | Local whisper.cpp binary and model                                         |
-| `HIGHLITE_FFMPEG`                                   | no             | Optional ffmpeg path used by the compiler adapters                         |
+| Variable                                          | Required | Meaning                                                                    |
+| ------------------------------------------------- | -------- | -------------------------------------------------------------------------- |
+| `HIGHLITE_CAPTURE_PROCESSOR_TOKEN`                | yes      | Convex queue/source/outcome bearer; 32-512 URL-safe characters             |
+| `HIGHLITE_CAPTURE_CONVEX_SITE`                    | yes      | Exact Convex `.site` origin, HTTPS (loopback HTTP allowed for local tests) |
+| `HIGHLITE_CAPTURE_ARTIFACT_TOKEN`                 | yes      | Independent artifact-read bearer; must differ from the processor token     |
+| `HIGHLITE_CAPTURE_ARTIFACT_DIR`                   | yes      | Absolute private persistent directory; `chmod 700`                         |
+| `HIGHLITE_CAPTURE_ARTIFACT_BIND`                  | no       | `IP:port`, default `127.0.0.1:8789`                                        |
+| `HIGHLITE_CAPTURE_ARTIFACT_ALLOW_NON_LOOPBACK`    | no       | Set to `1` to bind a non-loopback address                                  |
+| `HIGHLITE_CAPTURE_POLL_INTERVAL_SECONDS`          | no       | Default `15`, 1-3600                                                       |
+| `HIGHLITE_CAPTURE_ARTIFACT_REAP_INTERVAL_SECONDS` | no       | Default `3600`, 60-86400                                                   |
+| `HIGHLITE_CAPTURE_LANGUAGE`                       | no       | Optional ASR language hint                                                 |
+| `HIGHLITE_COMPILER_BIN`                           | no       | Canonical compiler path or name; defaults to `highlite-compiler` on PATH   |
+| `HIGHLITE_CAPTURE_ASR_TIMEOUT_SECONDS`            | no       | Default `600`, 1-86400                                                     |
+| `HIGHLITE_PARAKEET_BIN`                           | no       | Local parakeet.cpp binary; otherwise discovered on PATH                    |
+| `HIGHLITE_PARAKEET_MODEL`                         | yes      | Local Parakeet GGUF model                                                  |
+| `HIGHLITE_FFMPEG`                                 | no       | Optional ffmpeg path used by the compiler adapters                         |
 
 Startup fails closed for a missing/weak/reused token, a non-absolute or group/world-accessible
 artifact directory, a bare-site URL with a path/query/credentials, a non-loopback plain-HTTP
 Convex origin, or a non-loopback artifact bind without the explicit opt-in.
 
-There is no generic ASR command backend and no default remote transcription endpoint. The
-processor runs only the configured local Parakeet/Whisper path through the canonical compiler
-CLI, with a strict timeout and a sanitized environment.
+Install `parakeet-cli` and `ffmpeg` on the processor host and configure the local Parakeet model
+and compiler binary before startup. Remove any legacy transcription mode override from the
+service environment when upgrading. Already processed recordings cannot be backfilled from
+deleted audio.
+
+There is no generic ASR command backend or remote transcription endpoint. The processor runs
+Parakeet through the canonical compiler CLI, with a strict timeout and a
+sanitized environment.
 
 ## Build and run
 
@@ -95,7 +99,7 @@ From the repository root:
 cargo build --release -p capture-processor
 ```
 
-Build the compiler binary too only when ASR is enabled:
+Build the compiler binary for local transcription:
 
 ```sh
 cargo build --release -p highlite-compiler
@@ -111,6 +115,10 @@ HIGHLITE_CAPTURE_ARTIFACT_TOKEN="$LOCAL_ARTIFACT_READ_TOKEN" \
 HIGHLITE_CAPTURE_CONVEX_SITE="http://127.0.0.1:3211" \
 HIGHLITE_CAPTURE_ARTIFACT_DIR="/tmp/highlite-capture-processor" \
 HIGHLITE_CAPTURE_ARTIFACT_BIND="127.0.0.1:8789" \
+HIGHLITE_COMPILER_BIN="$PWD/target/release/highlite-compiler" \
+HIGHLITE_PARAKEET_BIN=/opt/parakeet/parakeet-cli \
+HIGHLITE_PARAKEET_MODEL=/opt/parakeet/model.gguf \
+HIGHLITE_FFMPEG=/usr/bin/ffmpeg \
 ./target/release/highlite-capture-processor
 ```
 
@@ -126,17 +134,6 @@ capacity-limited directory. Put the read route behind TLS and point the portal W
 
 Do not share a data directory, token, Convex deployment, or organization pin between
 environments. Do not point the processor at the legacy relay.
-
-With local Parakeet:
-
-```sh
-HIGHLITE_CAPTURE_TRANSCRIBE=parakeet \
-HIGHLITE_COMPILER_BIN="$PWD/target/release/highlite-compiler" \
-HIGHLITE_PARAKEET_BIN=/opt/parakeet/parakeet-cli \
-HIGHLITE_PARAKEET_MODEL=/opt/parakeet/model.gguf \
-HIGHLITE_FFMPEG=/usr/bin/ffmpeg \
-./target/release/highlite-capture-processor
-```
 
 ## Safety properties
 

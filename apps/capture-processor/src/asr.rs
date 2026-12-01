@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use highlite_compiler::{TranscriptSegment, parse_transcript_json};
 
-use crate::config::{AsrConfig, AsrMode};
+use crate::config::AsrConfig;
 
 const STDOUT_CAP: usize = 8 * 1024 * 1024;
 const STDERR_DRAIN_CHUNK: usize = 8 * 1024;
@@ -51,10 +51,6 @@ pub fn transcribe_audio(
     audio: &Path,
     work_directory: &Path,
 ) -> Result<Vec<TranscriptSegment>, AsrError> {
-    if config.mode == AsrMode::Off {
-        return Ok(Vec::new());
-    }
-
     let scratch = tempfile::Builder::new()
         .prefix("asr-")
         .tempdir_in(work_directory)
@@ -64,30 +60,10 @@ pub fn transcribe_audio(
     command
         .arg("transcribe")
         .arg(audio)
-        .arg("--transcribe")
-        .arg(match config.mode {
-            AsrMode::Off => "off",
-            AsrMode::Parakeet => "parakeet",
-            AsrMode::Whisper => "whisper",
-        });
-    match config.mode {
-        AsrMode::Off => {}
-        AsrMode::Parakeet => {
-            if let Some(binary) = &config.parakeet_bin {
-                command.arg("--parakeet").arg(binary);
-            }
-            if let Some(model) = &config.parakeet_model {
-                command.arg("--parakeet-model").arg(model);
-            }
-        }
-        AsrMode::Whisper => {
-            if let Some(binary) = &config.whisper_bin {
-                command.arg("--whisper").arg(binary);
-            }
-            if let Some(model) = &config.whisper_model {
-                command.arg("--model").arg(model);
-            }
-        }
+        .args(["--transcribe", "parakeet", "--parakeet-model"])
+        .arg(&config.parakeet_model);
+    if let Some(binary) = &config.parakeet_bin {
+        command.arg("--parakeet").arg(binary);
     }
     if let Some(language) = &config.language {
         command.arg("--language").arg(language);
@@ -102,10 +78,6 @@ pub fn transcribe_audio(
         .stderr(Stdio::piped());
     copy_allowlisted_env(&mut command, "PATH");
     copy_allowlisted_env(&mut command, "HIGHLITE_FFMPEG");
-    copy_allowlisted_env(&mut command, "HIGHLITE_PARAKEET_BIN");
-    copy_allowlisted_env(&mut command, "HIGHLITE_PARAKEET_MODEL");
-    copy_allowlisted_env(&mut command, "HIGHLITE_WHISPER_BIN");
-    copy_allowlisted_env(&mut command, "HIGHLITE_WHISPER_MODEL");
 
     let stdout = run_bounded(command, config.timeout, STDOUT_CAP)?;
     let text = String::from_utf8(stdout).map_err(|_| AsrError::InvalidOutput)?;

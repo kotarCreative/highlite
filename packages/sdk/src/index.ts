@@ -1236,7 +1236,17 @@ class Highlite implements HighliteController {
       step: stepNumber,
       total,
     });
-    if (decision === 'granted') toolbar.setPermissionWaiting(waitingMessage);
+    if (decision === 'granted') {
+      if (step.kind === 'display') {
+        // A shared tab can deliver pixels as soon as the browser grants access.
+        // Close the in-page prompt before opening the browser's picker so neither
+        // the first still nor the source video can pick up that prompt.
+        toolbar.dismissPermission();
+        toolbar.setStatus(waitingMessage);
+      } else {
+        toolbar.setPermissionWaiting(waitingMessage);
+      }
+    }
     return decision;
   }
 

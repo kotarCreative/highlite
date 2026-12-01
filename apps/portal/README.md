@@ -821,7 +821,7 @@ local/relay modes.
   on a manual retry. The endpoint is idempotent on that UUID: a retry after a timeout returns
   the existing queued session instead of storing a second copy.
 
-Backend contract (implemented here; not deployed to production):
+Backend contract (see the [production deployment record](../../deploy/production/README.md) for live targets):
 
 | Route and method                                 | Purpose                                | Required credential                                 |
 | ------------------------------------------------ | -------------------------------------- | --------------------------------------------------- |
@@ -896,11 +896,12 @@ relay Send, or public storage URL.
 Without a running processor, the upload queue remains visible and raws expire after seven
 days. Enabling the [capture processor](../capture-processor/README.md) lets it pick up new and
 already queued, unexpired uploads for the pinned organization. No snippet change or re-upload
-is needed. To transcribe captured narration, enable a local model with `HIGHLITE_CAPTURE_TRANSCRIBE`
-(`parakeet` or `whisper`). Transcription is off by default; audio is not sent to a third-party
-endpoint. Sessions shows the compiler's selected frames and
-any associated narration separately from relay sessions. A recording with no narration can still
-compile. The processed list shows up to 50 recent outcomes, including failures.
+is needed. The processor transcribes recorded narration locally with Parakeet. Install and
+configure a local model before startup. The site's microphone opt-in and the browser's permission
+requirement are unchanged, and audio is not sent to a third-party endpoint. Sessions shows the
+compiler's selected frames and any associated narration separately from relay sessions. A
+recording with no narration can still compile. The processed list shows up to 50 recent outcomes,
+including failures.
 
 Configure the local transcription model **before** starting the processor if you need narration
 for existing uploads: the source is removed after a terminal outcome, so turning on ASR later
@@ -953,17 +954,16 @@ A local smoke test for an implementing operator:
    exact endpoint. Confirm there is no separate Send/review control, no compiler runs in this
    path, a failure stays visible with manual retry only, and the transient queued state is
    visible to a signed-in member of the upload's own organization and not to another
-   organization through the implemented queued panel. This is local/synthetic verification
-   only: the panel is not deployed to production, and the Chromium smoke uses a simulated
-   capture stream and mock upload edge, not a hosted end-to-end deployment.
+   organization through the queued panel. The Chromium smoke uses a simulated capture stream
+   and mock upload edge, not the live deployment.
 6. Confirm a missing endpoint or signing key hides the copy action with a brief status and
    does not fall back to local save, compile, relay, or a silent queue.
 7. Do not run the processor, ASR, or a cleanup job. Retention and quota expiry remain
    unverified and unenforced.
 
-The [deployment runbook](../../docs/deployment.md) is preparation only; it does not authorize
-a deployment. It keeps the staging environment as an optional example and describes the
-production-only rollout separately.
+The [production deployment record](../../deploy/production/README.md) lists the live configuration.
+The [generic deployment runbook](../../docs/deployment.md) describes rollout and optional staging
+procedures; neither document authorizes a deployment.
 
 The current portal embed defaults to floating UI, explicit user-started capture,
 permission-prompted frames, interactions on, form values off, an exact required upload
@@ -1279,8 +1279,7 @@ signed-in role guess. Cover at least:
   auth-provider IDs, member data, credentials, and gateway configuration.
 
 The portal Worker has no ingest endpoint or artifact hosting. The current portal embed uploads
-a raw source to the Convex `/api/capture-upload` route; that route and the queued panel are
-**implemented here but not deployed to production**. The legacy relay path remains separate
+a raw source to the Convex `/api/capture-upload` route. The legacy relay path remains separate
 for standalone clients. Add a separate acceptance test proving uploaded raw sources stay
 private and distinct from processed output, are never publicly listed or retrievable, and that
 reviewer text stays out of ingest responses and session lists. Isolated Convex HTTP/storage

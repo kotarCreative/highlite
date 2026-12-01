@@ -530,9 +530,14 @@ async function captureUntilStop(page, state, postsBefore = 0) {
   assert.equal(await launcher.isVisible(), false, 'The corner launcher hides during permissions.');
   assert.equal(await page.evaluate(() => window.__v2Smoke.displayCalls), 0);
   await dialog.getByRole('button', { name: 'Share this tab' }).click();
+  assert.equal(
+    await page.evaluate(() => window.__v2Smoke.permissionVisibleAtDisplayRequest),
+    false,
+    'The approval dialog must be hidden before the shared tab can supply its first frame.',
+  );
   assert.equal(await page.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
   const mark = page.getByRole('button', { name: 'Mark a moment in Highlite' });
-  await mark.waitFor({ state: 'visible', timeout: 30_000 });
+  await mark.and(page.locator(':enabled')).waitFor({ state: 'visible', timeout: 30_000 });
 
   await page.locator('#complete-purchase').click();
   await page.waitForTimeout(350);
@@ -691,20 +696,22 @@ try {
       }
       return getUserMedia(constraints);
     };
+    const getDisplayMedia = async () => {
+      window.__v2Smoke.displayCalls += 1;
+      const backdrop = document
+        .querySelector('[data-highlite-root]')
+        ?.shadowRoot?.querySelector('.backdrop');
+      window.__v2Smoke.permissionVisibleAtDisplayRequest = backdrop && !backdrop.hidden;
+      return stream;
+    };
     try {
       Object.defineProperty(mediaDevices, 'getDisplayMedia', {
         configurable: true,
-        value: async () => {
-          window.__v2Smoke.displayCalls += 1;
-          return stream;
-        },
+        value: getDisplayMedia,
       });
     } catch {
       const patched = Object.create(mediaDevices ?? {});
-      patched.getDisplayMedia = async () => {
-        window.__v2Smoke.displayCalls += 1;
-        return stream;
-      };
+      patched.getDisplayMedia = getDisplayMedia;
       Object.defineProperty(navigator, 'mediaDevices', {
         configurable: true,
         value: patched,
@@ -881,7 +888,11 @@ try {
     false,
     'Microphone audio must be absent unless the site opted in.',
   );
-  assert.ok(manifest.timeline.some((event) => event.kind === 'click'));
+  assert.equal(
+    manifest.timeline.filter((event) => event.kind === 'click').length,
+    2,
+    'Only the two host-page clicks should be recorded, not the approval click.',
+  );
   assert.ok(manifest.timeline.some((event) => event.kind === 'mark'));
   assert.ok(
     entries.get('video.webm').length > 0,
