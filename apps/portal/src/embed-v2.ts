@@ -23,7 +23,7 @@ const RELAY_NOT_SUPPORTED_MESSAGE =
 
 const FINISH_LABEL = 'Stop & upload';
 const UPLOAD_DISCLOSURE =
-  "The stop icon (Stop & upload) ends recording and sends it to this site's private storage. Discard sends nothing.";
+  "Stop & upload ends the recording and sends it to this site's private storage. If processing is enabled, workspace members can view selected frames and a transcript from any recorded narration. Discard sends nothing.";
 
 function failSetup(message: string): void {
   warnEmbed(message);
@@ -84,13 +84,14 @@ function start(): void {
       createCapture: (options) =>
         createHighlite({
           ...options,
-          launchDialog: true,
+          startOnLaunch: true,
           uiCopy: {
             stopLabel: FINISH_LABEL,
-            launcherDisclosure: UPLOAD_DISCLOSURE,
             disclosure: `Highlite records screen video, still frames, and interaction timing${
-              options.capture?.microphone ? ', plus microphone audio if you allow it' : ''
-            }. Shared screen pixels aren't automatically redacted.`,
+              options.capture?.microphone
+                ? ', plus microphone audio if you allow it.'
+                : '. Microphone is off for this site.'
+            } ${UPLOAD_DISCLOSURE}`,
           },
         }),
       warn: warnEmbed,

@@ -510,21 +510,26 @@ async function readUploadPanel(page) {
 async function captureUntilStop(page, state, postsBefore = 0) {
   const launcher = page.getByRole('button', { name: 'Open Highlite tools' });
   await launcher.waitFor({ state: 'visible', timeout: 30_000 });
-  const notice = page.getByText(/The stop icon \(Stop & upload\) ends recording/);
-  assert.ok(await notice.isVisible(), 'The upload disclosure must be visible before capture.');
-  assert.match(await notice.textContent(), /sends it to this site's private storage/i);
+  const notice = page.getByText(/sends it to this site's private storage/i);
+  assert.equal(await notice.isVisible(), false, 'No upload card should appear above the launcher.');
   await launcher.click();
-  const dialog = page.getByRole('dialog', { name: 'Highlite session', exact: true });
-  assert.doesNotMatch(await dialog.textContent(), /Stop & upload|private storage/i);
+  const dialog = page.getByRole('dialog', { name: 'Current tab', exact: true });
+  const disclosure = dialog.getByText(/Stop & upload ends the recording/);
+  assert.ok(
+    await disclosure.isVisible(),
+    'The first permission dialog must disclose the upload before capture.',
+  );
+  assert.match(
+    await disclosure.textContent(),
+    /private storage.*workspace members can view selected frames and a transcript/i,
+  );
   const box = await dialog.boundingBox();
   const viewport = page.viewportSize();
   assert.ok(box && viewport && Math.abs(box.x + box.width / 2 - viewport.width / 2) < 2);
   assert.ok(Math.abs(box.y + box.height / 2 - viewport.height / 2) < 2);
-  await dialog.getByRole('button', { name: 'Start Highlite' }).click();
-  await dialog.waitFor({ state: 'hidden' });
-  assert.equal(await launcher.isVisible(), false, 'The corner launcher hides during capture.');
-
-  await page.getByRole('button', { name: 'Share this tab' }).click();
+  assert.equal(await launcher.isVisible(), false, 'The corner launcher hides during permissions.');
+  assert.equal(await page.evaluate(() => window.__v2Smoke.displayCalls), 0);
+  await dialog.getByRole('button', { name: 'Share this tab' }).click();
   assert.equal(await page.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
   const mark = page.getByRole('button', { name: 'Mark a moment in Highlite' });
   await mark.waitFor({ state: 'visible', timeout: 30_000 });
@@ -681,6 +686,9 @@ try {
     const getUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
     mediaDevices.getUserMedia = (constraints) => {
       window.__v2Smoke.microphoneCalls += 1;
+      if (new URLSearchParams(location.search).has('blocked')) {
+        return Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+      }
       return getUserMedia(constraints);
     };
     try {
@@ -704,7 +712,14 @@ try {
     }
     Object.defineProperty(navigator, 'permissions', {
       configurable: true,
-      value: { query: async () => ({ state: 'prompt' }) },
+      value: {
+        query: async () => {
+          const params = new URLSearchParams(location.search);
+          return {
+            state: params.has('granted') ? 'granted' : params.has('denied') ? 'denied' : 'prompt',
+          };
+        },
+      },
     });
 
     window.addEventListener('highlite:ready', () => {
@@ -971,9 +986,10 @@ try {
   try {
     await micPage.goto(`${portalBase}/microphone-capture`, { waitUntil: 'load' });
     await micPage.getByRole('button', { name: 'Open Highlite tools' }).click();
-    await micPage.getByRole('button', { name: 'Start Highlite' }).click();
-    const allowMicrophone = micPage.getByRole('button', { name: 'Allow microphone' });
+    const micDialog = micPage.getByRole('dialog', { name: 'Microphone', exact: true });
+    const allowMicrophone = micDialog.getByRole('button', { name: 'Allow microphone' });
     await allowMicrophone.waitFor({ state: 'visible', timeout: 30_000 });
+    assert.ok(await micDialog.getByText(/Stop & upload ends the recording/).isVisible());
     assert.equal(await micPage.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
     await allowMicrophone.click();
     const micShare = micPage.getByRole('button', { name: 'Share this tab' });
@@ -992,7 +1008,7 @@ try {
     await micPage.getByRole('button', { name: 'Stop & upload' }).click();
     await micResponse;
     await expectUploadCheckmark(micPage);
-    assert.equal(await micPage.getByRole('dialog', { name: 'Highlite session' }).count(), 0);
+    assert.equal(await micPage.getByRole('dialog').count(), 0);
 
     assert.equal(
       uploadState.posts.length,
@@ -1020,6 +1036,31 @@ try {
     );
     await micPage.screenshot({ path: join(runDir, 'microphone-queued.png') });
     log('  - opt-in microphone audio and both timeline offsets shipped in the ZIP');
+
+    await micPage.goto(`${portalBase}/microphone-capture?blocked`, { waitUntil: 'load' });
+    await micPage.getByRole('button', { name: 'Open Highlite tools' }).click();
+    await allowMicrophone.click();
+    const shareDialog = micPage.getByRole('dialog', { name: 'Current tab', exact: true });
+    await shareDialog.getByText(/Microphone unavailable/).waitFor({ state: 'visible' });
+    assert.equal(await micPage.evaluate(() => window.__v2Smoke.microphoneCalls), 1);
+    await shareDialog.getByRole('button', { name: 'Cancel Highlite and discard' }).click();
+
+    await micPage.goto(`${portalBase}/microphone-capture?denied`, { waitUntil: 'load' });
+    await micPage.getByRole('button', { name: 'Open Highlite tools' }).click();
+    await micDialog.getByText(/Change Microphone to Ask or Allow/).waitFor({ state: 'visible' });
+    assert.equal(await allowMicrophone.isVisible(), false);
+    await micDialog.getByRole('button', { name: 'Continue without audio' }).click();
+    await shareDialog.waitFor({ state: 'visible' });
+    assert.equal(await micPage.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
+
+    await micPage.goto(`${portalBase}/microphone-capture?granted`, { waitUntil: 'load' });
+    await micPage.getByRole('button', { name: 'Open Highlite tools' }).click();
+    await shareDialog.waitFor({ state: 'visible' });
+    assert.equal(await micDialog.isVisible(), false, 'A remembered mic grant needs no prompt.');
+    assert.equal(await micPage.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
+    await shareDialog.getByRole('button', { name: 'Share this tab' }).click();
+    await micPage.waitForFunction(() => window.__v2Smoke.microphoneCalls === 1);
+    assert.equal(uploadState.posts.length, micBaseline + 1);
   } finally {
     await micPage.close();
   }
@@ -1032,13 +1073,12 @@ try {
   try {
     await cancelPage.goto(`${portalBase}/cancel-capture`, { waitUntil: 'load' });
     await cancelPage.getByRole('button', { name: 'Open Highlite tools' }).click();
-    const startDialog = cancelPage.getByRole('dialog', { name: 'Highlite session', exact: true });
+    const startDialog = cancelPage.getByRole('dialog', { name: 'Current tab', exact: true });
     await startDialog.waitFor({ state: 'visible' });
     await cancelPage.keyboard.press('Escape');
     await startDialog.waitFor({ state: 'hidden' });
     assert.equal(await cancelPage.evaluate(() => window.__v2Smoke.displayCalls), 0);
     await cancelPage.getByRole('button', { name: 'Open Highlite tools' }).click();
-    await cancelPage.getByRole('button', { name: 'Start Highlite' }).click();
     const cancelButton = cancelPage.getByRole('button', {
       name: 'Cancel Highlite and discard',
     });
@@ -1075,7 +1115,6 @@ try {
   try {
     await noVideoPage.goto(`${portalBase}/no-source-video`, { waitUntil: 'load' });
     await noVideoPage.getByRole('button', { name: 'Open Highlite tools' }).click();
-    await noVideoPage.getByRole('button', { name: 'Start Highlite' }).click();
     const skipShare = noVideoPage.getByRole('button', {
       name: 'Continue without source video',
     });

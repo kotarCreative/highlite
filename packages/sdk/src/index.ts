@@ -65,8 +65,8 @@ export interface HighliteOptions {
   mount?: HTMLElement;
   ui?: 'floating' | 'headless';
   zIndex?: number;
-  /** Open a centered start dialog instead of a panel above the floating launcher. */
-  launchDialog?: boolean;
+  /** Open the permission flow directly from the floating launcher. */
+  startOnLaunch?: boolean;
   /** Optional host copy for the floating launch panel and finish control. */
   uiCopy?: ToolbarUiCopy;
   capture?: {
@@ -272,7 +272,7 @@ const MICROPHONE_PERMISSION: PermissionStep = {
     'Highlite records your spoken explanation so an agent can follow the reasoning behind each interaction, not just the clicks.',
   details: [
     'Audio is recorded in this tab only while a Highlite session is running.',
-    'The SDK does not upload audio by itself.',
+    'If microphone access is blocked, allow it in your browser’s site settings and start again.',
   ],
   allowLabel: 'Allow microphone',
   skipLabel: 'Continue without audio',
@@ -554,7 +554,7 @@ class Highlite implements HighliteController {
       const mount = options.mount ?? document.body;
       this.#toolbar = new CaptureToolbar(mount, {
         zIndex: options.zIndex ?? 2147483000,
-        launchDialog: options.launchDialog === true,
+        startOnLaunch: options.startOnLaunch === true,
         ...(options.uiCopy ? { uiCopy: options.uiCopy } : {}),
         onStart: () => void this.start().catch((error: unknown) => this.#reportError(error)),
         onMark: () => void this.mark().catch((error: unknown) => this.#reportError(error)),
@@ -1111,12 +1111,25 @@ class Highlite implements HighliteController {
 
   async #beginCapture(): Promise<void> {
     const microphoneEnabled = this.#captureOptions.microphone !== false;
-    const microphonePreApproved = microphoneEnabled ? await this.#hasMicrophonePermission() : false;
+    const microphonePermission = microphoneEnabled ? await this.#microphonePermission() : 'prompt';
+    const microphonePreApproved = microphonePermission === 'granted';
+    const microphoneStep =
+      this.#options.startOnLaunch && microphonePermission === 'denied'
+        ? {
+            ...MICROPHONE_PERMISSION,
+            blockedReason:
+              'Microphone access is blocked. Change Microphone to Ask or Allow in your browser’s site settings, then restart Highlite.',
+          }
+        : MICROPHONE_PERMISSION;
     if (!microphoneEnabled) this.#microphoneState = 'disabled';
 
     const steps: Array<{ step: PermissionStep; preApproved: boolean }> = [];
-    if (microphoneEnabled) {
-      steps.push({ step: MICROPHONE_PERMISSION, preApproved: microphonePreApproved });
+    // The direct launcher puts the upload disclosure in the first permission prompt.
+    // Don't start a previously approved mic before the user sees that prompt.
+    const deferMicrophone =
+      this.#options.startOnLaunch && microphonePreApproved && this.#frameProvider !== undefined;
+    if (microphoneEnabled && !deferMicrophone) {
+      steps.push({ step: microphoneStep, preApproved: microphonePreApproved });
     }
     if (this.#frameProvider) {
       steps.push({
@@ -1124,6 +1137,7 @@ class Highlite implements HighliteController {
         preApproved: false,
       });
     }
+    if (deferMicrophone) steps.push({ step: MICROPHONE_PERMISSION, preApproved: true });
 
     const promptTotal = steps.filter((entry) => !entry.preApproved).length;
     let promptNumber = 0;
@@ -1141,8 +1155,11 @@ class Highlite implements HighliteController {
         else this.#addWarning('Visual evidence unavailable: screen sharing was not approved.');
         continue;
       }
-      if (step.kind === 'microphone') await this.#startMicrophone();
-      else await this.#startFrames();
+      if (step.kind === 'microphone') {
+        if (!deferMicrophone || this.#frameAvailable) await this.#startMicrophone();
+      } else {
+        await this.#startFrames();
+      }
       this.#toolbar?.dismissPermission();
     }
 
@@ -1187,14 +1204,14 @@ class Highlite implements HighliteController {
     });
   }
 
-  async #hasMicrophonePermission(): Promise<boolean> {
+  async #microphonePermission(): Promise<PermissionState> {
     const permissions = navigator.permissions;
-    if (!permissions?.query) return false;
+    if (!permissions?.query) return 'prompt';
     try {
       const status = await permissions.query({ name: 'microphone' as PermissionName });
-      return status.state === 'granted';
+      return status.state;
     } catch {
-      return false;
+      return 'prompt';
     }
   }
 
@@ -1206,7 +1223,19 @@ class Highlite implements HighliteController {
     const toolbar = this.#toolbar;
     if (!toolbar) return 'granted';
     const { waitingMessage, ...request } = step;
-    const decision = await toolbar.requestPermission({ ...request, step: stepNumber, total });
+    const details =
+      step.kind === 'display' && this.#microphoneState === 'denied'
+        ? [
+            'Microphone unavailable. You can share the screen and continue without audio.',
+            ...request.details,
+          ]
+        : request.details;
+    const decision = await toolbar.requestPermission({
+      ...request,
+      details,
+      step: stepNumber,
+      total,
+    });
     if (decision === 'granted') toolbar.setPermissionWaiting(waitingMessage);
     return decision;
   }

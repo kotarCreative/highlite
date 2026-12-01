@@ -26,6 +26,7 @@ export interface PermissionRequest {
   details: readonly string[];
   allowLabel: string;
   skipLabel: string;
+  blockedReason?: string;
 }
 
 export type PermissionDecision = 'granted' | 'skipped';
@@ -37,15 +38,13 @@ export interface ToolbarUiCopy {
   stopLabel?: string;
   /** Pre-start disclosure text; defaults to the generic screen/microphone notice. */
   disclosure?: string;
-  /** Optional pre-start notice displayed above the launcher, outside the start dialog. */
-  launcherDisclosure?: string;
 }
 
 export type LauncherFeedback = { kind: 'busy' | 'success'; message: string } | null;
 
 export interface ToolbarOptions {
   zIndex: number;
-  launchDialog?: boolean;
+  startOnLaunch?: boolean;
   uiCopy?: ToolbarUiCopy;
   onStart: () => void;
   onMark: () => void;
@@ -109,7 +108,6 @@ button, select { font: inherit; }
   .launcher-label, .launcher-indicator { transition: none; }
   .launcher[data-feedback='busy'] .launcher-spinner { animation: none; }
 }
-.launcher-disclosure { margin: 0 0 8px auto; width: fit-content; max-width: 100%; padding: 5px 8px; border-radius: 6px; background: var(--hl-surface); color: var(--hl-ink); text-align: right; font-size: 11px; }
 .launcher-feedback { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .launcher:focus-visible, button:focus-visible, select:focus-visible { outline: 3px solid var(--hl-primary); outline-offset: 2px; }
 .panel { margin-bottom: 10px; padding: 14px; border: 1px solid var(--hl-line); border-radius: 16px; background: var(--hl-surface); box-shadow: 0 12px 36px #30232d24; }
@@ -174,10 +172,8 @@ canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events:
 }
 .backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--hl-overlay); pointer-events: auto; }
 .backdrop[hidden] { display: none; }
-.modal { position: relative; width: min(430px, 100%); padding: 20px; border: 1px solid var(--hl-line); border-radius: 16px; background: var(--hl-surface); box-shadow: 0 24px 64px #20161c55; color: var(--hl-ink); }
+.modal { position: relative; width: min(430px, 100%); max-height: calc(100dvh - 40px); overflow-y: auto; padding: 20px; border: 1px solid var(--hl-line); border-radius: 16px; background: var(--hl-surface); box-shadow: 0 24px 64px #20161c55; color: var(--hl-ink); }
 .modal h2 { margin: 0 0 6px; padding-right: 30px; font-size: 18px; line-height: 1.25; }
-.launch-dialog { position: fixed; inset: 0; margin: auto; width: min(430px, calc(100% - 40px)); max-height: calc(100% - 40px); pointer-events: auto; }
-.launch-dialog::backdrop { background: var(--hl-overlay); pointer-events: auto; }
 .step { margin: 0 0 5px; padding-right: 30px; color: var(--hl-primary); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .close { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; padding: 0; background: transparent; color: var(--hl-muted); font-size: 20px; line-height: 1; cursor: pointer; }
 .close:hover { background: var(--hl-neutral-soft); color: var(--hl-ink); }
@@ -262,9 +258,8 @@ function iconSvg(body: string): string {
 export class CaptureToolbar {
   readonly #host: HTMLDivElement;
   readonly #root: ShadowRoot;
-  readonly #panel: HTMLDivElement | HTMLDialogElement;
+  readonly #panel: HTMLDivElement;
   readonly #launcher: HTMLButtonElement;
-  readonly #launcherDisclosure?: HTMLParagraphElement;
   readonly #launcherFeedback: HTMLSpanElement;
   readonly #status: HTMLDivElement;
   readonly #dock: HTMLDivElement;
@@ -284,6 +279,7 @@ export class CaptureToolbar {
   readonly #permissionStep: HTMLParagraphElement;
   readonly #permissionTitle: HTMLHeadingElement;
   readonly #permissionDescription: HTMLParagraphElement;
+  readonly #permissionDisclosure: HTMLParagraphElement;
   readonly #permissionDetails: HTMLUListElement;
   readonly #permissionStatus: HTMLDivElement;
   readonly #permissionAllow: HTMLButtonElement;
@@ -328,11 +324,9 @@ export class CaptureToolbar {
     if (!context) throw new Error('Canvas is unavailable; annotations cannot be drawn.');
     this.#context = context;
 
-    const panel = options.launchDialog
-      ? document.createElement('dialog')
-      : document.createElement('div');
+    const panel = document.createElement('div');
     this.#panel = panel;
-    const title = document.createElement(options.launchDialog ? 'h2' : 'strong');
+    const title = document.createElement('strong');
     title.textContent = 'Highlite session';
 
     this.#status = document.createElement('div');
@@ -343,9 +337,10 @@ export class CaptureToolbar {
 
     const disclosure = document.createElement('p');
     disclosure.className = 'disclosure';
-    disclosure.textContent =
-      options.uiCopy?.disclosure ??
-      'Microphone and screen access are requested one at a time after you press Record. Shared screen pixels are not automatically redacted.';
+    disclosure.textContent = options.startOnLaunch
+      ? ''
+      : (options.uiCopy?.disclosure ??
+        'Microphone and screen access are requested one at a time after you press Record. Shared screen pixels are not automatically redacted.');
 
     const primaryRow = document.createElement('div');
     primaryRow.className = 'row';
@@ -357,57 +352,35 @@ export class CaptureToolbar {
     primaryRow.append(this.#recordButton);
 
     panel.id = 'highlite-capture-panel';
-    if (panel instanceof HTMLDialogElement) {
-      panel.className = 'modal launch-dialog';
-      title.id = 'highlite-launch-title';
-      disclosure.id = 'highlite-launch-disclosure';
-      disclosure.className = 'description';
-      panel.setAttribute('aria-labelledby', title.id);
-      panel.setAttribute('aria-describedby', disclosure.id);
-      const cancel = this.#button('Cancel', 'Cancel starting Highlite');
-      cancel.addEventListener('click', () => this.#setPanelOpen(false));
-      primaryRow.append(cancel);
-      panel.append(title, disclosure, primaryRow);
-      panel.addEventListener('close', () => {
-        this.#launcher.setAttribute('aria-expanded', String(panel.open));
-      });
-    } else {
-      panel.className = 'panel';
-      panel.hidden = true;
-      panel.setAttribute('role', 'region');
-      panel.setAttribute('aria-label', 'Highlite session toolbar');
-      const heading = document.createElement('div');
-      heading.className = 'heading';
-      heading.append(title);
-      panel.append(heading, this.#status, disclosure, primaryRow);
-    }
+    panel.className = 'panel';
+    panel.hidden = true;
+    panel.setAttribute('role', 'region');
+    panel.setAttribute('aria-label', 'Highlite session toolbar');
+    const heading = document.createElement('div');
+    heading.className = 'heading';
+    heading.append(title);
+    panel.append(heading, this.#status, disclosure, primaryRow);
 
     const toolbar = document.createElement('div');
     toolbar.className = 'toolbar';
     this.#launcher = this.#button('Highlite', 'Open Highlite tools', 'primary');
     this.#launcher.className = 'launcher';
-    this.#launcher.setAttribute('aria-expanded', 'false');
-    this.#launcher.setAttribute('aria-controls', 'highlite-capture-panel');
-    if (options.launchDialog) this.#launcher.setAttribute('aria-haspopup', 'dialog');
+    if (options.startOnLaunch) this.#launcher.setAttribute('aria-haspopup', 'dialog');
+    else {
+      this.#launcher.setAttribute('aria-expanded', 'false');
+      this.#launcher.setAttribute('aria-controls', panel.id);
+    }
     this.#launcher.innerHTML = `<span class="launcher-label">Highlite</span><span class="launcher-indicator launcher-spinner" aria-hidden="true"></span><span class="launcher-indicator launcher-check" aria-hidden="true">${iconSvg('<path d="m5 12 4 4L19 6"/>')}</span>`;
     this.#launcher.addEventListener('click', () => {
       if (this.#launcher.getAttribute('aria-disabled') === 'true') return;
-      this.#setPanelOpen(panel instanceof HTMLDialogElement || panel.hidden);
+      if (options.startOnLaunch) this.#run(options.onStart);
+      else this.#setPanelOpen(panel.hidden);
     });
 
     this.#launcherFeedback = document.createElement('span');
     this.#launcherFeedback.className = 'launcher-feedback';
     this.#launcherFeedback.setAttribute('role', 'status');
-    toolbar.append(this.#panel, this.#launcherFeedback);
-    if (options.uiCopy?.launcherDisclosure) {
-      this.#launcherDisclosure = document.createElement('p');
-      this.#launcherDisclosure.id = 'highlite-launcher-disclosure';
-      this.#launcherDisclosure.className = 'launcher-disclosure';
-      this.#launcherDisclosure.textContent = options.uiCopy.launcherDisclosure;
-      this.#launcher.setAttribute('aria-describedby', this.#launcherDisclosure.id);
-      toolbar.append(this.#launcherDisclosure);
-    }
-    toolbar.append(this.#launcher);
+    toolbar.append(this.#panel, this.#launcherFeedback, this.#launcher);
     this.#root.append(toolbar);
 
     this.#dock = document.createElement('div');
@@ -501,6 +474,13 @@ export class CaptureToolbar {
     this.#permissionDescription.id = 'highlite-permission-description';
     this.#permissionDetails = document.createElement('ul');
     this.#permissionDetails.className = 'details';
+    this.#permissionDisclosure = document.createElement('p');
+    this.#permissionDisclosure.id = 'highlite-permission-disclosure';
+    this.#permissionDisclosure.className = 'description';
+    this.#permissionDisclosure.hidden = true;
+    if (options.startOnLaunch && options.uiCopy?.disclosure) {
+      this.#permissionDisclosure.textContent = options.uiCopy.disclosure;
+    }
     this.#permissionStatus = document.createElement('div');
     this.#permissionStatus.className = 'permission-status';
     this.#permissionStatus.setAttribute('role', 'status');
@@ -520,6 +500,7 @@ export class CaptureToolbar {
       this.#permissionTitle,
       this.#permissionDescription,
       this.#permissionDetails,
+      this.#permissionDisclosure,
       this.#permissionStatus,
       actions,
     );
@@ -596,7 +577,6 @@ export class CaptureToolbar {
     if (feedback?.kind === 'busy') this.#launcher.setAttribute('aria-disabled', 'true');
     else this.#launcher.removeAttribute('aria-disabled');
     this.#launcherFeedback.textContent = feedback?.message ?? '';
-    this.#syncLauncherDisclosure();
     if (feedback?.kind === 'success') {
       this.#launcherTimer = window.setTimeout(() => this.setLauncherFeedback(null), 1_500);
     }
@@ -622,6 +602,14 @@ export class CaptureToolbar {
     this.#permissionStep.textContent = `Permission ${request.step} of ${request.total}`;
     this.#permissionTitle.textContent = request.title;
     this.#permissionDescription.textContent = request.description;
+    this.#permissionDisclosure.hidden =
+      request.step !== 1 || !this.#permissionDisclosure.textContent;
+    this.#permissionDescription.parentElement?.setAttribute(
+      'aria-describedby',
+      this.#permissionDisclosure.hidden
+        ? this.#permissionDescription.id
+        : `${this.#permissionDescription.id} ${this.#permissionDisclosure.id}`,
+    );
     this.#permissionDetails.replaceChildren(
       ...request.details.map((text) => {
         const item = document.createElement('li');
@@ -629,10 +617,10 @@ export class CaptureToolbar {
         return item;
       }),
     );
-    this.#permissionStatus.textContent = '';
+    this.#permissionStatus.textContent = request.blockedReason ?? '';
     this.#permissionAllow.textContent = request.allowLabel;
     this.#permissionAllow.setAttribute('aria-label', request.allowLabel);
-    this.#permissionAllow.disabled = false;
+    this.#permissionAllow.disabled = this.#permissionAllow.hidden = !!request.blockedReason;
     this.#permissionSkip.textContent = request.skipLabel;
     this.#permissionSkip.setAttribute('aria-label', request.skipLabel);
     this.#permissionSkip.disabled = false;
@@ -640,9 +628,9 @@ export class CaptureToolbar {
     this.#returnFocus =
       this.#root.activeElement instanceof HTMLElement ? this.#root.activeElement : null;
     this.#backdrop.hidden = false;
-    requestAnimationFrame(() => this.#permissionAllow.focus());
     return new Promise((resolve) => {
       this.#permissionResolve = resolve;
+      (request.blockedReason ? this.#permissionSkip : this.#permissionAllow).focus();
     });
   }
 
@@ -720,12 +708,14 @@ export class CaptureToolbar {
   }
 
   setCancelled(): void {
+    const returnToLauncher = this.#options.startOnLaunch && this.#launcher.hidden;
     this.dismissPermission();
     this.#recording = false;
     this.#dismissDiscard(false);
     this.#setAnnotating(false);
     this.#dock.hidden = true;
     this.#restoreLauncher();
+    if (returnToLauncher) this.#launcher.focus();
     this.setStatus('Highlite session discarded. No bundle was created.');
   }
 
@@ -787,26 +777,13 @@ export class CaptureToolbar {
   }
 
   #setPanelOpen(open: boolean): void {
-    if (this.#panel instanceof HTMLDialogElement) {
-      if (open && !this.#panel.open) this.#panel.showModal();
-      else if (!open && this.#panel.open) this.#panel.close();
-    } else {
-      this.#panel.hidden = !open;
-    }
-    this.#launcher.setAttribute('aria-expanded', String(open));
+    this.#panel.hidden = !open;
+    if (!this.#options.startOnLaunch) this.#launcher.setAttribute('aria-expanded', String(open));
   }
 
   #restoreLauncher(): void {
     this.#launcher.hidden = false;
-    this.#syncLauncherDisclosure();
-    // The centered start dialog only opens in response to the launcher.
-    if (!(this.#panel instanceof HTMLDialogElement)) this.#setPanelOpen(true);
-  }
-
-  #syncLauncherDisclosure(): void {
-    if (this.#launcherDisclosure) {
-      this.#launcherDisclosure.hidden = this.#launcher.hidden || !!this.#launcher.dataset.feedback;
-    }
+    if (!this.#options.startOnLaunch) this.#setPanelOpen(true);
   }
 
   #bindControls(): void {
@@ -830,15 +807,19 @@ export class CaptureToolbar {
     this.#canvas.addEventListener('pointercancel', this.#onPointerCancel);
     this.#permissionAllow.addEventListener('click', this.#onPermissionAllow);
     this.#permissionSkip.addEventListener('click', () => this.#finishPermission('skipped'));
-    this.#permissionClose.addEventListener('click', () => {
-      this.#run(this.#options.onCancel);
-      this.dismissPermission();
-    });
+    this.#permissionClose.addEventListener('click', this.#cancelPermission);
     this.#backdrop.addEventListener('click', (event) => {
-      if (event.target === this.#backdrop) this.#finishPermission('skipped');
+      if (event.target !== this.#backdrop) return;
+      if (this.#options.startOnLaunch) this.#cancelPermission();
+      else this.#finishPermission('skipped');
     });
     this.#backdrop.addEventListener('keydown', this.#onPermissionKeydown);
   }
+
+  readonly #cancelPermission = (): void => {
+    this.#run(this.#options.onCancel);
+    this.dismissPermission();
+  };
 
   readonly #onPermissionAllow = (): void => {
     const resolve = this.#permissionResolve;
@@ -853,7 +834,8 @@ export class CaptureToolbar {
   readonly #onPermissionKeydown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      this.#finishPermission('skipped');
+      if (this.#options.startOnLaunch) this.#cancelPermission();
+      else this.#finishPermission('skipped');
       return;
     }
     if (event.key !== 'Tab') return;
