@@ -675,10 +675,22 @@ fn find_in_path(names: &[&str]) -> Option<PathBuf> {
 
 /// Decode any supported audio file to the 16 kHz mono WAV both local engines want.
 fn decode_to_wav(ffmpeg: &Path, input: &Path, output: &Path) -> Result<(), TranscribeError> {
-    let result = Command::new(ffmpeg)
-        .arg("-y")
-        .arg("-loglevel")
-        .arg("error")
+    let mut command = Command::new(ffmpeg);
+    command.args(["-y", "-loglevel", "error"]);
+    // The hosted capture processor opts into browser media containers only. The
+    // decoder must not interpret an upload as a playlist or follow remote URLs.
+    if std::env::var_os("HIGHLITE_TRANSCRIBE_BROWSER_MEDIA_ONLY").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        command.args([
+            "-nostdin",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,ogg,wav",
+        ]);
+    }
+    let result = command
         .arg("-i")
         .arg(input)
         .arg("-ar")

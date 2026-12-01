@@ -16,6 +16,7 @@ function render(sessions: SessionsResource<SessionListDto>): string {
   return renderToStaticMarkup(
     createElement(SessionsPageView, {
       sessions,
+      processedRecordings: createElement('p', null, 'processed-recordings-slot'),
       queuedRecordings: createElement('p', null, 'queued-recordings-slot'),
     }),
   );
@@ -30,7 +31,11 @@ describe('sessions page composition', () => {
     });
 
     expect(markup).toContain('Sessions');
+    expect(markup).toContain('processed-recordings-slot');
     expect(markup).toContain('queued-recordings-slot');
+    expect(markup.indexOf('processed-recordings-slot')).toBeLessThan(
+      markup.indexOf('queued-recordings-slot'),
+    );
     expect(markup).not.toContain('Compiled sessions');
     expect(markup).not.toContain('Couldn’t load sessions');
     expect(markup).not.toContain('Try again');

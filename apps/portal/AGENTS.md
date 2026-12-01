@@ -1,8 +1,8 @@
 # Portal agent instructions
 
 `apps/portal` is the portal for Highlite. It configures workspaces and per-origin browser
-embeds and provides the workspace's authenticated, read-only Sessions view over a dedicated
-relay.
+embeds and provides the workspace's authenticated, read-only Sessions view. Processor results and
+legacy dedicated-relay sessions use separate read paths.
 
 **Current portal embed flow:** the browser records raw source with the standalone SDK after an
 explicit, permission-backed start, then uploads that source once when the user deliberately
@@ -94,9 +94,15 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
   contract for portal work. Do not fork compiler rules into the browser runtime or add a
   JavaScript compiler.
 
-The current portal embed upload is the raw-source `/api/capture-upload` path below. Any other
-portal embed upload, hosted compilation, artifact hosting, or relay integration needs an
-explicit scope change first.
+The current portal embed upload is the raw-source `/api/capture-upload` path below. The optional
+workspace-pinned [capture processor](./README.md#processing-portal-recordings) polls a
+server-only job list and compiles queued sources outside the portal and Convex. It serves only
+expiring selected frames and associated narration through a distinct reader in Sessions.
+Revalidate current organization membership, matching processor pin, and the live processed row
+on every detail and frame read. Keep processor/work and artifact/read credentials separate.
+Never add these credentials to the embed, keep derived bytes in Convex or the Worker, expose
+them via public links, or connect them to the legacy relay. Any further expansion needs an
+explicit scope change.
 
 ### Current portal embed upload
 
@@ -183,10 +189,11 @@ the earlier path; treat that as migration debt, not as a supported alternate mod
   reaps expired rows with their private files. Both bounds are per organization, not per
   deployment. The 12 MiB per-request bound is part of the contract, not a substitute for rate
   limiting or total-storage caps.
-- **Not in this flow.** There is no browser compiler, no local save, no relay Send, no
-  Parakeet/ASR worker, no final compiled/bundle output, no processed-source cleanup on
-  success, and no server auth change. A queued raw source is not a processed session and must
-  never be labelled compiled, transcribed, or ready.
+- **Upload is not processing.** There is no browser compiler, local save, relay Send, or
+  full bundle output. A queued raw source is not a processed session and must never be
+  labelled compiled, transcribed, or ready. Only the server-only processor can report a
+  terminal outcome; Convex then drops the raw file and keeps the status and existing metadata
+  through the initial expiry. The processor's private outputs expire at the same time.
 
 Do not encourage opening the queued raw ZIP from a public embed; it is untrusted browser
 output. The processor reads it server-side, and any operator inspection uses a synthetic

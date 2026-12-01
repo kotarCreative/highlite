@@ -68,7 +68,7 @@ function responseHeaders(origin?: string): Headers {
 
 function jsonResponse(
   status: number,
-  body: Record<string, string>,
+  body: object,
   origin?: string,
   extraHeaders?: Record<string, string>,
 ): Response {
@@ -403,7 +403,8 @@ export const captureUploadPost = httpAction(async (ctx, request) => {
   return retryLater(503, origin);
 });
 
-export const captureUploadSource = httpAction(async (ctx, request) => {
+function processorOrg(request: Request): string | Response {
+  if (request.headers.has('origin')) return opaqueError(403);
   const config = readCaptureProcessorConfig();
   if (config === null) {
     return opaqueError(503);
@@ -413,6 +414,12 @@ export const captureUploadSource = httpAction(async (ctx, request) => {
   if (token === null || !safeEqual(token, config.processorToken)) {
     return opaqueError(401);
   }
+  return config.orgId;
+}
+
+export const captureUploadSource = httpAction(async (ctx, request) => {
+  const orgId = processorOrg(request);
+  if (typeof orgId !== 'string') return orgId;
 
   const url = new URL(request.url);
   const ids = url.searchParams.getAll('id');
@@ -424,7 +431,7 @@ export const captureUploadSource = httpAction(async (ctx, request) => {
   let source: { storageId: GenericId<'_storage'>; sizeBytes: number } | null;
   try {
     source = await ctx.runMutation(internal.captureUploads.sourceForProcessor, {
-      orgId: config.orgId,
+      orgId,
       sessionId,
     });
   } catch {
@@ -450,4 +457,44 @@ export const captureUploadSource = httpAction(async (ctx, request) => {
       'X-Content-Type-Options': 'nosniff',
     },
   });
+});
+
+export const captureUploadWork = httpAction(async (ctx, request) => {
+  const orgId = processorOrg(request);
+  if (typeof orgId !== 'string') return orgId;
+  if (new URL(request.url).search) return opaqueError(400);
+  try {
+    const jobs = await ctx.runQuery(internal.captureUploads.workForProcessor, { orgId });
+    return jsonResponse(200, { jobs });
+  } catch {
+    return opaqueError(503);
+  }
+});
+
+export const captureUploadOutcome = httpAction(async (ctx, request) => {
+  const orgId = processorOrg(request);
+  if (typeof orgId !== 'string') return orgId;
+  const params = new URL(request.url).searchParams;
+  const sessionId = params.get('id');
+  const status = params.get('status');
+  if (
+    params.size !== 2 ||
+    sessionId === null ||
+    !isCaptureSessionId(sessionId) ||
+    (status !== 'processed' && status !== 'failed')
+  ) {
+    return opaqueError(400);
+  }
+  try {
+    const saved = await ctx.runMutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId,
+      sessionId,
+      status,
+    });
+    return saved
+      ? new Response(null, { status: 204, headers: responseHeaders() })
+      : opaqueError(404);
+  } catch {
+    return opaqueError(503);
+  }
 });

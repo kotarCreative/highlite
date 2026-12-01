@@ -762,13 +762,30 @@ recording/video, audio, and reviewer text are sensitive even in a synthetic capt
    member of another organization sees nothing. The processor source read stays pinned by
    `HIGHLITE_CAPTURE_ORG_ID`; do not widen it. If that read path does not exist, record the
    check as **not run**; do not change auth or add a bypass to demonstrate it.
-8. Do not run a processor, Parakeet/ASR worker, or final bundle build; the hourly cleanup
+8. Keep the optional processor stopped for this upload-only check; the hourly cleanup
    cron runs on its own. The 7-day retention and 20-live-slot bounds are enforced in code,
    but are not verified against a hosted deployment until a run confirms expiry and
    over-cap rejection; record that as untested.
 
 Record the endpoint, origin, queued session ID, retry result, and rejection codes without
 recording either token. This section does not authorize a deploy or a remote run.
+
+### 5.7 Portal recording processing (optional)
+
+After the upload-only check, use the [processor setup](../apps/portal/README.md#processing-portal-recordings)
+in the same isolated environment. Keep the Convex processor pin and the portal artifact reader
+pin on the same Better Auth organization. Use independent secrets for source reads and artifact
+reads, and a dedicated private processor volume per environment. The legacy relay is unrelated.
+
+Confirm that the processor can finish the unexpired test upload from 5.6, that Sessions shows
+the selected frames and correctly aligned narration, and that an authenticated non-member cannot
+load either detail or any frame. Confirm a capture without voice can complete without a
+fabricated transcript. Do not mark the hosted check passed without running it in that environment.
+
+To pause processing, stop the poller without changing the browser upload configuration. Queued
+raw sources can still be processed when the poller resumes, until their original deadline. Keep
+the processor volume private and preserve it across service restarts: acknowledged raw sources
+have already been deleted from Convex and cannot be rebuilt from the outcome rows alone.
 
 ## 6. Rollback
 

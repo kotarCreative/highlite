@@ -37,7 +37,12 @@ pub struct WrittenBundle {
     pub contact_sheet: Option<String>,
 }
 
-fn caption_for(keyframe: &CompiledKeyframe) -> String {
+/// One-line caption for a selected keyframe.
+///
+/// This is the canonical caption the contact sheet and the portal processor's
+/// recording detail both display. It prefers the spoken cue and aligned
+/// narration, then falls back to the compiler's reason label.
+pub fn keyframe_caption(keyframe: &CompiledKeyframe) -> String {
     match (&keyframe.cue, &keyframe.said) {
         (Some(cue), Some(said)) => return format!("cue “{cue}” · “{said}”"),
         (Some(cue), None) => return format!("cue “{cue}”"),
@@ -186,7 +191,7 @@ pub fn write_bundle(
                 index: keyframe.index,
                 at_ms: keyframe.at_ms,
                 reason: keyframe.reason,
-                caption: caption_for(keyframe),
+                caption: keyframe_caption(keyframe),
             })
             .collect();
         let sheet = render_contact_sheet(&sheet_frames, &title, options.contact_sheet_width)?;

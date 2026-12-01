@@ -11,7 +11,7 @@ pub mod summary;
 pub mod transcribe;
 
 pub use alignment::{AlignedText, AlignmentTarget, align_transcript};
-pub use bundle::{BundleOptions, WrittenBundle, write_bundle};
+pub use bundle::{BundleOptions, WrittenBundle, keyframe_caption, write_bundle};
 pub use compiler::{
     DocsResolver, compile_capture, compile_capture_with, docs_refs, keyframe_budget,
 };

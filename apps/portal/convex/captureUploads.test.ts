@@ -255,8 +255,8 @@ async function source(
   options: { token?: string | null; origin?: string | null; ids?: string[] } = {},
 ) {
   const headers: Record<string, string> = {};
-  if (options.origin !== null) {
-    headers.Origin = options.origin ?? ORIGIN;
+  if (options.origin) {
+    headers.Origin = options.origin;
   }
   if (options.token !== null) {
     headers.Authorization = `Bearer ${options.token ?? PROCESSOR_TOKEN}`;
@@ -1249,6 +1249,7 @@ describe('capture source processor route', () => {
 
     expect((await source(t, payload.sessionId, { token: null })).status).toBe(401);
     expect((await source(t, payload.sessionId, { token: 'wrong' })).status).toBe(401);
+    expect((await source(t, payload.sessionId, { origin: ORIGIN })).status).toBe(403);
     // The browser capability must never read a source.
     expect((await source(t, payload.sessionId, { token: site.token })).status).toBe(401);
     expect((await source(t, 'not-a-session')).status).toBe(400);
@@ -1326,5 +1327,142 @@ describe('capture source processor route', () => {
     expect(await t.mutation(internal.captureUploads.cleanupExpired, {})).toBe(3);
     expect(await storedFileCount(t)).toBe(0);
     expect(await t.run(async (ctx) => await ctx.db.query('captureUploads').collect())).toEqual([]);
+  });
+});
+
+describe('hosted capture processing', () => {
+  const processorHeaders = { Authorization: `Bearer ${PROCESSOR_TOKEN}` };
+  const workPath = '/api/capture-upload/work';
+
+  function finish(t: Test, id: string, status: string, headers = processorHeaders) {
+    return t.fetch(`/api/capture-upload/outcome?id=${id}&status=${status}`, {
+      method: 'POST',
+      headers,
+    });
+  }
+
+  test('discovers existing jobs for the pin and acknowledges only that tenant, idempotently', async () => {
+    const t = newTest();
+    const primary = await setupCapture(t, { slug: 'hosted-primary', role: 'member' });
+    const other = await setupCapture(t, { slug: 'hosted-other', role: 'admin' });
+    stubProcessorEnv(primary.seed.orgId);
+    const { sessionId } = await (await upload(t, primary.site)).json();
+    const foreign = (await (await upload(t, other.site)).json()).sessionId;
+    const auth = { headers: processorHeaders };
+    const work = await t.fetch(workPath, auth);
+    expect(work.status).toBe(200);
+    expect(work.headers.get('Cache-Control')).toBe('no-store');
+    expect(work.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    expect(await work.json()).toEqual({ jobs: [{ sessionId, expiresAt: expect.any(Number) }] });
+    expect((await t.fetch(workPath)).status).toBe(401);
+    expect(
+      (await t.fetch(workPath, { headers: { ...processorHeaders, Origin: ORIGIN } })).status,
+    ).toBe(403);
+    expect(
+      (await finish(t, sessionId, 'processed', { Authorization: `Bearer ${primary.site.token}` }))
+        .status,
+    ).toBe(401);
+    expect((await finish(t, foreign, 'processed')).status).toBe(404);
+    expect((await finish(t, sessionId, 'queued')).status).toBe(400);
+
+    const args = { expectedOrgId: primary.seed.orgId, sessionId };
+    const member = callerFor(t, primary.seed);
+    expect(await member.query(api.captureUploads.canReadProcessed, args)).toBe(false);
+    expect((await finish(t, sessionId, 'processed')).status).toBe(204);
+    expect((await finish(t, sessionId, 'processed')).status).toBe(204);
+    expect((await finish(t, sessionId, 'failed')).status).toBe(404);
+    expect(await (await t.fetch(workPath, auth)).json()).toEqual({ jobs: [] });
+    expect(await storedFileCount(t)).toBe(1); // only the other workspace's source
+    expect((await source(t, sessionId)).status).toBe(404);
+    expect(
+      await member.query(api.captureUploads.listQueued, { expectedOrgId: primary.seed.orgId }),
+    ).toEqual([]);
+    expect(
+      await member.query(api.captureUploads.listProcessingResults, {
+        expectedOrgId: primary.seed.orgId,
+      }),
+    ).toEqual([
+      {
+        sessionId,
+        status: 'processed',
+        createdAt: expect.any(Number),
+        expiresAt: expect.any(Number),
+        metadata: {},
+      },
+    ]);
+    expect(await member.query(api.captureUploads.canReadProcessed, args)).toBe(true);
+    expect(
+      await callerFor(t, other.seed).query(api.captureUploads.canReadProcessed, {
+        ...args,
+        expectedOrgId: other.seed.orgId,
+      }),
+    ).toBe(false);
+    expect(await errorCode(t.query(api.captureUploads.canReadProcessed, args))).toBe(
+      'unauthenticated',
+    );
+    expect(
+      await errorCode(
+        member.query(api.captureUploads.canReadProcessed, {
+          ...args,
+          expectedOrgId: other.seed.orgId,
+        }),
+      ),
+    ).toBe('workspace_changed');
+
+    const duplicate = await upload(t, primary.site);
+    expect(duplicate.status).toBe(200);
+    expect(await duplicate.json()).toEqual({ sessionId, status: 'queued' });
+    expect(await storedFileCount(t)).toBe(1);
+    await setExpired(t, sessionId);
+    expect(await member.query(api.captureUploads.canReadProcessed, args)).toBe(false);
+    expect(
+      await member.query(api.captureUploads.listProcessingResults, {
+        expectedOrgId: primary.seed.orgId,
+      }),
+    ).toEqual([]);
+
+    await t.run(async (ctx) => {
+      await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+        input: { model: 'member', where: [{ field: '_id', value: primary.seed.memberId }] },
+      });
+    });
+    expect(await errorCode(member.query(api.captureUploads.canReadProcessed, args))).toBe(
+      'forbidden',
+    );
+  });
+
+  test('reports terminal invalid input without granting access to artifacts', async () => {
+    const t = newTest();
+    const { seed, site } = await setupCapture(t, { slug: 'hosted-failure', role: 'member' });
+    const { sessionId } = await (await upload(t, site)).json();
+    expect((await finish(t, sessionId, 'failed')).status).toBe(204);
+    const caller = callerFor(t, seed);
+    const results = await caller.query(api.captureUploads.listProcessingResults, {
+      expectedOrgId: seed.orgId,
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ sessionId, status: 'failed' });
+    expect(
+      await caller.query(api.captureUploads.canReadProcessed, {
+        expectedOrgId: seed.orgId,
+        sessionId,
+      }),
+    ).toBe(false);
+    expect(await storedFileCount(t)).toBe(0);
+  });
+
+  test('stops serving queued work after the pinned organization is deleted', async () => {
+    const t = newTest();
+    const { seed, site } = await setupCapture(t, { slug: 'hosted-deleted-org', role: 'owner' });
+    const { sessionId } = await (await upload(t, site)).json();
+    await t.run(async (ctx) => {
+      await ctx.runMutation(components.betterAuth.adapter.deleteOne, {
+        input: { model: 'organization', where: [{ field: '_id', value: seed.orgId }] },
+      });
+    });
+    expect(await (await t.fetch(workPath, { headers: processorHeaders })).json()).toEqual({
+      jobs: [],
+    });
+    expect((await source(t, sessionId)).status).toBe(404);
   });
 });

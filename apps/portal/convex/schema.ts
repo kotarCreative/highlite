@@ -54,12 +54,19 @@ export const embeds = defineTable({
  *
  * A `reserved` row holds a live slot while its Blob is being stored; it has no
  * storage ID until `finalizeUpload` attaches one and makes it `queued`.
+ * A terminal row no longer holds a raw file or occupies a queue slot, but
+ * preserves browser upload idempotency and the visible outcome until expiry.
  */
 export const captureUploads = defineTable({
   orgId: v.string(),
   uploadId: v.string(),
   sessionId: v.string(),
-  status: v.union(v.literal('reserved'), v.literal('queued')),
+  status: v.union(
+    v.literal('reserved'),
+    v.literal('queued'),
+    v.literal('processed'),
+    v.literal('failed'),
+  ),
   sizeBytes: v.number(),
   /** Bounded host labels captured once at deliberate Stop & upload. */
   metadata: v.optional(v.record(v.string(), v.string())),

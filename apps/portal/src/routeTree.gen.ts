@@ -23,8 +23,11 @@ import { Route as ApiEmbedConfigRouteImport } from './routes/api.embed-config'
 import { Route as ApiSessionsRouteImport } from './routes/api.sessions'
 import { Route as AppSessionsSessionIdRouteImport } from './routes/_app/sessions_.$sessionId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
+import { Route as ApiRecordingsIdRouteImport } from './routes/api.recordings.$id'
 import { Route as ApiSessionsIdRouteImport } from './routes/api.sessions.$id'
+import { Route as AppSessionsRecordingsSessionIdRouteImport } from './routes/_app/sessions_.recordings.$sessionId'
 import { Route as ApiSessionsIdBundleDotzipRouteImport } from './routes/api.sessions.$id.bundle[.]zip'
+import { Route as ApiRecordingsIdFramesIndexRouteImport } from './routes/api.recordings.$id.frames.$index'
 import { Route as ApiSessionsIdFramesFrameRouteImport } from './routes/api.sessions.$id.frames.$frame'
 
 const AppRoute = AppRouteImport.update({
@@ -96,16 +99,33 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiRecordingsIdRoute = ApiRecordingsIdRouteImport.update({
+  id: '/api/recordings/$id',
+  path: '/api/recordings/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiSessionsIdRoute = ApiSessionsIdRouteImport.update({
   id: '/$id',
   path: '/$id',
   getParentRoute: () => ApiSessionsRoute,
 } as any)
+const AppSessionsRecordingsSessionIdRoute =
+  AppSessionsRecordingsSessionIdRouteImport.update({
+    id: '/sessions_/recordings/$sessionId',
+    path: '/sessions/recordings/$sessionId',
+    getParentRoute: () => AppRoute,
+  } as any)
 const ApiSessionsIdBundleDotzipRoute =
   ApiSessionsIdBundleDotzipRouteImport.update({
     id: '/bundle.zip',
     path: '/bundle.zip',
     getParentRoute: () => ApiSessionsIdRoute,
+  } as any)
+const ApiRecordingsIdFramesIndexRoute =
+  ApiRecordingsIdFramesIndexRouteImport.update({
+    id: '/frames/$index',
+    path: '/frames/$index',
+    getParentRoute: () => ApiRecordingsIdRoute,
   } as any)
 const ApiSessionsIdFramesFrameRoute =
   ApiSessionsIdFramesFrameRouteImport.update({
@@ -128,8 +148,11 @@ export interface FileRoutesByFullPath {
   '/api/sessions': typeof ApiSessionsRouteWithChildren
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/recordings/$id': typeof ApiRecordingsIdRouteWithChildren
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
+  '/sessions/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
+  '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
 }
 export interface FileRoutesByTo {
@@ -146,8 +169,11 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/recordings/$id': typeof ApiRecordingsIdRouteWithChildren
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
+  '/sessions/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
+  '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
 }
 export interface FileRoutesById {
@@ -166,8 +192,11 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/_app/sessions_/$sessionId': typeof AppSessionsSessionIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/recordings/$id': typeof ApiRecordingsIdRouteWithChildren
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
+  '/_app/sessions_/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
+  '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
 }
 export interface FileRouteTypes {
@@ -186,8 +215,11 @@ export interface FileRouteTypes {
     | '/api/sessions'
     | '/sessions/$sessionId'
     | '/api/auth/$'
+    | '/api/recordings/$id'
     | '/api/sessions/$id'
+    | '/sessions/recordings/$sessionId'
     | '/api/sessions/$id/bundle.zip'
+    | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -204,8 +236,11 @@ export interface FileRouteTypes {
     | '/'
     | '/sessions/$sessionId'
     | '/api/auth/$'
+    | '/api/recordings/$id'
     | '/api/sessions/$id'
+    | '/sessions/recordings/$sessionId'
     | '/api/sessions/$id/bundle.zip'
+    | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
   id:
     | '__root__'
@@ -223,8 +258,11 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/_app/sessions_/$sessionId'
     | '/api/auth/$'
+    | '/api/recordings/$id'
     | '/api/sessions/$id'
+    | '/_app/sessions_/recordings/$sessionId'
     | '/api/sessions/$id/bundle.zip'
+    | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
   fileRoutesById: FileRoutesById
 }
@@ -233,6 +271,7 @@ export interface RootRouteChildren {
   ApiEmbedConfigRoute: typeof ApiEmbedConfigRoute
   ApiSessionsRoute: typeof ApiSessionsRouteWithChildren
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiRecordingsIdRoute: typeof ApiRecordingsIdRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -335,6 +374,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/recordings/$id': {
+      id: '/api/recordings/$id'
+      path: '/api/recordings/$id'
+      fullPath: '/api/recordings/$id'
+      preLoaderRoute: typeof ApiRecordingsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/sessions/$id': {
       id: '/api/sessions/$id'
       path: '/$id'
@@ -342,12 +388,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSessionsIdRouteImport
       parentRoute: typeof ApiSessionsRoute
     }
+    '/_app/sessions_/recordings/$sessionId': {
+      id: '/_app/sessions_/recordings/$sessionId'
+      path: '/sessions/recordings/$sessionId'
+      fullPath: '/sessions/recordings/$sessionId'
+      preLoaderRoute: typeof AppSessionsRecordingsSessionIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/sessions/$id/bundle.zip': {
       id: '/api/sessions/$id/bundle.zip'
       path: '/bundle.zip'
       fullPath: '/api/sessions/$id/bundle.zip'
       preLoaderRoute: typeof ApiSessionsIdBundleDotzipRouteImport
       parentRoute: typeof ApiSessionsIdRoute
+    }
+    '/api/recordings/$id/frames/$index': {
+      id: '/api/recordings/$id/frames/$index'
+      path: '/frames/$index'
+      fullPath: '/api/recordings/$id/frames/$index'
+      preLoaderRoute: typeof ApiRecordingsIdFramesIndexRouteImport
+      parentRoute: typeof ApiRecordingsIdRoute
     }
     '/api/sessions/$id/frames/$frame': {
       id: '/api/sessions/$id/frames/$frame'
@@ -370,6 +430,7 @@ interface AppRouteChildren {
   AppWorkspaceRoute: typeof AppWorkspaceRoute
   AppIndexRoute: typeof AppIndexRoute
   AppSessionsSessionIdRoute: typeof AppSessionsSessionIdRoute
+  AppSessionsRecordingsSessionIdRoute: typeof AppSessionsRecordingsSessionIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -383,6 +444,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppWorkspaceRoute: AppWorkspaceRoute,
   AppIndexRoute: AppIndexRoute,
   AppSessionsSessionIdRoute: AppSessionsSessionIdRoute,
+  AppSessionsRecordingsSessionIdRoute: AppSessionsRecordingsSessionIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
@@ -413,22 +475,25 @@ const ApiSessionsRouteWithChildren = ApiSessionsRoute._addFileChildren(
   ApiSessionsRouteChildren,
 )
 
+interface ApiRecordingsIdRouteChildren {
+  ApiRecordingsIdFramesIndexRoute: typeof ApiRecordingsIdFramesIndexRoute
+}
+
+const ApiRecordingsIdRouteChildren: ApiRecordingsIdRouteChildren = {
+  ApiRecordingsIdFramesIndexRoute: ApiRecordingsIdFramesIndexRoute,
+}
+
+const ApiRecordingsIdRouteWithChildren = ApiRecordingsIdRoute._addFileChildren(
+  ApiRecordingsIdRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   ApiEmbedConfigRoute: ApiEmbedConfigRoute,
   ApiSessionsRoute: ApiSessionsRouteWithChildren,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiRecordingsIdRoute: ApiRecordingsIdRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>
-  }
-}

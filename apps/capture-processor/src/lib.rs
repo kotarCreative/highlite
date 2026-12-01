@@ -1,0 +1,28 @@
+//! Private capture processor for the portal's queued raw uploads.
+//!
+//! The processor is deliberately a separate service from the portal Worker,
+//! Convex, the legacy relay, and the standalone CLI. It polls one
+//! organization-pinned Convex queue, treats every uploaded ZIP as untrusted,
+//! compiles with the canonical `highlite-compiler`, and publishes only selected
+//! frame PNGs plus their captions/narration. A distinct bearer token protects
+//! the small read surface.
+
+pub mod archive;
+pub mod artifacts;
+pub mod asr;
+pub mod config;
+pub mod convex;
+pub mod ids;
+pub mod instance;
+pub mod orchestrator;
+pub mod server;
+
+pub use archive::{ArchiveError, ArchiveLimits, ExtractedCapture, extract_capture};
+pub use artifacts::{
+    ArtifactError, ArtifactStore, PublicFrame, PublicRecording, RecordingFile, StoredFrame,
+};
+pub use config::{AsrConfig, AsrMode, Config, ConfigError};
+pub use convex::{ApiError, ConvexClient, Job, Outcome, OutcomeAck, ProcessorApi};
+pub use instance::InstanceLock;
+pub use orchestrator::{CycleStats, Processor, RunError};
+pub use server::router;

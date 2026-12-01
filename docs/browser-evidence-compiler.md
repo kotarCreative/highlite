@@ -1,5 +1,10 @@
 # Browser evidence compiler (v2 embed)
 
+> This document describes the standalone/browser compiler and the superseded portal
+> local-compile plan. Today's portal embed uploads raw source; its optional
+> [server-side processor](../apps/portal/README.md#processing-portal-recordings) is separate
+> from both the browser compiler and the legacy relay.
+
 Highlite's v2 browser embed compiles a finished capture on the user's machine with the
 canonical Rust compiler, [`crates/highlite-compiler`](../crates/highlite-compiler/README.md),
 built to WebAssembly. The portal generates this v2 snippet. The retired `/embed/v1.js`

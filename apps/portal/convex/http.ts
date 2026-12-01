@@ -1,7 +1,13 @@
 import { httpRouter } from 'convex/server';
 
 import { authComponent, createHttpAuth } from './auth';
-import { captureUploadOptions, captureUploadPost, captureUploadSource } from './captureUploadHttp';
+import {
+  captureUploadOptions,
+  captureUploadOutcome,
+  captureUploadPost,
+  captureUploadSource,
+  captureUploadWork,
+} from './captureUploadHttp';
 
 const http = httpRouter();
 
@@ -36,5 +42,7 @@ http.route({
   method: 'GET',
   handler: captureUploadSource,
 });
+http.route({ path: '/api/capture-upload/work', method: 'GET', handler: captureUploadWork });
+http.route({ path: '/api/capture-upload/outcome', method: 'POST', handler: captureUploadOutcome });
 
 export default http;

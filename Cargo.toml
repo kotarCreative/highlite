@@ -1,3 +1,8 @@
 [workspace]
-members = ["crates/highlite-compiler", "crates/highlite-compiler-wasm", "crates/highlite-relay"]
+members = [
+  "apps/capture-processor",
+  "crates/highlite-compiler",
+  "crates/highlite-compiler-wasm",
+  "crates/highlite-relay",
+]
 resolver = "2"

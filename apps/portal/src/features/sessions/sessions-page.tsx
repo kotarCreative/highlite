@@ -2,6 +2,7 @@ import { Images } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { EmptyState } from '@/components/portal/state-panel';
+import { ProcessedRecordingsPanel } from '@/features/recordings/processed-recordings-panel';
 import { QueuedRecordingsPanel } from '@/features/sessions/queued-recordings-panel';
 import { SessionList, SessionListSkeleton } from '@/features/sessions/session-list';
 import { SessionsHeading } from '@/features/sessions/sessions-heading';
@@ -37,6 +38,7 @@ export function SessionsPage({ orgId }: SessionsPageProps) {
   return (
     <SessionsPageView
       sessions={sessions}
+      processedRecordings={<ProcessedRecordingsPanel orgId={orgId} />}
       queuedRecordings={
         <QueuedRecordingsPanel
           orgId={orgId}
@@ -50,21 +52,27 @@ export function SessionsPage({ orgId }: SessionsPageProps) {
 /**
  * Presentation for the Sessions view.
  *
- * A deployment without compiled-session reads omits that section entirely
- * instead of showing a connection error: the queued-recordings section then
- * carries the empty and setup information. A configured deployment keeps the
- * list, its loading state, and its retryable error.
+ * Processed recordings from the workspace processor and the raw-source queue
+ * are separate from the legacy relay list. A deployment without compiled-
+ * session reads omits that section entirely instead of showing a connection
+ * error: the queued and processed sections then carry the empty and setup
+ * information. A configured deployment keeps the list, its loading state, and
+ * its retryable error.
  */
 export function SessionsPageView({
   sessions,
+  processedRecordings,
   queuedRecordings,
 }: {
   sessions: SessionsResource<SessionListDto>;
+  processedRecordings?: ReactNode;
   queuedRecordings: ReactNode;
 }) {
   return (
     <div className="space-y-8">
-      <SessionsHeading title="Sessions" description="Browser sessions sent from your sites." />
+      <SessionsHeading title="Sessions" description="Recordings and sessions from your sites." />
+
+      {processedRecordings}
 
       {queuedRecordings}
 

@@ -21,6 +21,7 @@ import { requireTenantForExpectedOrg } from './lib/tenant';
 import { isValidPublicKey, tryNormalizeWebsiteOrigin } from './lib/validation';
 
 const metadataValidator = v.record(v.string(), v.string());
+const processingOutcome = v.union(v.literal('processed'), v.literal('failed'));
 
 const queuedSourceValidator = v.object({
   sessionId: v.string(),
@@ -334,7 +335,11 @@ export const reserveUpload = internalMutation({
 
     if (existing !== null) {
       if (existing.expiresAt > now) {
-        if (existing.status === 'queued' && existing.storageId !== undefined) {
+        if (
+          existing.status === 'processed' ||
+          existing.status === 'failed' ||
+          (existing.status === 'queued' && existing.storageId !== undefined)
+        ) {
           return { kind: 'duplicate' as const, sessionId: existing.sessionId };
         }
         return { kind: 'pending' as const };
@@ -409,14 +414,16 @@ export const finalizeUpload = internalMutation({
 
     const now = Date.now();
 
-    if (row.status === 'queued') {
+    if (row.status !== 'reserved') {
       if (row.storageId === args.storageId) {
         return row.expiresAt > now
           ? { kind: 'created' as const, sessionId: row.sessionId }
           : { kind: 'retry' as const };
       }
       await ctx.storage.delete(args.storageId);
-      return { kind: 'duplicate' as const, sessionId: row.sessionId };
+      return row.expiresAt > now
+        ? { kind: 'duplicate' as const, sessionId: row.sessionId }
+        : { kind: 'retry' as const };
     }
 
     if (row.expiresAt <= now) {
@@ -551,7 +558,113 @@ export const sourceForProcessor = internalMutation({
       await deleteUploadRow(ctx, row);
       return null;
     }
+    if (
+      !(await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
+        organizationId: args.orgId,
+      }))
+    ) {
+      return null;
+    }
     return { storageId: row.storageId, sizeBytes: row.sizeBytes };
+  },
+});
+
+/** Discover existing and new uploads without exposing jobs to the browser. */
+export const workForProcessor = internalQuery({
+  args: { orgId: v.string() },
+  returns: v.array(v.object({ sessionId: v.string(), expiresAt: v.number() })),
+  handler: async (ctx, { orgId }) => {
+    if (
+      !(await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
+        organizationId: orgId,
+      }))
+    ) {
+      return [];
+    }
+    const now = Date.now();
+    const rows = await ctx.db
+      .query('captureUploads')
+      .withIndex('by_org_status_expires', (q) =>
+        q.eq('orgId', orgId).eq('status', 'queued').gt('expiresAt', now),
+      )
+      .take(CAPTURE_QUEUE_LIMIT);
+    return rows
+      .filter((row) => row.storageId !== undefined)
+      .map(({ sessionId, expiresAt }) => ({ sessionId, expiresAt }));
+  },
+});
+
+/** The processor acknowledges only after a durable result (or a terminal input error). */
+export const recordProcessingOutcome = internalMutation({
+  args: { orgId: v.string(), sessionId: v.string(), status: processingOutcome },
+  returns: v.boolean(),
+  handler: async (ctx, { orgId, sessionId, status }) => {
+    const row = await ctx.db
+      .query('captureUploads')
+      .withIndex('by_org_session', (q) => q.eq('orgId', orgId).eq('sessionId', sessionId))
+      .unique();
+    if (row === null || row.expiresAt <= Date.now()) return false;
+    if (row.status === status) return true;
+    if (row.status !== 'queued' || row.storageId === undefined) return false;
+    await ctx.storage.delete(row.storageId);
+    await ctx.db.patch(row._id, { status, storageId: undefined });
+    return true;
+  },
+});
+
+const resultValidator = v.object({
+  sessionId: v.string(),
+  createdAt: v.number(),
+  expiresAt: v.number(),
+  metadata: metadataValidator,
+  status: processingOutcome,
+});
+const HISTORY_LIMIT = 50;
+
+/** Metadata only; compiled content is never read from or stored in Convex. */
+export const listProcessingResults = query({
+  args: { expectedOrgId: v.string() },
+  returns: v.array(resultValidator),
+  handler: async (ctx, { expectedOrgId }) => {
+    const { orgId } = await requireTenantForExpectedOrg(ctx, expectedOrgId);
+    const now = Date.now();
+    const groups = await Promise.all(
+      (['processed', 'failed'] as const).map(async (status) => {
+        const rows = await ctx.db
+          .query('captureUploads')
+          .withIndex('by_org_status_expires', (q) =>
+            q.eq('orgId', orgId).eq('status', status).gt('expiresAt', now),
+          )
+          .order('desc')
+          .take(HISTORY_LIMIT);
+        return rows.map(({ sessionId, createdAt, expiresAt, metadata }) => ({
+          sessionId,
+          createdAt,
+          expiresAt,
+          status,
+          metadata: metadata ?? {},
+        }));
+      }),
+    );
+    return groups
+      .flat()
+      .sort((left, right) => right.expiresAt - left.expiresAt)
+      .slice(0, HISTORY_LIMIT);
+  },
+});
+
+/** Called on every artifact read, including individual image requests. */
+export const canReadProcessed = query({
+  args: { expectedOrgId: v.string(), sessionId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { expectedOrgId, sessionId }) => {
+    const { orgId } = await requireTenantForExpectedOrg(ctx, expectedOrgId);
+    if (!isCaptureSessionId(sessionId)) return false;
+    const row = await ctx.db
+      .query('captureUploads')
+      .withIndex('by_org_session', (q) => q.eq('orgId', orgId).eq('sessionId', sessionId))
+      .unique();
+    return row !== null && row.status === 'processed' && row.expiresAt > Date.now();
   },
 });
 

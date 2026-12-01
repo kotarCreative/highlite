@@ -61,13 +61,15 @@ Labels used in this guide:
   current member can list stored relay sessions, open the detail, view frames, and download a
   bundle. The Worker holds the relay read token server-side and rechecks live membership on
   every request. It is not the portal embed queue and never receives the raw upload.
-- **Queued portal sources.** The separate authenticated Convex read path and queued panel are
-  implemented here but not deployed to production. Each queued source belongs to the workspace
+- **Queued portal sources.** Each queued source belongs to the workspace
   that registered its site; current members of that workspace see their own queue and nothing
   from another organization. Sources are labelled `queued`, never as processed, compiled, or
   relay sessions. Isolated Convex HTTP/storage checks passed against real loopback Convex, and
   the synthetic Chromium smoke passed against a simulated capture stream and a mock upload
   edge; neither is a hosted end-to-end deployment.
+- **Server-processed recordings.** An optional [private capture processor](#processing-portal-recordings)
+  compiles queued portal uploads and serves selected frames with their associated narration to
+  authenticated workspace members. It is separate from the legacy relay.
 - Owners and admins manage sites and team invitations in the Admin area, including inviting
   new admins; only an owner can grant or change the owner role. Members do not see site keys
   or private site configuration. The public `{ metadata }` embed-config DTO is unchanged.
@@ -821,11 +823,13 @@ local/relay modes.
 
 Backend contract (implemented here; not deployed to production):
 
-| Route and method                                | Purpose                                | Required credential                                 |
-| ----------------------------------------------- | -------------------------------------- | --------------------------------------------------- |
-| `POST /api/capture-upload`                      | Queue a raw source ZIP                 | Exact Origin plus the site capability               |
-| `OPTIONS /api/capture-upload`                   | Preflight for a registered site origin | Exact registered Origin; no credentials or wildcard |
-| `GET /api/capture-upload/source?id=<sessionId>` | Read the stored source for processing  | Processor token only; no browser CORS               |
+| Route and method                                 | Purpose                                | Required credential                                 |
+| ------------------------------------------------ | -------------------------------------- | --------------------------------------------------- |
+| `POST /api/capture-upload`                       | Queue a raw source ZIP                 | Exact Origin plus the site capability               |
+| `OPTIONS /api/capture-upload`                    | Preflight for a registered site origin | Exact registered Origin; no credentials or wildcard |
+| `GET /api/capture-upload/source?id=<sessionId>`  | Read the stored source for processing  | Processor token only; no browser CORS               |
+| `GET /api/capture-upload/work`                   | Discover unexpired queued sources      | Processor token only; no browser CORS               |
+| `POST /api/capture-upload/outcome?id=…&status=…` | Report a terminal processing outcome   | Processor token only; no browser CORS               |
 
 - **POST.** `Content-Type: application/zip`, at most 12 MiB, a stable client UUID, an exact
   `Origin`, and the site's `s1_...` capability are required. Resolve the active embed by the
@@ -846,8 +850,7 @@ Backend contract (implemented here; not deployed to production):
 - **Queued visibility.** Queued sources belong to the workspace that registered the uploading
   site. `listQueued` returns only the authenticated caller's own current organization, with no
   deployment-wide pin; no client org ID, Origin, capability, or session ID chooses the tenant.
-  The read path and queued panel are implemented here but not deployed to production. Isolated
-  Convex HTTP/storage checks passed against real loopback Convex; the synthetic Chromium smoke
+  Isolated Convex HTTP/storage checks passed against real loopback Convex; the synthetic Chromium smoke
   uses a simulated capture stream and mock upload edge, so it is not a hosted end-to-end
   validation.
 - **Untrusted source.** Never open, execute, or extract the uploaded ZIP on receipt, and do
@@ -884,10 +887,48 @@ reviewer text are all sensitive. The intake enforces 7-day retention and at most
 count, expiry is applied on every read, and an hourly cron reaps expired rows with their
 private files. Both bounds are per organization, not per deployment.
 
-Not in this flow: a browser compiler, local save, relay Send, Parakeet/ASR worker, final
-compiled bundle, processed-source cleanup on success, or a server auth change. Do not claim
-those run, and do not close the gap with an alternate upload, public storage URL, or a second
-auth system.
+The upload endpoint itself never compiles, transcribes, or publishes media. The optional
+processor below consumes the queue separately; there is no browser compiler, local save,
+relay Send, or public storage URL.
+
+### Processing portal recordings
+
+Without a running processor, the upload queue remains visible and raws expire after seven
+days. Enabling the [capture processor](../capture-processor/README.md) lets it pick up new and
+already queued, unexpired uploads for the pinned organization. No snippet change or re-upload
+is needed. To transcribe captured narration, enable a local model with `HIGHLITE_CAPTURE_TRANSCRIBE`
+(`parakeet` or `whisper`). Transcription is off by default; audio is not sent to a third-party
+endpoint. Sessions shows the compiler's selected frames and
+any associated narration separately from relay sessions. A recording with no narration can still
+compile. The processed list shows up to 50 recent outcomes, including failures.
+
+Configure the local transcription model **before** starting the processor if you need narration
+for existing uploads: the source is removed after a terminal outcome, so turning on ASR later
+does not add transcripts to already processed recordings.
+
+1. On the matching Convex deployment, set `HIGHLITE_CAPTURE_ORG_ID` to the Better Auth
+   organization ID and `HIGHLITE_CAPTURE_PROCESSOR_TOKEN` to an independent high-entropy secret.
+2. Run one processor instance for that Convex deployment and organization, as an unprivileged
+   account with its own private, persistent, capacity-limited directory. See the processor guide
+   for compiler/ASR setup and for putting its read routes behind TLS. Never share or repoint a
+   processor data directory between tenants or environments. Bound intake rate at the edge before
+   enabling public sites: a site's scoped upload capability can be reused by visitors, and queued
+   uploads now consume processor resources as well as storage.
+3. Set Worker/SSR `HIGHLITE_CAPTURE_ARTIFACT_ORIGIN` to the processor's HTTPS origin (loopback
+   HTTP is local-only), `HIGHLITE_CAPTURE_ARTIFACT_TOKEN` to its separate read credential, and
+   `HIGHLITE_CAPTURE_ARTIFACT_ORG_ID` to the same Better Auth organization ID. Do not use `VITE_`
+   or put these credentials into a snippet. The legacy relay's variables are not used.
+4. With a short synthetic portal recording, verify queued intake, successful compilation,
+   and authorized frame/detail reads. Verify also with microphone disabled and with an
+   account outside the workspace. This guide does not provision or deploy anything.
+
+The processor fetches its bounded job list and source over a server-only channel. It publishes
+only the selected frame PNGs and associated transcript/captions. After the processor reports a
+terminal outcome, Convex removes the raw ZIP and keeps only the result state and existing labels
+until the original seven-day deadline. Artifacts expire at that same deadline; no raw ZIP,
+compiled bundle, audio track, or full archive is offered through the portal. Every frame and
+detail read revalidates current membership and the processed row; no public links or caches are
+used. The first processor deployment covers one workspace, not every workspace with an embed.
 
 For the host page, add the exact Convex `.site` origin to `connect-src`; see
 [CSP and embedding](#csp-and-embedding). Do not add `*.convex.site` or any wildcard.
