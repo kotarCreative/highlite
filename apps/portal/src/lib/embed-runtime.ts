@@ -141,10 +141,10 @@ export async function fetchEmbedConfig(
 }
 
 /**
- * Privacy-safe defaults for a public embed: floating, user-initiated capture,
- * a permission prompt for frames, no form values, no relay/upload, and no
- * microphone unless the site explicitly opts in with
- * `data-highlite-microphone="true"`.
+ * Privacy-safe defaults for the portal embed: floating, user-initiated capture,
+ * a permission prompt for the approved display surface, continuous source video
+ * for the required raw upload, no form values, and no microphone unless the site
+ * explicitly opts in with `data-highlite-microphone="true"`.
  */
 export function createEmbedCaptureOptions(options: { microphone?: boolean } = {}): HighliteOptions {
   return {
@@ -152,6 +152,7 @@ export function createEmbedCaptureOptions(options: { microphone?: boolean } = {}
     capture: {
       microphone: options.microphone === true,
       frames: 'prompt',
+      video: true,
       interactions: true,
       formValues: false,
     },
@@ -163,28 +164,24 @@ export function createEmbedCaptureOptions(options: { microphone?: boolean } = {}
 }
 
 /**
- * Bind metadata to every session start. This must run before the user clicks
- * the SDK's start button; `start()` recreates the timeline, then emits
- * `recording-started`, and does not clear context after that event. The SDK's
- * typed `metadata` method owns the lossless timeline encoding.
+ * Bind the embed's optional completion callback.
+ *
+ * Site metadata from the old public config is deliberately no longer applied
+ * as session labels. Host labels come only from `window.highlite.addVar(...)`
+ * and are snapshotted by the upload flow at a deliberate stop. The SDK's
+ * static `metadata(scope, values)` API is unchanged for standalone callers.
  */
 export function bindEmbedSession(
   controller: HighliteController,
-  metadata: Record<string, string>,
   options: EmbedSessionOptions = {},
 ): () => void {
-  const onRecordingStarted = (): void => {
-    controller.metadata('embed', metadata);
-  };
   const onProcessingComplete = (): void => {
     options.onComplete?.(controller);
   };
 
-  controller.on('recording-started', onRecordingStarted);
   if (options.onComplete) controller.on('processing-complete', onProcessingComplete);
 
   return () => {
-    controller.off('recording-started', onRecordingStarted);
     if (options.onComplete) controller.off('processing-complete', onProcessingComplete);
   };
 }
@@ -258,6 +255,8 @@ export async function bootstrapEmbed(
     return null;
   }
 
+  // Keep rejecting a malformed public-config payload, but do not turn those
+  // legacy site labels into session labels. Host labels are separate.
   const metadata = sanitizeEmbedMetadata(loaded.config.metadata);
   if (!metadata) {
     deps.warn?.('Embed configuration metadata is invalid.');
@@ -275,7 +274,7 @@ export async function bootstrapEmbed(
     ...(deps.processor ? { processor: deps.processor } : {}),
     ...(relay ? { relay } : {}),
   });
-  bindEmbedSession(controller, metadata);
+  bindEmbedSession(controller);
   return controller;
 }
 

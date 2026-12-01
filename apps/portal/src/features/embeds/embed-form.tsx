@@ -7,10 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import { toPortalError } from '@/features/backend/errors';
 import type { EmbedDraft } from '@/features/embeds/types';
-import { parseEmbedMetadata } from '@/lib/embed';
 
 interface EmbedFormProps {
   isAdmin: boolean;
@@ -25,15 +23,12 @@ interface FieldErrors {
 export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
   const [name, setName] = useState('');
   const [origin, setOrigin] = useState('');
-  const [metadataText, setMetadataText] = useState('');
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [metadataError, setMetadataError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const [pending, setPending] = useState(false);
 
   function clearFeedback() {
-    setMetadataError(null);
     setFormError(null);
     setSuccess(false);
   }
@@ -53,21 +48,10 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
     }
 
     setFieldErrors(nextFieldErrors);
-    setMetadataError(null);
     setFormError(null);
     setSuccess(false);
 
     if (nextFieldErrors.name || nextFieldErrors.origin) {
-      return;
-    }
-
-    let metadata: Record<string, string>;
-    try {
-      metadata = parseEmbedMetadata(metadataText);
-    } catch (error) {
-      setMetadataError(
-        error instanceof Error ? error.message : 'Check the metadata format and try again.',
-      );
       return;
     }
 
@@ -76,11 +60,9 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
       await onCreate({
         name: name.trim(),
         origin: origin.trim(),
-        metadata,
       });
       setName('');
       setOrigin('');
-      setMetadataText('');
       setFieldErrors({});
       setSuccess(true);
     } catch (error) {
@@ -186,37 +168,6 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
             )}
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="embed-metadata">
-              Public metadata <span className="font-normal text-muted-foreground">(optional)</span>
-            </Label>
-            <Textarea
-              id="embed-metadata"
-              name="embedMetadata"
-              value={metadataText}
-              onChange={(event) => {
-                setMetadataText(event.target.value);
-                clearFeedback();
-              }}
-              placeholder={'environment=production\nteam=checkout'}
-              rows={4}
-              className="font-mono text-xs"
-              disabled={pending}
-              aria-invalid={metadataError ? true : undefined}
-              aria-describedby={metadataError ? 'embed-metadata-error' : 'embed-metadata-help'}
-            />
-            {metadataError ? (
-              <p id="embed-metadata-error" className="text-xs text-destructive">
-                {metadataError}
-              </p>
-            ) : (
-              <p id="embed-metadata-help" className="text-xs leading-5 text-muted-foreground">
-                One <span className="font-mono">key=value</span> per line, public to the browser on
-                the registered origin. Never include secrets.
-              </p>
-            )}
-          </div>
-
           {formError ? (
             <Alert variant="destructive">
               <AlertTitle>Couldn’t register the site</AlertTitle>
@@ -228,7 +179,10 @@ export function EmbedForm({ isAdmin, onCreate }: EmbedFormProps) {
             <Alert variant="success">
               <CircleCheck aria-hidden="true" />
               <AlertTitle>Site registered</AlertTitle>
-              <AlertDescription>Copy the install snippet from the list.</AlertDescription>
+              <AlertDescription>
+                Copy the ready-to-paste install snippet from the list. It already carries this
+                site’s upload capability; there is nothing to edit before installing.
+              </AlertDescription>
             </Alert>
           ) : null}
 

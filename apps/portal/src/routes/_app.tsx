@@ -3,6 +3,7 @@ import { createFileRoute, Outlet } from '@tanstack/react-router';
 
 import { RouteErrorScreen } from '@/features/portal/route-boundaries';
 import { SetupNotice } from '@/features/portal/setup-notice';
+import { WorkspaceSetupProvider } from '@/features/workspaces/workspace-setup';
 import { authClient, betterAuthConfigured } from '@/lib/auth-client';
 
 export const Route = createFileRoute('/_app')({
@@ -39,7 +40,9 @@ function AppLayout() {
 
   return (
     <ConvexBetterAuthProvider client={convex} authClient={authClient}>
-      <Outlet />
+      <WorkspaceSetupProvider>
+        <Outlet />
+      </WorkspaceSetupProvider>
     </ConvexBetterAuthProvider>
   );
 }

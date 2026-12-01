@@ -9,6 +9,7 @@ import { SignedOutLanding } from '@/features/auth/signed-out-landing';
 import { workspaceRoleLabel } from '@/features/workspaces/roles';
 import { WorkspaceOnboarding } from '@/features/workspaces/workspace-onboarding';
 import { PortalLoading, WorkspaceBoundary } from '@/features/workspaces/workspace-boundary';
+import { WorkspaceFirstSiteSetup, useWorkspaceSetup } from '@/features/workspaces/workspace-setup';
 import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
 import { activateWorkspace } from '@/features/workspaces/workspace-activation';
 import {
@@ -115,6 +116,14 @@ function AutoSelectWorkspace({
  */
 export function WorkspaceApp({ children }: WorkspaceAppProps) {
   const session = useWorkspaceSession();
+  const setup = useWorkspaceSetup();
+
+  // First-site setup outlives the organization status change that unmounts the
+  // create card. A failure stays here with its retry instead of falling
+  // through to the new workspace without a first site.
+  if (setup.state.status !== 'idle') {
+    return <WorkspaceFirstSiteSetup />;
+  }
 
   switch (session.status) {
     case 'loading':

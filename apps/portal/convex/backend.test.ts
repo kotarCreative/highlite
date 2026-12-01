@@ -6,6 +6,8 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { api, components } from './_generated/api';
 import schema from './schema';
 import betterAuthSchema from './betterAuth/schema';
+import { verifyCaptureCapability } from './lib/captureCapability';
+import { parseCaptureCapability } from './lib/capturePolicy';
 import {
   buildAcceptInvitationUrl,
   buildInvitationEmail,
@@ -25,6 +27,7 @@ const authModules = import.meta.glob(['./betterAuth/**/*.ts', '!./betterAuth/**/
 
 const ISSUER = 'https://convex.test';
 const PORTAL_ORIGIN = 'https://portal.test';
+const CAPTURE_SIGNING_SECRET = 'capture_signing_secret_0123456789abcdefghijklmnopqrstuvwxyz';
 
 function identity(claims: Record<string, unknown>): Partial<UserIdentity> {
   return {
@@ -1349,6 +1352,7 @@ describe('embeds', () => {
           'feature.checkout': 'enabled',
         },
         createdAt: expect.any(Number),
+        installToken: null,
       },
     ]);
 
@@ -1685,6 +1689,84 @@ describe('embeds', () => {
         }),
       ),
     ).toBe('limit_reached');
+  });
+
+  test('admin list derives a distinct site capability and keeps it out of public output', async () => {
+    vi.stubEnv('HIGHLITE_CAPTURE_SIGNING_SECRET', CAPTURE_SIGNING_SECRET);
+    const { t, admin, member, adminSeed, memberSeed } = await alphaAdminFixture();
+
+    const firstId = await admin.mutation(api.embeds.create, {
+      expectedOrgId: adminSeed.orgId,
+      name: 'First',
+      origin: 'https://first.example.com',
+      metadata: {},
+    });
+    const secondId = await admin.mutation(api.embeds.create, {
+      expectedOrgId: adminSeed.orgId,
+      name: 'Second',
+      origin: 'https://second.example.com',
+      metadata: {},
+    });
+
+    const list = asList(await admin.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }));
+    const first = list.find((embed) => embed._id === firstId)!;
+    const second = list.find((embed) => embed._id === secondId)!;
+
+    expect(first.installToken).toMatch(/^s1_/);
+    expect(second.installToken).toMatch(/^s1_/);
+    expect(first.installToken).not.toBe(second.installToken);
+
+    const parsed = parseCaptureCapability(first.installToken!);
+    expect(parsed?.publicKey).toBe(first.publicKey);
+    expect(
+      await verifyCaptureCapability(CAPTURE_SIGNING_SECRET, first.installToken!, {
+        publicKey: first.publicKey,
+        origin: first.origin,
+        orgId: adminSeed.orgId,
+      }),
+    ).toBe(true);
+    expect(
+      await verifyCaptureCapability(CAPTURE_SIGNING_SECRET, first.installToken!, {
+        publicKey: first.publicKey,
+        origin: second.origin,
+        orgId: adminSeed.orgId,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyCaptureCapability(CAPTURE_SIGNING_SECRET, first.installToken!, {
+        publicKey: first.publicKey,
+        origin: first.origin,
+        orgId: 'org_other',
+      }),
+    ).toBe(false);
+
+    const publicConfig = await t.query(api.embeds.publicConfig, {
+      publicKey: first.publicKey,
+      origin: first.origin,
+    });
+    expect(Object.keys(publicConfig ?? {}).sort()).toEqual(['metadata']);
+    expect(JSON.stringify(publicConfig)).not.toContain(first.installToken);
+    expect(JSON.stringify(publicConfig)).not.toContain('s1_');
+    expect(JSON.stringify(first.metadata)).not.toContain(first.installToken);
+
+    // A current member of the same organization still receives no site config
+    // or capability from this admin-only query.
+    await addMember(t, {
+      organizationId: adminSeed.orgId,
+      userId: memberSeed.userId,
+      role: 'member',
+    });
+    await setActiveOrganization(t, memberSeed.sessionId, adminSeed.orgId);
+    expect(await errorCode(member.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }))).toBe(
+      'forbidden',
+    );
+
+    // Without a signing key the list stays available but cannot issue a token.
+    vi.stubEnv('HIGHLITE_CAPTURE_SIGNING_SECRET', '');
+    const unconfigured = asList(
+      await admin.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }),
+    );
+    expect(unconfigured.every((embed) => embed.installToken === null)).toBe(true);
   });
 
   test('publicConfig returns null immediately when the owning workspace is deleted', async () => {

@@ -973,6 +973,143 @@ describe('createEmbedReviewSession relay send', () => {
   });
 });
 
+describe('createEmbedReviewSession required raw upload', () => {
+  function deferredSend() {
+    const calls: Array<{
+      extraFiles: Readonly<Record<string, Blob>> | undefined;
+      signal: AbortSignal;
+    }> = [];
+    const pending: Array<{ resolve(): void; reject(error?: unknown): void }> = [];
+    const sendCapture: EmbedReviewSendCapture = (extraFiles, signal) => {
+      calls.push({ extraFiles, signal });
+      return new Promise<void>((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+    };
+    return { sendCapture, calls, pending };
+  }
+
+  function uploadDelivery(
+    send: EmbedReviewSendCapture,
+    overrides: Partial<EmbedReviewDelivery> = {},
+  ): EmbedReviewDelivery {
+    return {
+      send,
+      mode: 'upload',
+      accepts: 'raw',
+      requiresVideo: true,
+      disclosure: ['The continuous source video.', 'Interaction timing.'],
+      copy: {
+        badge: 'Raw source capture',
+        action: 'Send capture',
+        sending: 'Uploading capture…',
+        failed: 'Could not upload the capture.',
+        sent: 'Capture queued for processing.',
+        done: 'Done',
+      },
+      blockedMessage: 'No source video was recorded.',
+      ...overrides,
+    };
+  }
+
+  function rawVideoBundle(withVideo = true): HighliteBundle {
+    return createBundle({
+      framePaths: ['frames/frame-01.png'],
+      files: {
+        'frames/frame-01.png': new Blob(['one'], { type: 'image/png' }),
+        ...(withVideo
+          ? { 'video.webm': new Blob([new Uint8Array([9, 8, 7])], { type: 'video/webm' }) }
+          : {}),
+      },
+      manifest: {
+        artifacts: withVideo ? { video: 'video.webm' } : {},
+        videoOffsetMs: 0,
+      },
+    });
+  }
+
+  it('offers only explicit Send for a raw source capture with no local save', async () => {
+    const send = deferredSend();
+    const { fake, urls, session } = createReview({
+      delivery: uploadDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: rawVideoBundle() });
+
+    const state = session.getState();
+    expect(state.visible).toBe(true);
+    expect(state.variant).toBe('raw');
+    expect(state.destination).toBe('send');
+    expect(state.deliveryMode).toBe('upload');
+    expect(state.prepare).toBe('ready');
+    expect(state.downloadUrl).toBeNull();
+    expect(state.disclosure.length).toBe(2);
+    expect(state.sendBlocked).toBeNull();
+    expect(fake.exportMock).not.toHaveBeenCalled();
+    expect(urls.created).toHaveLength(1);
+    expect(send.calls).toHaveLength(0);
+  });
+
+  it('requires a video artifact and keeps Send visibly blocked without one', async () => {
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: uploadDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: rawVideoBundle(false) });
+
+    expect(session.getState().destination).toBe('send');
+    expect(session.getState().sendBlocked).toBe('No source video was recorded.');
+    session.send();
+    session.retry();
+    await delay(0);
+    expect(send.calls).toHaveLength(0);
+    expect(fake.exportMock).not.toHaveBeenCalled();
+  });
+
+  it('sends one queued raw capture on demand and releases it after success', async () => {
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: uploadDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: rawVideoBundle() });
+    session.setComments('Raw source note');
+
+    session.send();
+    expect(send.calls).toHaveLength(1);
+    expect(session.getState().send).toBe('sending');
+    expect(await send.calls[0]!.extraFiles?.[EMBED_REVIEW_COMMENTS_FILE_NAME]?.text()).toBe(
+      'Raw source note',
+    );
+
+    send.pending[0]!.resolve();
+    await vi.waitFor(() => expect(session.getState().send).toBe('sent'));
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+    expect(fake.exportMock).not.toHaveBeenCalled();
+
+    session.send();
+    await delay(0);
+    expect(send.calls).toHaveLength(1);
+  });
+
+  it('aborts an in-flight upload on discard and ignores a late success', async () => {
+    const send = deferredSend();
+    const { fake, session } = createReview({
+      delivery: uploadDelivery(send.sendCapture),
+    });
+    fake.emit('processing-complete', { bundle: rawVideoBundle() });
+
+    session.send();
+    const signal = send.calls[0]!.signal;
+    await session.discard();
+    expect(signal.aborted).toBe(true);
+    expect(fake.discardMock).toHaveBeenCalledTimes(1);
+
+    send.pending[0]!.resolve();
+    await delay(0);
+    expect(session.getState().visible).toBe(false);
+    expect(session.getState().send).toBe('idle');
+  });
+});
+
 type FakeListener = (event?: unknown) => void;
 
 interface FakeShadowRoot {

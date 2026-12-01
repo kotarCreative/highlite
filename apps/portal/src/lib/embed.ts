@@ -8,6 +8,7 @@
  * return values and thrown/`null` errors.
  */
 
+import { parseCaptureCapability } from '../../convex/lib/capturePolicy';
 import {
   isValidPublicKey,
   normalizeEmbedOrigin,
@@ -15,6 +16,12 @@ import {
   parseEmbedMetadataText,
   validateEmbedMetadata,
 } from '../../convex/lib/embedPolicy';
+import {
+  EMBED_UPLOAD_ENDPOINT_ATTRIBUTE,
+  EMBED_UPLOAD_PATH,
+  EMBED_UPLOAD_TOKEN_ATTRIBUTE,
+  parseEmbedUploadEndpoint,
+} from './embed-upload';
 
 export {
   EMBED_METADATA_KEY_PATTERN,
@@ -26,7 +33,7 @@ export {
   EMBED_PUBLIC_KEY_PATTERN,
 } from '../../convex/lib/embedPolicy';
 
-/** The on-device compiled runtime. */
+/** The portal embed runtime. It records raw source and uploads only on Stop & upload. */
 export const EMBED_SCRIPT_PATH = '/embed/v2.js';
 export const EMBED_COMPILER_WASM_PATH = '/embed/compiler-v2.wasm';
 export const EMBED_CONFIG_PATH = '/api/embed-config';
@@ -69,7 +76,12 @@ export function normalizePortalOrigin(value: string): string {
   return result.value;
 }
 
-function escapeAttribute(value: string): string {
+/**
+ * Escape one value for a double-quoted HTML attribute in the generated tag.
+ * Exported so the snippet's escaping policy is exercised directly, including
+ * values that would otherwise close the attribute or the script element.
+ */
+export function escapeEmbedSnippetAttribute(value: string): string {
   return value
     .replaceAll('&', '&amp;')
     .replaceAll('"', '&quot;')
@@ -78,19 +90,57 @@ function escapeAttribute(value: string): string {
 }
 
 /**
+ * Derive the only supported upload endpoint from the public Convex `.site`
+ * origin used by this deployment. The operator configures that origin once in
+ * `VITE_CONVEX_SITE_URL`, so the snippet never has to guess or accept an
+ * alternate route.
+ */
+export function createEmbedUploadEndpoint(convexSiteUrl: string): string {
+  const origin = normalizePortalOrigin(convexSiteUrl);
+  const endpoint = parseEmbedUploadEndpoint(`${origin}${EMBED_UPLOAD_PATH}`);
+  if (!endpoint) {
+    throw new Error('The upload endpoint must be the exact Convex site /api/capture-upload URL.');
+  }
+  return endpoint.endpoint;
+}
+
+/**
  * Build the conventional script-tag snippet used by the portal's install tab.
  * The runtime reads `data-highlite-key` and derives the portal origin from the
- * script `src`, so generated sites never need to know about the portal API.
+ * script `src`; raw-source upload is the only capture path, so the exact upload
+ * endpoint and this site's capability are always part of the tag.
+ *
+ * `uploadEndpoint` must be the exact `<Convex site origin>/api/capture-upload`
+ * URL, and `installToken` must be the `s1_...` capability minted for this public
+ * key and origin. Both are validated here; a missing, alternate, foreign, or
+ * malformed value throws instead of generating a tag that would fall back to
+ * another mode or fail after the user records.
  */
-export function createEmbedSnippet(portalOrigin: string, publicKey: string): string {
+export function createEmbedSnippet(
+  portalOrigin: string,
+  publicKey: string,
+  uploadEndpoint: string,
+  installToken: string,
+): string {
   const origin = normalizePortalOrigin(portalOrigin);
   const key = publicKey.trim();
   if (!isValidEmbedPublicKey(key)) {
     throw new Error('Public key must be a publishable Highlite key such as "pk_...".');
   }
 
+  const upload = parseEmbedUploadEndpoint(uploadEndpoint);
+  if (!upload) {
+    throw new Error('Upload endpoint must be the exact Convex site /api/capture-upload URL.');
+  }
+
+  const token = installToken;
+  const capability = parseCaptureCapability(token);
+  if (capability === null || capability.publicKey !== key) {
+    throw new Error('This site does not have a usable upload capability.');
+  }
+
   const src = `${origin}${EMBED_SCRIPT_PATH}`;
-  return `<script defer src="${escapeAttribute(src)}" data-highlite-key="${escapeAttribute(key)}"></script>`;
+  return `<script defer src="${escapeEmbedSnippetAttribute(src)}" data-highlite-key="${escapeEmbedSnippetAttribute(key)}" ${EMBED_UPLOAD_ENDPOINT_ATTRIBUTE}="${escapeEmbedSnippetAttribute(upload.endpoint)}" ${EMBED_UPLOAD_TOKEN_ATTRIBUTE}="${escapeEmbedSnippetAttribute(token)}"></script>`;
 }
 
 export function buildEmbedConfigUrl(portalOrigin: string, publicKey: string): string {

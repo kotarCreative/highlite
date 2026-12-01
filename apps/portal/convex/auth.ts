@@ -55,6 +55,16 @@ function hasConfiguredAuthSecret(): boolean {
 }
 
 /**
+ * Shared readiness check for the runtime auth entry point and the operator-only
+ * owner bootstrap. Both need a canonical `SITE_URL` and an explicit, non-fallback
+ * secret; schema generation still imports this module without either. This
+ * reports a boolean only and never inspects or logs the values.
+ */
+export function hasAuthRuntimeConfig(): boolean {
+  return configuredSiteOrigin() !== undefined && hasConfiguredAuthSecret();
+}
+
+/**
  * Options shared by the runtime auth instance and the component adapter.
  *
  * `SITE_URL` is the canonical portal origin. It is also the allowlist for
@@ -183,7 +193,7 @@ function failClosedAuthResponse(): Response {
  * generation still imports this module with no deployment environment set.
  */
 export const createHttpAuth: CreateAuth<DataModel> = (ctx) => {
-  if (!configuredSiteOrigin() || !hasConfiguredAuthSecret()) {
+  if (!hasAuthRuntimeConfig()) {
     return {
       options: { basePath: '/api/auth' },
       $context: Promise.resolve({ options: {}, trustedOrigins: [] }),

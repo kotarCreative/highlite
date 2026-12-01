@@ -8,6 +8,8 @@ import {
   EMBED_SCRIPT_PATH,
   buildEmbedConfigUrl,
   createEmbedSnippet,
+  createEmbedUploadEndpoint,
+  escapeEmbedSnippetAttribute,
   isSupportedPortalOrigin,
   parseEmbedConfigResponse,
   parseEmbedMetadata,
@@ -16,6 +18,9 @@ import {
 } from '../src/lib/embed';
 
 const KEY = `pk_${'a'.repeat(24)}`;
+const TOKEN = `s1_${KEY}_${'A'.repeat(43)}`;
+const CONVEX_SITE = 'https://project.convex.site';
+const UPLOAD_ENDPOINT = 'https://project.convex.site/api/capture-upload';
 
 function stubSdkBrowser(): void {
   vi.stubGlobal('location', {
@@ -42,16 +47,45 @@ describe('createEmbedSnippet', () => {
     expect(EMBED_SCRIPT_PATH).toBe('/embed/v2.js');
   });
 
-  it('builds the conventional deferred script tag', () => {
-    expect(createEmbedSnippet('https://portal.example.com', KEY)).toBe(
-      `<script defer src="https://portal.example.com/embed/v2.js" data-highlite-key="${KEY}"></script>`,
+  it('carries the required raw-source upload attributes and no alternate mode', () => {
+    const snippet = createEmbedSnippet('https://portal.example.com', KEY, UPLOAD_ENDPOINT, TOKEN);
+
+    expect(snippet).toBe(
+      `<script defer src="https://portal.example.com/embed/v2.js" data-highlite-key="${KEY}" data-highlite-upload-endpoint="${UPLOAD_ENDPOINT}" data-highlite-upload-token="${TOKEN}"></script>`,
     );
+    expect(snippet).toContain('data-highlite-upload-endpoint=');
+    expect(snippet).toContain('data-highlite-upload-token=');
+    expect(snippet).not.toContain('data-highlite-relay-endpoint');
+    expect(snippet).not.toContain('data-highlite-relay-token');
   });
 
   it('normalizes a trailing slash and preserves a loopback port', () => {
-    expect(createEmbedSnippet('http://localhost:3000/', KEY)).toBe(
-      `<script defer src="http://localhost:3000/embed/v2.js" data-highlite-key="${KEY}"></script>`,
+    expect(
+      createEmbedSnippet(
+        'http://localhost:3000/',
+        KEY,
+        'http://127.0.0.1:3211/api/capture-upload',
+        TOKEN,
+      ),
+    ).toBe(
+      `<script defer src="http://localhost:3000/embed/v2.js" data-highlite-key="${KEY}" data-highlite-upload-endpoint="http://127.0.0.1:3211/api/capture-upload" data-highlite-upload-token="${TOKEN}"></script>`,
     );
+  });
+
+  it('requires an exact upload endpoint instead of falling back to another mode', () => {
+    for (const endpoint of [
+      '',
+      'https://project.convex.site/',
+      'https://project.convex.site/api/other',
+      'https://project.convex.site/api/capture-upload/',
+      'https://project.convex.site/api/capture-upload?token=secret',
+      'http://project.convex.site/api/capture-upload',
+      'not a url',
+    ]) {
+      expect(() => createEmbedSnippet('https://portal.example.com', KEY, endpoint, TOKEN)).toThrow(
+        /upload endpoint/i,
+      );
+    }
   });
 
   it('rejects plain HTTP portal origins that are not loopback', () => {
@@ -60,23 +94,92 @@ describe('createEmbedSnippet', () => {
       'http://portal.example.com',
       'http://10.0.0.5',
     ]) {
-      expect(() => createEmbedSnippet(origin, KEY)).toThrow(/HTTPS/);
+      expect(() => createEmbedSnippet(origin, KEY, UPLOAD_ENDPOINT, TOKEN)).toThrow(/HTTPS/);
       expect(() => buildEmbedConfigUrl(origin, KEY)).toThrow(/HTTPS/);
     }
   });
 
   it('rejects origins that are not bare http(s) origins', () => {
-    expect(() => createEmbedSnippet('javascript:alert(1)', KEY)).toThrow();
-    expect(() => createEmbedSnippet('https://user:pass@example.com', KEY)).toThrow();
-    expect(() => createEmbedSnippet('https://example.com/path', KEY)).toThrow();
-    expect(() => createEmbedSnippet('https://example.com?x=1', KEY)).toThrow();
-    expect(() => createEmbedSnippet('', KEY)).toThrow();
+    for (const origin of [
+      'javascript:alert(1)',
+      'https://user:pass@example.com',
+      'https://example.com/path',
+      'https://example.com?x=1',
+      'https://portal.example.com"><script>',
+      '',
+    ]) {
+      expect(() => createEmbedSnippet(origin, KEY, UPLOAD_ENDPOINT, TOKEN)).toThrow();
+    }
+  });
+
+  it('rejects a foreign, stale, or placeholder upload capability', () => {
+    const otherKey = `pk_${'b'.repeat(24)}`;
+    const longerKey = `${KEY}_suffix`;
+    for (const token of [
+      'REPLACE_WITH_YOUR_INGEST_TOKEN',
+      'A'.repeat(64),
+      `${TOKEN}!`,
+      `s1_${otherKey}_${'A'.repeat(43)}`,
+      `s1_${longerKey}_${'A'.repeat(43)}`,
+      `s1_${KEY}_${'A'.repeat(42)}`,
+      `s1_${KEY}_${'A'.repeat(43)} `,
+    ]) {
+      expect(() =>
+        createEmbedSnippet('https://portal.example.com', KEY, UPLOAD_ENDPOINT, token),
+      ).toThrow(/capability/i);
+    }
   });
 
   it('rejects publishable keys that do not match the backend contract', () => {
-    expect(() => createEmbedSnippet('https://portal.example.com', 'not-a-key')).toThrow();
-    expect(() => createEmbedSnippet('https://portal.example.com', 'pk_short')).toThrow();
-    expect(() => createEmbedSnippet('https://portal.example.com', `${KEY}!`)).toThrow();
+    expect(() =>
+      createEmbedSnippet('https://portal.example.com', 'not-a-key', UPLOAD_ENDPOINT, TOKEN),
+    ).toThrow();
+    expect(() =>
+      createEmbedSnippet('https://portal.example.com', 'pk_short', UPLOAD_ENDPOINT, TOKEN),
+    ).toThrow();
+    expect(() =>
+      createEmbedSnippet('https://portal.example.com', `${KEY}!`, UPLOAD_ENDPOINT, TOKEN),
+    ).toThrow();
+    expect(() =>
+      createEmbedSnippet('https://portal.example.com', `${KEY}"><script>`, UPLOAD_ENDPOINT, TOKEN),
+    ).toThrow();
+  });
+});
+
+describe('createEmbedUploadEndpoint', () => {
+  it('derives the exact endpoint from the public Convex site origin', () => {
+    expect(createEmbedUploadEndpoint(CONVEX_SITE)).toBe(UPLOAD_ENDPOINT);
+    expect(createEmbedUploadEndpoint('https://project.convex.site:443/')).toBe(UPLOAD_ENDPOINT);
+    expect(createEmbedUploadEndpoint('http://127.0.0.1:3211')).toBe(
+      'http://127.0.0.1:3211/api/capture-upload',
+    );
+  });
+
+  it('rejects values that are not a bare supported origin', () => {
+    for (const siteUrl of [
+      'http://project.convex.site',
+      'https://project.convex.site/path',
+      'https://project.convex.site?x=1',
+      'https://user:pass@project.convex.site',
+      'https://*.convex.site',
+      '',
+    ]) {
+      expect(() => createEmbedUploadEndpoint(siteUrl)).toThrow();
+    }
+  });
+});
+
+describe('escapeEmbedSnippetAttribute', () => {
+  it('escapes characters that could close an attribute or script element', () => {
+    expect(escapeEmbedSnippetAttribute('"><script>&</script>')).toBe(
+      '&quot;&gt;&lt;script&gt;&amp;&lt;/script&gt;',
+    );
+  });
+
+  it('leaves ordinary origins, keys, and endpoints unchanged', () => {
+    for (const value of ['https://portal.example.com', KEY, UPLOAD_ENDPOINT, TOKEN]) {
+      expect(escapeEmbedSnippetAttribute(value)).toBe(value);
+    }
   });
 });
 

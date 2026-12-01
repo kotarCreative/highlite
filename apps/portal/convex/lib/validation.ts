@@ -1,4 +1,4 @@
-import { normalizeEmbedOrigin, validateEmbedMetadata } from './embedPolicy';
+import { EMBED_NAME_MAX_LENGTH, normalizeEmbedOrigin, validateEmbedMetadata } from './embedPolicy';
 import { appError } from './errors';
 
 /**
@@ -7,7 +7,7 @@ import { appError } from './errors';
  * bounds live in the dependency-free policy module.
  */
 export const MAX_EMBEDS_PER_WORKSPACE = 100;
-export const MAX_EMBED_NAME_LENGTH = 80;
+export const MAX_EMBED_NAME_LENGTH = EMBED_NAME_MAX_LENGTH;
 
 export {
   EMBED_METADATA_MAX_BYTES as MAX_METADATA_BYTES,

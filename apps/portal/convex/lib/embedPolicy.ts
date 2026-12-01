@@ -17,6 +17,7 @@
  */
 
 export const EMBED_ORIGIN_MAX_LENGTH = 2_048;
+export const EMBED_NAME_MAX_LENGTH = 80;
 export const EMBED_METADATA_MAX_ENTRIES = 20;
 export const EMBED_METADATA_MAX_KEY_LENGTH = 64;
 export const EMBED_METADATA_MAX_VALUE_LENGTH = 512;

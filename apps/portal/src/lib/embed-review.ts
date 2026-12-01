@@ -28,6 +28,7 @@ export const EMBED_REVIEW_COPY = {
 } as const;
 
 export const EMBED_REVIEW_ZERO_FRAMES = 'No screenshots are included in this ZIP.';
+export const EMBED_REVIEW_DISCLOSURE_TITLE = 'Included in this upload';
 
 /**
  * Copy for the explicit relay-send variant. The host opts in by passing
@@ -52,9 +53,20 @@ export const EMBED_REVIEW_FRAMES_COPY = {
 
 export type EmbedReviewVariant = keyof typeof EMBED_REVIEW_COPY;
 export type EmbedReviewPrepareState = 'preparing' | 'ready' | 'failed';
-/** Local save is the default; `send` only exists for a compiled review with a sender. */
+/** Local save is the default; `send` exists only when a delivery adapter is configured. */
 export type EmbedReviewDestination = 'save' | 'send';
 export type EmbedReviewSendState = 'idle' | 'sending' | 'sent' | 'failed';
+export type EmbedReviewDeliveryMode = 'relay' | 'upload';
+
+/** Optional copy overrides for a delivery variant such as the raw-source upload. */
+export interface EmbedReviewCopyOverrides {
+  badge?: string;
+  action?: string;
+  sending?: string;
+  failed?: string;
+  sent?: string;
+  done?: string;
+}
 
 /**
  * Explicit relay delivery. The host owns the endpoint, credentials, and SDK
@@ -73,6 +85,17 @@ export type EmbedReviewSendCapture = (
  */
 export interface EmbedReviewDelivery {
   send: EmbedReviewSendCapture;
+  /** Relay is compiled-only by default; upload sends a raw source capture. */
+  mode?: EmbedReviewDeliveryMode;
+  /** Whether Send accepts only a compiled bundle or the raw source bundle. */
+  accepts?: 'compiled' | 'raw';
+  /** The upload requires a retained source video; a capture without one cannot be sent. */
+  requiresVideo?: boolean;
+  /** Fixed statements shown before the reviewer sends. */
+  disclosure?: readonly string[];
+  copy?: EmbedReviewCopyOverrides;
+  /** Visible explanation when the capture cannot be sent. */
+  blockedMessage?: string;
 }
 
 export interface EmbedReviewFrameSource {
@@ -94,9 +117,13 @@ export interface EmbedReviewState {
   fileName: string;
   /** Draft comment text, capped by `EMBED_REVIEW_COMMENTS_MAX_LENGTH`; blank omits the entry. */
   comments: string;
-  /** `save` keeps the local ZIP review; `send` makes explicit relay delivery the only action. */
+  /** `save` keeps the local ZIP review; `send` makes explicit delivery the only action. */
   destination: EmbedReviewDestination;
   send: EmbedReviewSendState;
+  deliveryMode: EmbedReviewDeliveryMode | null;
+  disclosure: readonly string[];
+  /** Visible reason Send is unavailable, or `null` when the capture can be sent. */
+  sendBlocked: string | null;
 }
 
 export type EmbedReviewController = Pick<HighliteController, 'export' | 'discard' | 'on' | 'off'>;
@@ -215,6 +242,9 @@ function closedState(): EmbedReviewState {
     comments: '',
     destination: 'save',
     send: 'idle',
+    deliveryMode: null,
+    disclosure: [],
+    sendBlocked: null,
   };
 }
 
@@ -229,6 +259,25 @@ function isActiveCompile(phase: string): boolean {
  */
 function reviewVariant(bundle: HighliteBundle): EmbedReviewVariant {
   return bundle.processing?.kind === 'compiled' ? 'compiled' : 'raw';
+}
+
+function hasSourceVideo(bundle: HighliteBundle): boolean {
+  const path = bundle.manifest.artifacts.video;
+  if (!path) return false;
+  const video = bundle.files[path];
+  return video instanceof Blob && video.size > 0;
+}
+
+function blockedReason(
+  bundle: HighliteBundle,
+  delivery: EmbedReviewDelivery | undefined,
+): string | null {
+  if (!delivery?.requiresVideo) return null;
+  if (hasSourceVideo(bundle)) return null;
+  return (
+    delivery.blockedMessage ??
+    'No source video was recorded, so this capture cannot be uploaded. Discard it and try again.'
+  );
 }
 
 export function createEmbedReviewSession(options: EmbedReviewSessionOptions): EmbedReviewSession {
@@ -358,10 +407,11 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
    * signal. Nothing here runs until the reviewer activates Send.
    */
   const destinationFor = (variant: EmbedReviewVariant): EmbedReviewDestination =>
-    delivery && variant === 'compiled' ? 'send' : 'save';
+    delivery && (variant === 'compiled' || delivery.accepts === 'raw') ? 'send' : 'save';
 
   const startSend = (): void => {
     if (!delivery || destroyed || !state.visible || state.destination !== 'send') return;
+    if (state.sendBlocked !== null) return;
     if (state.send === 'sending' || state.send === 'sent') return;
     sendToken += 1;
     const token = sendToken;
@@ -433,6 +483,9 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
       comments: '',
       destination,
       send: 'idle',
+      deliveryMode: delivery?.mode ?? (delivery ? 'relay' : null),
+      disclosure: delivery?.disclosure ?? [],
+      sendBlocked: destination === 'send' ? blockedReason(bundle, delivery) : null,
     };
     emit();
     // Send mode has no local ZIP to prepare: the SDK builds the archive only
@@ -519,7 +572,7 @@ export function createEmbedReviewSession(options: EmbedReviewSessionOptions): Em
     retry() {
       if (destroyed || !state.visible) return;
       if (state.destination === 'send') {
-        if (state.send !== 'failed') return;
+        if (state.send !== 'failed' || state.sendBlocked !== null) return;
         startSend();
         return;
       }
@@ -732,6 +785,26 @@ figcaption {
   color: #75636c;
   text-align: center;
 }
+.disclosure {
+  margin: 24px 0 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f1e9da;
+}
+.disclosure-title {
+  margin: 0 0 6px;
+  color: #30232d;
+  font-size: 13px;
+  font-weight: 700;
+}
+.disclosure-list {
+  margin: 0;
+  padding-left: 18px;
+  color: #6b5963;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.disclosure-list li + li { margin-top: 3px; }
 .footer {
   display: flex;
   flex-wrap: wrap;
@@ -808,6 +881,9 @@ button.primary:disabled {
   .badge.raw { color: #ffc46b; }
   figcaption, .status { color: #c4b2bc; }
   .comments-label { color: #f7efe8; }
+  .disclosure { background: #2a2228; }
+  .disclosure-title { color: #f7efe8; }
+  .disclosure-list { color: #c4b2bc; }
   .comments-input { background: #2a2228; color: #f7efe8; }
   .comments-input:hover { background: #332a30; }
   img { border-color: rgba(247, 239, 232, 0.14); background: #2a2228; }
@@ -901,6 +977,10 @@ export function mountEmbedReviewUi(
   nextButton.type = 'button';
   nextButton.setAttribute('aria-label', EMBED_REVIEW_FRAMES_COPY.nextLabel);
   const empty = appendTextElement(doc, body, 'p', 'empty');
+  const disclosure = appendTextElement(doc, body, 'section', 'disclosure');
+  disclosure.hidden = true;
+  appendTextElement(doc, disclosure, 'h3', 'disclosure-title', EMBED_REVIEW_DISCLOSURE_TITLE);
+  const disclosureList = appendTextElement(doc, disclosure, 'ul', 'disclosure-list');
   // Comments follow the previews (or the empty state) so the reviewer reads the
   // evidence first. Tab order is still declared in `focusables`, not DOM order.
   const commentsGroup = appendTextElement(doc, body, 'div', 'comments');
@@ -968,16 +1048,24 @@ export function mountEmbedReviewUi(
     }
   };
 
+  const sendCopy = (): Record<keyof typeof EMBED_REVIEW_SEND_COPY, string> => ({
+    ...EMBED_REVIEW_SEND_COPY,
+    ...options.delivery?.copy,
+  });
+
   const updateStatus = (current: EmbedReviewState): void => {
     if (current.destination === 'send') {
-      if (current.send === 'sending') {
-        status.textContent = EMBED_REVIEW_SEND_COPY.sending;
+      if (current.sendBlocked !== null) {
+        status.textContent = current.sendBlocked;
+        status.setAttribute('data-tone', 'error');
+      } else if (current.send === 'sending') {
+        status.textContent = sendCopy().sending;
         status.removeAttribute('data-tone');
       } else if (current.send === 'failed') {
-        status.textContent = EMBED_REVIEW_SEND_COPY.failed;
+        status.textContent = sendCopy().failed;
         status.setAttribute('data-tone', 'error');
       } else if (current.send === 'sent') {
-        status.textContent = EMBED_REVIEW_SEND_COPY.sent;
+        status.textContent = sendCopy().sent;
         status.setAttribute('data-tone', 'success');
       } else {
         status.textContent = '';
@@ -1128,7 +1216,7 @@ export function mountEmbedReviewUi(
     candidates.push(discardButton);
     if (!retryButton.hidden) candidates.push(retryButton);
     if (!saveLink.hidden) candidates.push(saveLink);
-    if (!sendButton.hidden) candidates.push(sendButton);
+    if (!sendButton.hidden && !sendButton.disabled) candidates.push(sendButton);
     return candidates;
   };
 
@@ -1213,17 +1301,27 @@ export function mountEmbedReviewUi(
     }
 
     const copy = EMBED_REVIEW_COPY[current.variant];
-    const badgeText = copy.badge;
+    const uploadMode = current.destination === 'send' && current.deliveryMode === 'upload';
+    const badgeText = (uploadMode ? options.delivery?.copy?.badge : undefined) ?? copy.badge;
     badge.textContent = badgeText;
     badge.className = badgeText ? `badge ${current.variant}` : 'badge';
     badge.hidden = badgeText.length === 0;
     empty.textContent = EMBED_REVIEW_ZERO_FRAMES;
     empty.hidden = current.frames.length !== 0;
+    disclosure.hidden = current.disclosure.length === 0;
+    while (disclosureList.firstChild) disclosureList.firstChild.remove();
+    for (const statement of current.disclosure) {
+      const item = doc.createElement('li');
+      item.textContent = statement;
+      disclosureList.append(item);
+    }
     renderFrames(current);
     syncRail();
 
     const sendMode = current.destination === 'send';
-    commentsInput.disabled = sendMode && (current.send === 'sending' || current.send === 'sent');
+    commentsInput.disabled =
+      sendMode &&
+      (current.send === 'sending' || current.send === 'sent' || current.sendBlocked !== null);
     saveLink.textContent = copy.save;
     saveLink.download = current.fileName;
     const ready = !sendMode && current.prepare === 'ready' && current.downloadUrl !== null;
@@ -1239,17 +1337,17 @@ export function mountEmbedReviewUi(
       saveLink.hidden = true;
     }
     if (sendMode) {
+      const labels = sendCopy();
       sendButton.hidden = false;
-      sendButton.disabled = current.send === 'sending';
+      sendButton.disabled = current.send === 'sending' || current.sendBlocked !== null;
       if (current.send === 'sending') {
-        sendButton.textContent = EMBED_REVIEW_SEND_COPY.sending;
+        sendButton.textContent = labels.sending;
         sendButton.setAttribute('aria-busy', 'true');
       } else if (current.send === 'sent') {
-        sendButton.textContent = EMBED_REVIEW_SEND_COPY.done;
+        sendButton.textContent = labels.done;
         sendButton.removeAttribute('aria-busy');
       } else {
-        sendButton.textContent =
-          current.send === 'failed' ? 'Try again' : EMBED_REVIEW_SEND_COPY.action;
+        sendButton.textContent = current.send === 'failed' ? 'Try again' : labels.action;
         sendButton.removeAttribute('aria-busy');
       }
     } else {

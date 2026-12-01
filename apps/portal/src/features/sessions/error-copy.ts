@@ -52,6 +52,16 @@ export function sessionsErrorCopy(
             : 'The session list couldn’t be read. Try again.',
         retry: true,
       };
+    case 'not_configured':
+      return {
+        title:
+          subject === 'session'
+            ? 'Compiled sessions aren’t available here'
+            : 'Compiled sessions aren’t set up yet',
+        description:
+          'This deployment shows queued recordings only. An operator can enable compiled sessions for this workspace.',
+        retry: false,
+      };
     case 'unavailable':
       return {
         title: subject === 'session' ? 'Couldn’t load this session' : 'Couldn’t load sessions',

@@ -56,7 +56,27 @@ describe('parseSessionViewerConfig', () => {
     [{ ...ENV, HIGHLITE_RELAY_READ_TOKEN: 'line\nbreak' }],
     [{ ...ENV, HIGHLITE_RELAY_V2_ENDPOINT: 'https://relay.example.com/v1/sessions' }],
     [{ ...ENV, HIGHLITE_RELAY_V2_ENDPOINT: 'http://relay.example.com/v2/sessions' }],
-  ])('fails closed for missing or malformed configuration', (env) => {
-    expect(parseSessionViewerConfig(env).ok).toBe(false);
+  ])('reports an incomplete or malformed configuration as invalid', (env) => {
+    const result = parseSessionViewerConfig(env);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('invalid');
+  });
+
+  it.each([
+    [{}],
+    [{ HIGHLITE_RELAY_V2_ENDPOINT: '' }],
+    [
+      {
+        HIGHLITE_RELAY_V2_ENDPOINT: '  ',
+        HIGHLITE_RELAY_READ_TOKEN: '',
+        HIGHLITE_RELAY_VIEWER_ORG_ID: ' ',
+      },
+    ],
+  ])('reports a Worker with no relay configuration at all as absent', (env) => {
+    const result = parseSessionViewerConfig(env);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('absent');
   });
 });

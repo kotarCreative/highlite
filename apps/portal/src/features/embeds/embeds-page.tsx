@@ -34,6 +34,7 @@ function EmbedListSkeleton() {
 interface EmbedsDataProps {
   expectedOrgId: string;
   portalOrigin: string | null;
+  convexSiteUrl: string | null;
   isAdmin: boolean;
   highlightedId: Id<'embeds'> | null;
   onRemove: (id: Id<'embeds'>) => Promise<unknown>;
@@ -43,6 +44,7 @@ interface EmbedsDataProps {
 function EmbedsData({
   expectedOrgId,
   portalOrigin,
+  convexSiteUrl,
   isAdmin,
   highlightedId,
   onRemove,
@@ -82,6 +84,7 @@ function EmbedsData({
         <EmbedList
           embeds={result.data}
           portalOrigin={portalOrigin}
+          convexSiteUrl={convexSiteUrl}
           isAdmin={isAdmin}
           highlightedId={highlightedId}
           onRemove={onRemove}
@@ -108,12 +111,15 @@ export function SiteConfiguration({ expectedOrgId, isAdmin }: SiteConfigurationP
   const createEmbed = useMutation(api.embeds.create);
   const removeEmbed = useMutation(api.embeds.remove);
   const portalOrigin = usePortalOrigin();
+  const convexSiteUrl = import.meta.env.VITE_CONVEX_SITE_URL ?? null;
 
   const [highlightedId, setHighlightedId] = useState<Id<'embeds'> | null>(null);
   const [queryAttempt, setQueryAttempt] = useState(0);
 
   async function handleCreate(draft: EmbedDraft): Promise<Id<'embeds'>> {
-    const embedId = await createEmbed({ ...draft, expectedOrgId });
+    // Keep the existing backend arg shape, but do not expose the retired
+    // site-metadata editor. New sites write an empty legacy map.
+    const embedId = await createEmbed({ ...draft, metadata: {}, expectedOrgId });
     setHighlightedId(embedId);
     return embedId;
   }
@@ -130,6 +136,7 @@ export function SiteConfiguration({ expectedOrgId, isAdmin }: SiteConfigurationP
           key={`${expectedOrgId}-${queryAttempt}`}
           expectedOrgId={expectedOrgId}
           portalOrigin={portalOrigin}
+          convexSiteUrl={convexSiteUrl}
           isAdmin={isAdmin}
           highlightedId={highlightedId}
           onRemove={handleRemove}

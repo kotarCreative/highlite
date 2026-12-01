@@ -4,59 +4,88 @@
 workspace's authenticated, read-only Sessions view. It is built with TanStack Start, React,
 TypeScript, shadcn/ui, Better Auth Organizations, Convex, and Cloudflare Workers.
 
-The portal never accepts capture uploads. The browser SDK runs on the customer's origin; a
-capture is compiled locally when using the v2 embed and exported there as a ZIP. Captures,
-screenshots, narration, transcripts, form values, compiled evidence, and ZIP contents do not
-pass through, or get stored in, the portal. A v2 site may opt into explicitly sending its
-approved, browser-compiled ZIP from the browser directly to an operator-run relay; the portal
-and Convex still never receive or store it. The Sessions view is a distinct authenticated
-read path in the same app: the portal Worker proxies no-cache reads from one dedicated v2 relay
-and never accepts, stores, or comments on a session.
+The portal-served embed has one current flow: after an explicit, permission-backed start and a
+clear pre-recording disclosure, the browser records raw source. The user deliberately
+activates the in-embed **Stop & upload**, which ends capture and submits the source once to the
+portal's Convex `.site` route `/api/capture-upload`, where it is transiently queued. The
+portal embed does not compile in the browser, does not show a separate Send/review control,
+does not save a local ZIP, and does not send to a relay. The upload endpoint and token are
+mandatory operator configuration; if either is missing or mismatched, the embed fails visibly
+instead of falling back to another mode. The legacy Sessions view is a separate authenticated
+read path over one dedicated v2 relay and is not fed by the portal embed.
+
+Labels used in this guide:
+
+- **Current (portal embed)** — explicit recording start, **Stop & upload**, Convex raw-source
+  upload, transient queued source.
+- **Superseded plan (portal embed local compile/relay)** — the earlier browser-compile,
+  separate review/Send, local-save, and optional `data-highlite-relay-*` delivery. It is not a
+  portal embed mode; do not recommend or configure it.
+- **Legacy/separate (Sessions relay reads)** — the existing authenticated relay read gateway.
+  It remains for stored relay sessions and is not connected to the portal embed.
+- **Standalone/CLI (separate)** — SDK/CLI/desktop/native clients and the canonical
+  compiler/relay paths outside the portal embed.
 
 ## Status: local milestone
 
-- The portal generates a **versioned v2 snippet**. The v2 runtime captures with the
-  standalone SDK, then compiles the finished capture locally with the canonical Rust
-  compiler built to WebAssembly. The retired `/embed/v1.js` runtime is no longer served;
-  there is no v1 raw downloader or browser compatibility path.
-- Compilation is on-device after an explicit stop. The portal has no compile endpoint,
-  upload or ingest proxy, backend compiler, or capture-artifact storage.
-- Relay delivery is optional and v2-only. When a site operator configures
-  `data-highlite-relay-endpoint` with the relay's `/v2/sessions` route and a browser-visible
-  ingest-only `data-highlite-relay-token`, the review adds one explicit **Send capture**
-  action for a compiled bundle; the browser posts the approved compiled ZIP directly to the
-  operator's relay, which stores it verbatim. A raw fallback stays local. Nothing uploads on
-  stop, and the portal and Convex are not involved.
-- The canonical compiler (`crates/highlite-compiler`) remains the only keyframe selector,
-  annotator, reporter, and summarizer. The browser runtime does not fork those rules. The v2
-  relay does not recompile, re-render, transcribe, or add relay-side pipeline output; its
-  stored ZIP is the browser's compiled result. The relay's `/v1/sessions` route and its
-  recipe, pipeline, webhook, ASR, and Scrawl behavior remain for standalone SDK, desktop, and
-  native clients; the portal does not reimplement them.
-- The browser does not run speech-to-text. Narration stays audio unless the capture already
-  has a transcript; transcription is a separate compiler/CLI step.
-- The workspace Sessions view is authenticated and read-only. Any current member (member,
-  admin, or owner) can list v2 sessions, open the detail, view frames, and download a bundle.
-  The portal Worker holds the relay read token server-side, rechecks live membership on every
-  list, detail, frame, and download request, and pins one Better Auth organization and one
-  dedicated relay per deployment. Convex stores no session data.
+- **Current portal embed.** After an explicit, permission-backed start, the embed records raw
+  source. A visible disclosure before recording states that **Stop & upload** ends capture and
+  submits the source to the site's configured private Convex storage. That deliberate action
+  starts exactly one upload attempt; there is no upload during recording, on a cancelled
+  start, on permission denial, on lifecycle cancellation, or on unload. There is no separate
+  Send/review control and no browser compilation, local save, or relay path. The canonical
+  attributes are `data-highlite-upload-endpoint` (exact `<convex.site>/api/capture-upload`) and
+  `data-highlite-upload-token` (the automatic `s1_...` site capability). The endpoint and one
+  deployment-wide signing key are required; missing or malformed configuration is a visible
+  failure. Owners/admins copy the ready-to-paste snippet as-is; there is no per-site token to
+  create, fetch, or paste.
+- **Superseded portal embed plan.** The earlier v2 local-compile, separate review/Send, local
+  `highlite-session-*.zip` save, and optional direct-to-relay flow are not portal embed modes.
+  They must not be offered as fallbacks or alternatives. The repository still contains that
+  older code; treat it as migration debt, not a supported flow.
+- **Current upload behavior.** Deliberate **Stop & upload** starts exactly one upload attempt;
+  there is no upload on start, cancellation, lifecycle cancellation, or unload. A failure
+  stays visible with a manual retry; there is no automatic retry. The browser sends one stable
+  UUID per source and reuses it on a manual retry; the endpoint is idempotent, bounded to
+  12 MiB, and returns a transiently queued source. The upload is not compiled, transcribed, or
+  processed in this flow, and it is never labelled as any of those.
+- **Canonical compiler.** `crates/highlite-compiler` remains the only keyframe selector,
+  annotator, reporter, and summarizer for standalone/CLI/server work. The portal embed does
+  not fork those rules or run a browser compiler. The v2 relay remains separate for legacy
+  standalone clients; its `/v1/sessions` and `/v2/sessions` routes are not portal embed
+  destinations.
+- **No browser speech-to-text.** The portal embed uploads raw source and does not transcribe.
+  Narration stays audio unless the source already contains a transcript; transcription is a
+  separate processor/compiler/CLI step.
+- **Legacy Sessions view.** The workspace Sessions view is authenticated and read-only. Any
+  current member can list stored relay sessions, open the detail, view frames, and download a
+  bundle. The Worker holds the relay read token server-side and rechecks live membership on
+  every request. It is not the portal embed queue and never receives the raw upload.
+- **Queued portal sources.** The separate authenticated Convex read path and queued panel are
+  implemented here but not deployed to production. Each queued source belongs to the workspace
+  that registered its site; current members of that workspace see their own queue and nothing
+  from another organization. Sources are labelled `queued`, never as processed, compiled, or
+  relay sessions. Isolated Convex HTTP/storage checks passed against real loopback Convex, and
+  the synthetic Chromium smoke passed against a simulated capture stream and a mock upload
+  edge; neither is a hosted end-to-end deployment.
 - Owners and admins manage sites and team invitations in the Admin area, including inviting
   new admins; only an owner can grant or change the owner role. Members do not see site keys
   or private site configuration. The public `{ metadata }` embed-config DTO is unchanged.
-- Convex stores workspace and per-origin embed configuration only.
+- Convex stores workspace and per-origin embed configuration plus the current temporary raw
+  source and its queued metadata; it does not store compiled output or relay data.
 - Better Auth Organizations is the only source of membership and roles.
 
-This is a development guide, not a deployment guide. Nothing here provisions, implies, or
-authorizes a production deployment, custom domain, hosted relay, or cloud resources. The
-repository work is local-only until a task explicitly asks for deployment; relay delivery and
-the Sessions read gateway are between the site operator and a relay they run. The gateway
-variables below are documented as placeholders only: this repository does not set values,
-connect to a relay, or deploy. For an operator-run staging runbook that keeps staging and
-production Worker names, Convex deployments, relays, data, and organization pins separate,
-see [the deployment runbook](../../docs/deployment.md). It is preparation only and does not
-authorize a production launch. For the local-compile contract, CSP requirements, failure
-semantics, seams, and open launch risks, see
-[Browser evidence compiler](../../docs/browser-evidence-compiler.md).
+This is a development guide, not a deployment guide. It does not provision, imply, or authorize
+a production deployment, custom domain, hosted relay, or cloud resources, and it does not
+perform a deployment. The legacy relay and Sessions read gateway are between the site operator
+and a relay they run, separate from the portal embed upload. The gateway variables below are
+documented as placeholders only. For an optional staging example plus a production rollout
+outline that keeps staging and production Worker names, Convex deployments, relays, data, and
+organization pins separate, see [the deployment runbook](../../docs/deployment.md). It is
+preparation only and does not authorize a production launch. For the standalone/CLI
+local-compile contract, CSP requirements, failure semantics, seams, and open launch risks,
+see [Browser evidence compiler](../../docs/browser-evidence-compiler.md); that document does
+not define a portal embed compile mode.
 
 ## Stack
 
@@ -343,11 +372,20 @@ config DTO, site metadata, a URL, or logs, and do not enter them in the portal U
 - Missing, partial, or malformed configuration fails closed. An active organization other
   than the pinned one, or a caller who is not a current member, gets no data and no relay
   request.
+- A deployment that intentionally has no legacy relay sets none of the three values. The
+  gateway then answers `503 { "error": "not_configured" }`, but only after the caller's live
+  session and current membership are validated; anonymous and non-member callers get the same
+  generic response as on any other deployment. The Sessions page treats that exact outcome as
+  "compiled sessions aren't set up" and omits the compiled section, leaving the
+  **Queued recordings** section with its empty and setup copy. An incomplete or malformed set
+  (some values present, or an unsafe value) is a generic `unavailable` failure instead, and a
+  configured relay that fails stays `unavailable`, so neither is shown as "not set up".
 - One deployment serves one workspace and one relay. Do not point two organizations at one
   relay, accept a relay URL from a request, or promise tenant isolation the relay cannot
   prove.
 - The embedding relay Send stays direct from the browser to `/v2/sessions`; the gateway is not
-  part of ingest and the portal still accepts no uploads.
+  part of ingest. The current portal embed upload is a separate Convex HTTP path; this gateway
+  accepts no uploads.
 
 `.env.example` contains placeholders only. `.env.local` and other `.env.*` files are
 git-ignored; never print their contents while debugging.
@@ -541,16 +579,23 @@ Record the environment, request path, resolved key, and observed limits for the 
   input. The backend `embeds.publicConfig` lookup is constrained to that same
   `{ metadata }` DTO. It never returns organization IDs, workspace IDs, auth-provider IDs,
   name/origin fields, member data, document IDs, or credentials. The public key is
-  publishable and **cannot authenticate ingest**; the portal has no ingest endpoint. The
-  opt-in v2 relay path authenticates with a browser-visible ingest-only relay token (the
-  relay's existing ingest role), never the public key or a read token.
-- **Public metadata is public.** `embeds.metadata` is returned to unauthenticated browsers
-  for the matching origin. Do not put secrets, tokens, user data, or capture content in
-  it.
+  publishable and **cannot authenticate ingest**; the portal Worker has no ingest endpoint.
+  The current portal embed uses its own `s1_...` site-scoped upload capability for the Convex
+  `/api/capture-upload` route, never the public key or a read token. Legacy standalone relay
+  clients use the relay's own ingest token outside the portal embed. The public key is not an
+  upload capability.
+- **Legacy site metadata is public and no longer edited.** Existing `embeds.metadata` rows
+  are still returned to unauthenticated browsers for the matching origin so old data remains
+  readable, but the site form no longer edits that map, new sites write `{}`, and the embed
+  does not turn it into session labels. Do not put secrets, tokens, user data, or capture
+  content in it. Session labels come only from the host page's
+  [`window.highlite`](#host-session-labels).
 - **Embed policy has one owner.** `convex/lib/embedPolicy.ts` owns origin, public-key, and
   bounded metadata rules. `convex/lib/validation.ts` adapts them to Convex errors, and
   `src/lib/embed.ts` adapts them to browser errors; neither restates the bounds.
-- **No capture data in Convex.** Configuration only.
+- **No capture data in Convex.** Configuration only, apart from the current temporary raw
+  source described in
+  [Current portal embed raw upload](#current-portal-embed-raw-upload).
 
 **Organization-switch behavior:** the Convex provider stays mounted; the workspace data
 subtree is keyed by the Better Auth active organization. After a switch, a request can
@@ -567,55 +612,83 @@ patterns.
 
 ## Embed and capture
 
-The portal generates a script snippet for an exact origin. Generated snippets load the
-**v2** runtime, which compiles the finished capture locally:
+The current portal embed records after an explicit, permission-backed start and uploads a
+temporary raw source to the portal's Convex `.site` route `/api/capture-upload` when the user
+deliberately activates the in-embed **Stop & upload**. Before recording, it discloses that
+this action ends capture and submits the source to the site's configured private Convex
+storage. It does not compile in the browser, does not show a separate Send/review control,
+does not save a local ZIP, and does not send to a relay. The required snippet attributes are
+`data-highlite-upload-endpoint` (exactly `<convex.site>/api/capture-upload`) and
+`data-highlite-upload-token` (the automatic `s1_...` site capability). The
+[current upload contract](#current-portal-embed-raw-upload) below is the
+portal embed path.
 
-```html
-<script
-  defer
-  src="https://portal.example.com/embed/v2.js"
-  data-highlite-key="pk_your_publishable_key"
-></script>
+### Host session labels
+
+A host page can attach a small, flat map of string labels to the capture without a portal
+setting:
+
+```js
+// Optional: listen only if the script is deferred and you want the install signal.
+window.addEventListener('highlite:ready', () => {
+  window.highlite.addVar('env', 'production');
+  window.highlite.addVar('user', 'sam');
+});
+
+// Later, during recording or before Stop & upload:
+window.highlite.addVar('user', 'sam.rivera');
+window.highlite.removeVar('user');
+window.highlite.clearVars(); // logout or SPA user change
 ```
 
-`/embed/v2.js` is the only integration. It captures with the standalone SDK, then loads
-the canonical Rust compiler from `/embed/compiler-v2.wasm` into a Blob Worker **after stop**
-and compiles on the device. The SDK's existing ZIP export packages the compiled manifest,
-summary, ordered `report.json`, optional `analysis.json`, the frames Rust selected, cropped,
-and annotated, and optional reviewer `comments.txt` from the review. By default nothing is
-uploaded to the portal, Convex, a relay, or a compile service. If compilation fails, the
-review labels the result **Raw capture — not compiled** and the ZIP remains the **raw**
-capture. When the site opts into relay delivery, the review offers an explicit **Send
-capture** action only for the compiled bundle the configured `/v2/sessions` endpoint accepts;
-a raw fallback stays local. See [Optional v2 relay delivery](#optional-v2-relay-delivery).
+- **Installed synchronously.** `window.highlite` is available as soon as the valid embed
+  script starts. A later deferred inline script or a `DOMContentLoaded` handler can call it
+  immediately. `highlite:ready` is an optional event for listeners registered before the
+  embed executes; do not depend on it if you call the API directly.
+- **Conflict-safe and duplicate-safe.** If the host already defines `window.highlite`, the
+  embed never overwrites or breaks that value; session labels are then unavailable. A
+  second embed script reuses the first API object and label store instead of replacing it.
+- **Bounded and explicit.** Labels are held in memory only: at most 20 entries, 40-character
+  keys, 128-character values, and 1 KiB of UTF-8 JSON. `addVar`/`removeVar` return `false`
+  for invalid input and never throw or echo the rejected value. Values reject control
+  characters.
+- **One snapshot at Stop & upload.** The embed reads the current labels when the deliberate
+  finish starts and freezes them for that capture. Changing `addVar`, calling `clearVars`,
+  or changing users after Stop does not alter the automatic upload or a manual retry. Labels
+  are never transmitted while recording, on a cancelled start, on permission denial, on
+  unload, or on a programmatic stop.
+- **Wire format.** The one upload carries
+  `X-Highlite-Session-Metadata: <base64url UTF-8 JSON object>`. The Convex route validates
+  the same shared policy, rejects an invalid header with a generic `400`, accepts older
+  clients that omit it, and stores the map only on the queued row. Idempotent retries keep
+  the first committed metadata. The labels are not in `manifest.json`, the ZIP, or the
+  public embed-config response.
+- **Privacy.** Treat labels as untrusted display text. Do not add passwords, tokens, email
+  addresses, free-form notes, or capture content. A username is personal data: send it only
+  when the host's own disclosure and policy permit it. Labels are visible only to current
+  members of the uploading workspace's queue; they never authorize access.
 
-`/embed/v2.js` is the only portal runtime. The former `/embed/v1.js` path is retired and is
-not served; there is no v1 raw downloader, build output, test, or browser compatibility
-branch. Keep `/v2` as a versioned path: publish a new path for breaking changes instead of
-repurposing an existing one, and never introduce an unversioned `latest` artifact. A host that
-cannot meet the v2 CSP must use a raw standalone-SDK integration rather than a portal v1
-runtime; the v2 review must not relabel a raw capture as compiled. See
-[Browser evidence compiler](../../docs/browser-evidence-compiler.md) for the full contract.
+### Superseded plan / legacy: v2 relay delivery (not portal embed)
 
-### Optional v2 relay delivery
+The material in this subsection describes the earlier **superseded portal embed plan** and
+the **legacy/separate relay path** for standalone SDK/CLI/desktop clients. Do not configure
+relay attributes on the current portal embed; relay ingest and reads remain outside it. The
+earlier local-compile and optional relay snippet is retained only to label the old plan
+clearly, not as a recommendation.
 
-A site operator can send an approved capture to an operator-run relay after the local review.
-This is opt-in, v2-only, and never a portal feature. The configured target is `/v2/sessions`,
-which accepts only a compiled ZIP; the v2 embed has no `/v1/sessions` compatibility branch.
+A standalone relay client can send an approved capture to an operator-run relay after its
+own local review. The configured target is `/v2/sessions`, which accepts only a compiled ZIP
+from that client; the portal embed has no relay or `/v1/sessions` compatibility branch.
 
-```html
-<script
-  defer
-  src="https://portal.example.com/embed/v2.js"
-  data-highlite-key="pk_your_publishable_key"
-  data-highlite-relay-endpoint="https://relay.example.com/v2/sessions"
-  data-highlite-relay-token="v2_ingest_only_token"
-></script>
-```
+The legacy/standalone relay client is configured outside the portal embed. Its relay endpoint
+and token are documented in the [relay README](../../crates/highlite-relay/README.md). The
+`data-highlite-relay-*` names below are **historical portal-embed names** and must not be used
+on the current portal embed.
 
 - **Compiled evidence only for `/v2/sessions`.** Send appears only for a bundle with the
-  compiled processing marker, after the local preview and optional comments. Stopping the
-  capture uploads nothing, and there is no automatic upload, retry, or background transfer.
+  compiled processing marker, after the local preview and optional comments. In the relay
+  path, stopping the capture uploads nothing, and there is no automatic upload, retry, or
+  background transfer.
   If browser compilation is unsupported or fails, the review keeps its existing **Raw capture
   — not compiled** label and **Save raw ZIP** local export and offers no Send; it never
   uploads the raw fallback. Without both attributes the review stays local-only.
@@ -665,80 +738,231 @@ which accepts only a compiled ZIP; the v2 embed has no `/v1/sessions` compatibil
   Send and discard, not a local save link; a local save is present only when no relay is
   configured or for a v2 raw fallback kept local. Do not retry automatically, switch
   endpoints, proxy an upload through the portal, or use the relay's `/v1/sessions` raw path.
-- **The portal and Convex stay out of ingest.** The public config DTO remains `{ metadata }`;
-  it never carries a relay endpoint, token, or upload capability. The Sessions gateway's
-  endpoint, read token, and organization pin are Worker configuration, not Convex documents
-  or site metadata. A relay is operator-run, not a hosted or cloud deployment from this
-  repository.
+- **Relay ingest is not portal-brokered.** The public config DTO remains `{ metadata }`; it
+  never carries a relay endpoint, relay token, or upload capability. The legacy Sessions
+  gateway's endpoint, read token, and organization pin are Worker configuration, not Convex
+  documents or site metadata. A relay is operator-run, not a hosted or cloud deployment from
+  this repository. The separate current portal embed upload is a Convex HTTP route with its
+  own operator-supplied token; it does not change this relay contract.
 
-The embedding page's CSP must allow the exact relay origin in `connect-src` in addition to
-the portal origin; see [CSP and embedding](#csp-and-embedding). The relay side of this
-contract, including v2 route, authorization, and storage behavior, is documented in the
+For the legacy/standalone client only, its embedding page's CSP must allow the exact relay
+origin in `connect-src` in addition to the portal origin; see
+[CSP and embedding](#csp-and-embedding). The relay side of this contract, including v2 route,
+authorization, and storage behavior, is documented in the
 [relay README](../../crates/highlite-relay/README.md). The portal's relay tests and the
 relay's route tests cover their respective sides; they do not prove an end-to-end browser
 deployment.
 
-The runtime defaults to floating UI, explicit user-started capture, permission-prompted
-frames, interactions on, form values off, no relay endpoint and no automatic upload, and
-microphone off. Microphone narration is opt-in only:
+### Current portal embed raw upload
+
+The current portal embed records raw source after an explicit, permission-backed start and a
+clear pre-recording disclosure, then uploads that raw source once when the user deliberately
+activates the in-embed **Stop & upload**. That action ends capture and submits the source to
+the portal's Convex deployment at `/api/capture-upload`, where it enters a transient queued
+stage. This flow does not compile in the browser, does not show a separate Send/review
+control, does not save a local ZIP, does not send to a relay, and does not produce a final
+bundle. The endpoint and a server-only signing key are mandatory deployment configuration.
+Each registered site's capability is then derived automatically and included in its
+ready-to-paste snippet, so the site owner copies the tag without editing a token. A missing or
+mismatched pair is a visible configuration failure, not an invitation to use the superseded
+local/relay modes.
 
 ```html
 <script
   defer
   src="https://portal.example.com/embed/v2.js"
   data-highlite-key="pk_your_publishable_key"
+  data-highlite-upload-endpoint="https://<deployment>.convex.site/api/capture-upload"
+  data-highlite-upload-token="s1_pk_your_publishable_key_<derived-mac>"
+></script>
+```
+
+- **Exact endpoint.** `data-highlite-upload-endpoint` must be the exact Convex `.site`
+  origin plus `/api/capture-upload`, with no trailing slash, query, fragment, wildcard, or
+  alternate path. Use HTTPS; plain HTTP is allowed only for a loopback Convex site in local
+  tests. This is a Convex HTTP route, not a portal Worker route.
+- **Automatic site-scoped capability.** `data-highlite-upload-token` is the
+  `s1_<publicKey>_<43-char-mac>` value the portal derives for that site. It is an HMAC-SHA256
+  of the opaque public key, exact registered origin, and trusted Better Auth organization
+  under `HIGHLITE_CAPTURE_SIGNING_SECRET`, so every site gets a distinct capability. Owners and
+  admins copy the complete snippet as-is; they do not create, fetch, paste, or rotate a
+  per-site token. The capability is not the processor token, a relay token, a Better Auth
+  session, or a portal credential, and the bare public key never authorizes uploads. If the
+  signing key is absent, the UI hides the copy action and shows a short status instead of a
+  placeholder.
+- **Who configures what.** The deployment operator sets
+  `HIGHLITE_CAPTURE_SIGNING_SECRET` once (plus the independent processor settings). The
+  workspace owner or admin then registers a site and copies its complete snippet; there is no
+  per-site, per-origin, or per-organization token step and no credential form in the portal.
+- **No alternate portal embed mode.** Do not combine the upload pair with
+  `data-highlite-relay-endpoint`, `data-highlite-relay-token`, browser compilation, or local
+  save. Those are the **superseded plan**. A missing or invalid upload pair is a
+  configuration failure; the runtime must not silently pick another path.
+- **Disclosure before recording.** Before capture starts, the embed must clearly tell the user
+  that **Stop & upload** ends capture and submits the source to the site's configured private
+  Convex storage. This is the only finish action; do not add a separate review or Send step.
+- **One attempt at deliberate Stop & upload.** The source uploads only when the user
+  deliberately activates **Stop & upload**. Stopping otherwise, starting the capture, denying
+  permission, cancelling the start, leaving the page, or lifecycle cancellation uploads
+  nothing. Exactly one attempt begins from that action; a failure stays visible with a manual
+  retry, and there is no automatic retry, background transfer, or automatic fallback.
+- **Visible failure.** A missing/malformed endpoint or token, mismatched Origin, rejected
+  token, unreachable endpoint, or oversized source must surface a clear failure with a retry
+  action where retry is safe. Never hide it behind local save, browser compile, relay
+  delivery, another endpoint, or a silent background queue.
+- **Transient queued stage.** The flow distinguishes `queued` from `processed`; it implements
+  a transient queued stage only. A queued source is not a processed session, compiled bundle,
+  transcript, or ready result. Do not label it as any of those.
+- **Idempotent manual retry.** The browser chooses a stable UUID for the source and reuses it
+  on a manual retry. The endpoint is idempotent on that UUID: a retry after a timeout returns
+  the existing queued session instead of storing a second copy.
+
+Backend contract (implemented here; not deployed to production):
+
+| Route and method                                | Purpose                                | Required credential                                 |
+| ----------------------------------------------- | -------------------------------------- | --------------------------------------------------- |
+| `POST /api/capture-upload`                      | Queue a raw source ZIP                 | Exact Origin plus the site capability               |
+| `OPTIONS /api/capture-upload`                   | Preflight for a registered site origin | Exact registered Origin; no credentials or wildcard |
+| `GET /api/capture-upload/source?id=<sessionId>` | Read the stored source for processing  | Processor token only; no browser CORS               |
+
+- **POST.** `Content-Type: application/zip`, at most 12 MiB, a stable client UUID, an exact
+  `Origin`, and the site's `s1_...` capability are required. Resolve the active embed by the
+  capability's public key and exact Origin before reading bytes, derive its organization from
+  the site's workspace, and verify the HMAC against `HIGHLITE_CAPTURE_SIGNING_SECRET`. A
+  deleted site, a stale capability, and a capability for another origin or organization fail
+  closed. Reject an oversized body before storing it. The response identifies the stable
+  session and its transient `queued` status; the exact DTO is fixed with the implementation.
+- **OPTIONS.** A preflight cannot carry the capability, so it only checks that the normalized
+  `Origin` belongs to a live registered site and returns only that origin plus the allowed
+  upload method and headers. Do not use `*`, reflect an arbitrary origin, or allow credentials.
+  POST authorization is always independent.
+- **Source read.** `GET /api/capture-upload/source?id=<sessionId>` requires
+  `HIGHLITE_CAPTURE_PROCESSOR_TOKEN`, never a site capability, and must not be a browser CORS
+  route. It returns the stored ZIP for server-side processing under the explicit
+  `HIGHLITE_CAPTURE_ORG_ID` pin. Storage is private: no `getUrl`, signed URL, public bucket, or
+  shared cache.
+- **Queued visibility.** Queued sources belong to the workspace that registered the uploading
+  site. `listQueued` returns only the authenticated caller's own current organization, with no
+  deployment-wide pin; no client org ID, Origin, capability, or session ID chooses the tenant.
+  The read path and queued panel are implemented here but not deployed to production. Isolated
+  Convex HTTP/storage checks passed against real loopback Convex; the synthetic Chromium smoke
+  uses a simulated capture stream and mock upload edge, so it is not a hosted end-to-end
+  validation.
+- **Untrusted source.** Never open, execute, or extract the uploaded ZIP on receipt, and do
+  not encourage anyone to open it directly from a public embed. It is untrusted browser
+  output; the processor reads it server-side under its own bounds. Any operator inspection
+  uses a synthetic archive the operator controls.
+
+Configure the current upload on the **Convex deployment**, not the Worker. These are
+server-side names; none is a `VITE_` value, public config field, site metadata, or Worker
+secret:
+
+| Variable                           | Meaning                                                                                | Secret? |
+| ---------------------------------- | -------------------------------------------------------------------------------------- | ------- |
+| `HIGHLITE_CAPTURE_SIGNING_SECRET`  | Server-only HMAC-SHA256 key for every site capability; at least 43 URL-safe characters | **Yes** |
+| `HIGHLITE_CAPTURE_ORG_ID`          | Better Auth organization ID used only by the processor source-read pin                 | No      |
+| `HIGHLITE_CAPTURE_PROCESSOR_TOKEN` | Independent processor credential for the source read; never browser-visible            | **Yes** |
+
+Set them with `convex env set` on the intended deployment and never print the values.
+`HIGHLITE_CAPTURE_SIGNING_SECRET` is one deployment-wide key, not a per-site, per-origin, or
+per-organization value; the portal derives each snippet's capability automatically. Rotating
+it revokes every issued capability, and removing a site or organization revokes that site's
+capability. `HIGHLITE_CAPTURE_ORG_ID` is a Better Auth organization ID, not a workspace
+document ID, embed public key, or relay tenant. The processor token is independent of the
+signing key and must never appear in a snippet, browser bundle, HTML, JSON, logs, or an error.
+The upload endpoint adds no Worker route or Worker secret. Because a capability sits in a
+public page, any visitor can reuse it outside the browser: enforce upload rate/caps and a
+budget, and revoke or rotate deliberately.
+
+Use a **short synthetic capture** for operator tests. Do not use customer data. Leave
+microphone off unless the site already opted in with the existing
+`data-highlite-microphone="true"`; frames, interaction timing, any recording/video, audio, and
+reviewer text are all sensitive. The intake enforces 7-day retention and at most 20 live slots
+(reserved + queued) per organization: reservation revalidates the site and checks the live
+count, expiry is applied on every read, and an hourly cron reaps expired rows with their
+private files. Both bounds are per organization, not per deployment.
+
+Not in this flow: a browser compiler, local save, relay Send, Parakeet/ASR worker, final
+compiled bundle, processed-source cleanup on success, or a server auth change. Do not claim
+those run, and do not close the gap with an alternate upload, public storage URL, or a second
+auth system.
+
+For the host page, add the exact Convex `.site` origin to `connect-src`; see
+[CSP and embedding](#csp-and-embedding). Do not add `*.convex.site` or any wildcard.
+
+A local smoke test for an implementing operator:
+
+1. Use a local Convex deployment (`http://127.0.0.1:3211` as the site origin) and a loopback
+   test page. Set `HIGHLITE_CAPTURE_SIGNING_SECRET`, `HIGHLITE_CAPTURE_PROCESSOR_TOKEN`, and
+   `HIGHLITE_CAPTURE_ORG_ID` to placeholder values; never point a local test at a shared or
+   production deployment. Register the loopback origin as a site so the preflight can find it.
+2. Confirm `OPTIONS /api/capture-upload` returns the exact registered origin, not `*`, and only
+   the upload method/headers.
+3. POST a small synthetic ZIP twice with the same UUID. Confirm the first result is queued,
+   the duplicate returns the same session, and no second copy is stored. Repeat with a
+   different UUID only if the test explicitly covers separate sessions.
+4. Confirm a wrong Origin, a stale/foreign capability, and a body over 12 MiB are rejected;
+   confirm `GET /api/capture-upload/source?id=...` rejects the site capability and accepts only
+   the processor token from a server-side request with no browser CORS.
+5. In a real browser on a loopback secure context, load the snippet and confirm the
+   pre-recording disclosure is visible. Confirm starting, denying permission, or cancelling
+   uploads nothing; only deliberate **Stop & upload** sends one `application/zip` POST to the
+   exact endpoint. Confirm there is no separate Send/review control, no compiler runs in this
+   path, a failure stays visible with manual retry only, and the transient queued state is
+   visible to a signed-in member of the upload's own organization and not to another
+   organization through the implemented queued panel. This is local/synthetic verification
+   only: the panel is not deployed to production, and the Chromium smoke uses a simulated
+   capture stream and mock upload edge, not a hosted end-to-end deployment.
+6. Confirm a missing endpoint or signing key hides the copy action with a brief status and
+   does not fall back to local save, compile, relay, or a silent queue.
+7. Do not run the processor, ASR, or a cleanup job. Retention and quota expiry remain
+   unverified and unenforced.
+
+The [deployment runbook](../../docs/deployment.md) is preparation only; it does not authorize
+a deployment. It keeps the staging environment as an optional example and describes the
+production-only rollout separately.
+
+The current portal embed defaults to floating UI, explicit user-started capture,
+permission-prompted frames, interactions on, form values off, an exact required upload
+endpoint/token, microphone off, and no relay. Microphone narration is opt-in only:
+
+```html
+<script
+  defer
+  src="https://portal.example.com/embed/v2.js"
+  data-highlite-key="pk_your_publishable_key"
+  data-highlite-upload-endpoint="https://<deployment>.convex.site/api/capture-upload"
+  data-highlite-upload-token="s1_pk_your_publishable_key_<derived-mac>"
   data-highlite-microphone="true"
 ></script>
 ```
 
-- Capture starts only from the SDK's explicit start control (or an intentionally wired
-  user gesture). Do not auto-start on page load, and do not load the compiler before stop.
+- Capture starts only from the SDK's explicit start control (or an intentionally wired user
+  gesture) and browser permission. Do not auto-start on page load. Before recording, show the
+  clear disclosure that **Stop & upload** ends capture and submits the source to the
+  configured private Convex storage. The current upload flow does not load or run a compiler
+  at all.
 - The runtime fetches only public metadata from
-  `https://portal.example.com/api/embed-config?key=...` with the browser's real
-  `Origin`. The publishable key identifies configuration; it is not authentication.
-  `Origin` only scopes the public bootstrap for normal browser clients and can be set by
-  terminal/non-browser clients; it never authenticates tenant reads or writes.
-- At session start the runtime hands sanitized public metadata to the SDK's supported
-  `metadata(scope, values)` API. The SDK writes the legacy `embed` context chunks, so the
-  capture wire format and existing consumers are unchanged; the portal runtime has no second
-  metadata encoder. Public metadata restrictions still apply.
-- v2 compilation happens in a Blob Worker after the capture stops. The WASM asset is
-  served by the portal, but the capture, frames, audio, manifest, and compiled output stay
-  in browser memory. The worker is not an upload path.
-- After the v2 bundle is fully compiled, a Shadow DOM review overlay shows only the final
-  frame images that will be in the ZIP, in order in one horizontal, scroll-snapped row, and
-  offers **Save compiled ZIP** (`highlite-session-compiled.zip`) or **Discard**. When the
-  site configured a `/v2/sessions` relay and the bundle is compiled, it adds one explicit
-  **Send capture** action. Otherwise the review keeps exactly those two decisions.
-  Native swipe/scroll moves the row;
-  **Previous**/**Next** controls appear only when it overflows and the named rail is
-  keyboard-operable, while comments keep their caret keys. The review derives the raw fallback
-  label from the bundle's processing marker, not from transient progress; a compiled marker
-  carries the compiler name and version from the WASM compiler's existing provenance. The
-  normal compiled review adds no state badge and no ready or saved confirmation. The ZIP is
-  prepared locally without downloading; only activating the native save link downloads it.
-  On a surfaced compile failure the SDK fallback bundle has no compiled marker, so the same
-  review is labelled **Raw capture — not compiled**, offers **Save raw ZIP**
-  (`highlite-session-raw.zip`), contains the raw capture, and offers no Send.
-  The overlay keeps only concise preparing progress while save is unavailable, a preparation
-  failure with retry, and that required raw fallback label around the title, screenshots,
-  optional comments, and actions. Nothing is uploaded on stop or automatically; only an
-  explicit Send uploads the approved compiled ZIP to `/v2/sessions`, and the raw fallback
-  stays local. The review also
-  offers one optional general-comments field; non-empty UTF-8 text is held in memory until
-  save or Send and written to `comments.txt` in whichever ZIP is saved or sent, while empty or
-  whitespace-only input is omitted. Save, conditional Send, and discard are the only
-  decisions. Comments are never sent to the portal or Convex; on a `/v2/sessions` Send they
-  appear only in the v2 session detail and bundle, not in v2 lists, ingest responses, or
-  webhooks. `comments.txt` is reserved in the browser archive mapping, so a
-  media artifact with that name is renamed. Discard clears the SDK's stopped bundle, clears
-  the comments, and revokes preview and ZIP object URLs.
-- v2 does not run speech-to-text in the browser. Use an existing manifest transcript if
-  present; otherwise narration remains audio and transcription is a later compiler/CLI
-  step. Do not imply v2 produced a transcript it did not produce.
-- If the worker, WASM asset, WebAssembly instantiation, or CSP fails, surface the known
-  failure. Do not present the raw capture or ZIP as compiled, and do not silently switch
-  to another runtime, a remote compiler, or the relay's v1 raw path.
+  `https://portal.example.com/api/embed-config?key=...` with the browser's real `Origin`.
+  The publishable key identifies configuration; it is not authentication. `Origin` only
+  scopes the public bootstrap for normal browser clients and can be set by terminal/non-browser
+  clients; it never authenticates tenant reads or writes.
+- The embed no longer applies the portal's legacy site metadata as session labels. It loads
+  the public config only to prove the key/origin configuration exists. The SDK's static
+  `metadata(scope, values)` API remains unchanged for standalone callers.
+- **Stop & upload ends capture and uploads once.** It is the only finish action; there is no
+  separate review or Send control. It does not compile, does not show a compiled or processed
+  badge, does not offer local save, and does not offer relay delivery. Nothing uploads on
+  capture start, permission denial, cancelled start, lifecycle cancellation, unload, or plain
+  stop without that deliberate action. Exactly one attempt begins; a failure stays visible
+  with a manual retry and no automatic retry. Discard clears the SDK's stopped bundle and
+  revokes preview and object URLs.
+- The current flow does not run speech-to-text in the browser. If the source has no transcript,
+  narration remains audio; transcription is a separate processor/compiler/CLI step. Do not
+  imply the browser produced a transcript, a compiled bundle, or a processed session.
+- A missing or malformed upload endpoint/token, a rejected token, an unreachable endpoint, or
+  an oversized source is a known failure. Do not present the raw source as processed, and do
+  not silently switch to local save, compilation, relay delivery, or another endpoint.
 - **Screenshot stills are not pixel-redacted.** `formValues: false` only prevents
   form-value collection; it does not blur, mask, or redact captured pixels. Review the
   chosen surface before sharing.
@@ -747,11 +971,12 @@ microphone off. Microphone narration is opt-in only:
   the person in the browser picker.
 - **Microphone is off by default.** The embed requests it only when the site opts in with
   `data-highlite-microphone="true"`; omit that attribute to avoid an audio prompt.
-- **Captures stay in browser memory until download or an explicit v2 relay Send.** Nothing
-  is persisted or uploaded on stop. Reloading or navigating away can discard an unexported
-  session. Reviewer general comments are also memory-only until save or Send, are omitted when
-  whitespace-only, and reach no portal or Convex storage; discard clears them. A
-  `/v2/sessions` Send uploads only the compiled ZIP and never the raw fallback.
+- **Captures stay in browser memory until the deliberate Stop & upload.** Nothing is persisted
+  or uploaded on capture start, cancellation, or plain stop. Reloading or navigating away can
+  discard an unexported session. A successful **Stop & upload** submits the raw source to the
+  transient queue; it remains a temporary, bounded, private source, not a processed or
+  compiled session. Reviewer text, if present, is sensitive and travels only with that one
+  deliberate upload.
 - Keep `capture.formValues` off. The portal and embed must not collect sensitive form
   values, and the embed's own UI must not add fields for secrets or credentials.
 - The compiler applies structured value and URL rules, not generalized PII detection. The
@@ -766,53 +991,50 @@ microphone off. Microphone narration is opt-in only:
 
 ### CSP and embedding
 
-Use exact CSP origins, never `*`. A v2 host also needs the WebAssembly and Blob Worker
-permissions:
+Use exact CSP origins, never `*`. The current portal embed uploads raw source; it does not
+compile or use a Blob Worker:
 
 ```http
-# Customer page response
+# Customer page response for the current portal embed
 Content-Security-Policy:
-  script-src 'self' https://portal.example.com 'wasm-unsafe-eval';
-  connect-src 'self' https://portal.example.com;
-  worker-src blob:;
+  script-src 'self' https://portal.example.com;
+  connect-src 'self' https://portal.example.com https://<deployment>.convex.site;
 ```
 
-- The v2 runtime is loaded from the portal origin, so `script-src` must allow that exact
+- The current runtime is loaded from the portal origin, so `script-src` must allow that exact
   origin.
-- `'wasm-unsafe-eval'` is the narrow permission for WebAssembly compilation. Do not
-  recommend or add `unsafe-eval`; a host that cannot allow `'wasm-unsafe-eval'` cannot run
-  the portal's v2 compilation and must use a raw standalone-SDK integration instead.
-- `worker-src blob:` is required because v2 creates its compiler worker from a Blob. Do
-  not add `blob:` to `script-src` just for the worker.
-- The runtime fetches `/api/embed-config` and `/embed/compiler-v2.wasm` from the portal, so
-  `connect-src` must allow the portal origin. When v2 relay delivery is enabled, it must also
-  allow the exact relay origin used by `data-highlite-relay-endpoint`; add only that origin,
-  never `*` and never a portal upload proxy. The host page does not need a direct Convex or
-  Better Auth connection for this snippet; the portal route performs that lookup
-  server-side.
-- Relay delivery also requires the relay to serve TLS for any non-loopback host, to allow
-  the exact embedding origins and relay hosts on ingest and v2 reads, and to accept only an
-  ingest-only token in the browser snippet. Use the relay's existing
+- `connect-src` must allow the portal origin for `/api/embed-config` and the exact Convex
+  `.site` origin used by `data-highlite-upload-endpoint`. Add only that origin; never
+  `*.convex.site`, `*`, a relay origin, or a portal upload proxy.
+- The current raw-upload flow does not require `'wasm-unsafe-eval'` or `worker-src blob:`.
+  Those belong to the **superseded portal embed local-compile plan** and standalone
+  integrations. Do not add them just to run the portal upload, and never add `unsafe-eval`.
+  If the older runtime still requests compiler assets, treat that as migration debt, not a
+  supported portal mode.
+- **Legacy/separate relay clients** outside the portal embed use their own documented CSP and
+  relay origin rules. Relay delivery also requires the relay to serve TLS for any
+  non-loopback host, to allow the exact client origins and relay hosts on ingest and v2 reads,
+  and to accept only an ingest-only token in that client. Use the relay's existing
   `HIGHLITE_RELAY_INGEST_TOKEN(S)`; do not add or expect a second ingest setting. Never reuse
   the portal public key or a read token as the ingest credential, and keep the read role
-  separate: v2 reads reject a read token that is also listed for ingest. The v2 list, detail,
-  bundle, and frame routes stay read-token protected and server-side (relay client or portal
-  gateway); the embed never calls them.
-- `/embed/compiler-v2.wasm` is public code, not capture data. `public/_headers` serves it as
-  `application/wasm` with `Access-Control-Allow-Origin: *` (no credentials),
+  separate: v2 reads reject a read token that is also listed for ingest. The relay's list,
+  detail, bundle, and frame routes stay read-token protected and server-side; the portal embed
+  never calls them.
+- **Superseded plan / standalone only:** `/embed/compiler-v2.wasm` is public code, not capture
+  data. When that older path is served, `public/_headers` serves it as `application/wasm` with
+  `Access-Control-Allow-Origin: *` (no credentials),
   `Cross-Origin-Resource-Policy: cross-origin`, and cache revalidation
-  (`Cache-Control: public, max-age=0, must-revalidate`), not immutable caching: the path
-  stays fixed across compiler versions, and the worker fetches it with `cache: 'no-cache'`
-  so a new build is not pinned by an old page. Vite dev uses `no-cache`; Vite preview mirrors
-  the revalidation and CORS headers because it does not read `public/_headers`.
+  (`Cache-Control: public, max-age=0, must-revalidate`), not immutable caching. The current
+  portal embed must not load it.
 - The public config route still returns `Access-Control-Allow-Origin` only for the exact
   embedding origin it verified. Do not broaden that route to `*`; the wildcard above applies
   only to the fixed static compiler asset.
-- The source SDK and the v2 review overlay inject inline Shadow DOM styles. A strict CSP
-  needs an appropriate `style-src` strategy (for example hashes that cover both style sheets,
-  or a scoped policy); do not broadly recommend `unsafe-inline`. A hash-based policy pins
-  exact stylesheet bytes, including the review overlay's general comments textarea styles,
-  so a site that pins hashes must recompute them from the updated runtime styles on upgrade.
+- The SDK (and the superseded review overlay, where used by the legacy/standalone plan)
+  injects inline Shadow DOM styles. A strict CSP needs an appropriate `style-src` strategy
+  (for example hashes that cover both style sheets, or a scoped policy); do not broadly
+  recommend `unsafe-inline`. A hash-based policy pins exact stylesheet bytes, including the
+  superseded review overlay's general comments textarea styles, so a site that pins hashes
+  must recompute them from the updated runtime styles on upgrade.
   This adds no new directive and no literal hash here.
 - If the host uses nonce-only `script-src`, it must add the nonce to the embed script tag.
   The portal-generated snippet does not include a nonce. A nonce does not replace
@@ -854,9 +1076,10 @@ server rejects every write and private read that the current member row does not
 
 ## Sessions view
 
-The portal includes one authenticated, read-only Sessions view for the workspace. It is not a
-separate app, service, hostname, or relay-served dashboard, and it does not participate in
-capture ingest:
+The portal includes one **legacy/separate** authenticated, read-only Sessions view for stored
+relay sessions. It is not a separate app, service, hostname, or relay-served dashboard, and it
+does not participate in portal embed ingest. The current portal embed uploads raw source to a
+Convex HTTP route, not to this gateway:
 
 ```mermaid
 flowchart LR
@@ -865,14 +1088,16 @@ flowchart LR
   P -->|GET with read token<br/>server-side only| R[Dedicated v2 relay<br/>one workspace]
   R -->|list, detail, frames,<br/>bundle bytes| P
   P -->|no-store response| B
-  E[Embed on site origin] -.->|direct Send, ingest token| S[(Relay /v2/sessions<br/>ingest)]
+  E[Current portal embed] -.->|Stop & upload, raw source| U[(Convex /api/capture-upload<br/>transient queue)]
+  L[Legacy standalone client] -.->|relay ingest| S[(Relay /v2/sessions)]
 ```
 
-- **Read-only v2.** The list, detail, frame, and bundle download use the same-origin routes
-  `/api/sessions`, `/api/sessions/{id}`, `/api/sessions/{id}/frames/{n}`, and
-  `/api/sessions/{id}/bundle.zip`, which read the relay's existing `/v2` read routes. There is
-  no upload, send, delete, compile, re-render, ASR, pipeline, webhook, or v1 read path in the
-  portal. Frames render inline; the bundle downloads as `highlite-{sessionId}.zip`.
+- **Read-only v2, legacy/separate.** The list, detail, frame, and bundle download use the
+  same-origin routes `/api/sessions`, `/api/sessions/{id}`, `/api/sessions/{id}/frames/{n}`,
+  and `/api/sessions/{id}/bundle.zip`, which read the relay's existing `/v2` read routes.
+  There is no upload, send, delete, compile, re-render, ASR, pipeline, webhook, or v1 read path
+  in this gateway; the current portal embed upload is not part of it. Frames render inline;
+  the bundle downloads as `highlite-{sessionId}.zip`.
 - **Authorization on every read.** Each list, detail, frame, and bundle request validates the
   Better Auth session server-side, loads the caller's current member row, and requires the
   session's active organization to equal `HIGHLITE_RELAY_VIEWER_ORG_ID`. The browser's
@@ -893,9 +1118,12 @@ flowchart LR
 - **Secrets stay server-side.** `HIGHLITE_RELAY_READ_TOKEN` is read only by Worker code. It is
   never in the browser bundle, HTML, JSON, cookies, URLs, logs, Convex, the embed, or an error
   message. The UI has no relay URL or token field.
-- **Fail closed.** Missing/partial configuration returns a generic unavailable response.
-  Non-members, an absent member row, and a different active organization get no data and no
-  relay request. Relay 4xx/5xx/timeout is a generic failure without upstream text.
+- **Fail closed.** A partial or malformed configuration returns a generic unavailable
+  response. A Worker with none of the three relay values reports `not_configured` only to a
+  caller whose live membership was just validated; the Sessions page then omits the compiled
+  list and shows the queued-recordings section. Non-members, an absent member row, and a
+  different active organization get no data and no relay request. Relay 4xx/5xx/timeout is a
+  generic failure without upstream text.
 - **No public viewer or auth linking.** There are no anonymous sessions, share links, public
   thumbnails, or automatic mapping of relay sessions to users. Membership still comes only
   from Better Auth invitations.
@@ -903,11 +1131,15 @@ flowchart LR
   relay. The relay's `v2/` namespace is assumed to belong to that workspace by deployment
   configuration; the portal does not add tenant IDs to sessions or claim isolation between
   workspaces sharing a relay. Do not point two organizations at the same relay.
-- **Ingest is unchanged.** The embed still sends an approved compiled ZIP directly to
-  `/v2/sessions` after an explicit review action. The gateway never sees that upload, and the
-  portal still accepts no captures, comments, or attachments.
+- **Legacy relay ingest is separate.** Standalone/legacy clients may still send an approved
+  compiled ZIP directly to `/v2/sessions` after their own review. The current portal embed
+  never does this: it uploads raw source to `/api/capture-upload`, not a compiled ZIP to this
+  gateway. When the separate authenticated Convex read path exists, queued sources are
+  read-only, labelled `queued`, and scoped to `HIGHLITE_CAPTURE_ORG_ID` for current members;
+  that view does not exist yet. The legacy gateway accepts no captures, comments, or
+  attachments.
 
-This repository does not deploy the gateway or a relay, and nothing here sets real values. To
+This guide does not deploy the gateway or a relay, and it sets no real values. To
 exercise the view locally, run the portal against a local test relay with placeholder
 configuration and fake session data; keep the run local and do not publish or create cloud
 resources.
@@ -919,25 +1151,47 @@ Backend tests use `convex-test` with Vitest. Frontend tests are co-located under
 `convex/**/*.test.ts` and `tests/**/*.test.ts`. The Vitest projects run frontend tests in
 `node` and Convex tests in `edge-runtime`.
 
-Normal portal tests do not build or require the WASM target. Exercise the v2 boundary
-through its compile interface with a fake compiler, and cover:
+Normal portal tests do not build or require the WASM target. Keep the superseded compiler
+tests as legacy/standalone coverage, and cover the current portal embed through its upload
+boundary:
 
-- lazy load only after stop, successful output mapping, worker/WASM/instantiation failure,
-  secure-context rejection, over-limit compiled output before parse, and the rule that a
-  failure never produces a compiled claim;
-- the v2 review through `createEmbedReviewSession`: compile-gated opening, ordered frame
-  Blobs, marker-driven compiled/raw copy and filenames, zero frames, the optional
-  `comments.txt` general-comments file (whitespace-only omitted, no upload without Send),
-  discard/URL cleanup, failed ZIP retry, and stale completion after discard;
-- relay delivery with a fake relay/fetch: absent attributes stay local-only and upload
-  nothing; a configured `/v2/sessions` endpoint adds an explicit Send only for a compiled
-  bundle and never uploads on stop; a raw fallback keeps local save and has no Send. Send
-  posts the exact bytes plus optional `comments.txt` to the
-  configured endpoint with only the ingest token, and a failure surfaces with retry while
-  send mode exposes no local save link and is not retried or downgraded to another path;
+- **Superseded plan compiler coverage:** lazy load only after stop, successful output mapping,
+  worker/WASM/instantiation failure, secure-context rejection, over-limit compiled output
+  before parse, and the rule that a failure never produces a compiled claim;
+- **Current portal embed upload:** the pre-recording disclosure is present; no upload on start,
+  permission denial, cancellation, lifecycle cancellation, or unload; exactly one attempt on
+  deliberate **Stop & upload**; no separate Send/review control; missing endpoint or signing
+  key hides the snippet copy with a brief status and no local save, compile, relay, or silent
+  fallback; the exact Convex `.site` `/api/capture-upload` endpoint receives the source with the
+  site-scoped capability; no browser compiler, no local ZIP, and no relay request; distinct
+  capabilities per key/origin/tenant, stale and foreign rejection, and deleted-site revocation;
+  the 12 MiB bound; stable-UUID idempotency; visible failure with manual retry and no automatic
+  retry; `queued` never relabelled `processed`; processor-only source read with no browser CORS
+  or `getUrl`; and queued visibility limited to the caller's own organization.
+- **Session labels:** `window.highlite.addVar`/`removeVar`/`clearVars` bounds and conflict
+  handling, a deliberate-stop snapshot frozen across retry, UTF-8 `X-Highlite-Session-Metadata`
+  on the actual POST, invalid headers rejected generically, old clients without the header,
+  first-retry metadata immutability, tenant-only queue DTOs, and generic filter empty-versus-
+  no-match states. The route and queued panel are implemented here but not deployed to
+  production. Isolated Convex
+  HTTP/storage checks passed against real loopback Convex. The synthetic Chromium smoke passed against a
+  simulated capture stream and mock upload edge. Do not report these as a hosted end-to-end or
+  production validation.
+- **Superseded portal embed plan:** the v2 browser compiler and local-compile review tests
+  (compile-gated opening, marker-driven raw fallback, compiled/raw filenames, local save,
+  failed ZIP retry) remain coverage for the old plan or standalone work, not acceptance tests
+  for the portal embed. Do not use them to justify a portal compile/local mode.
+- **Legacy/separate relay delivery:** with a fake relay/fetch, endpoint/token checks,
+  compiled-only Send, no upload on stop, visible failure with no automatic retry or downgrade,
+  no read link, and the ingest response treated as `{ sessionId, status: 'ready' }`. Assert
+  the current portal embed never carries relay attributes and never calls the relay.
+- **Legacy/separate Sessions gateway:** keep its existing route-interface coverage; do not
+  connect it to the portal embed upload.
 - a browser smoke test over a loopback secure context that loads `/embed/v2.js` under the
-  documented CSP, confirms the compiler loads only after stop, and confirms a blocked
-  `worker-src` or `'wasm-unsafe-eval'` policy shows a failure rather than a silent fallback.
+  documented CSP, confirms the pre-recording disclosure, no upload on start/cancel/unload, one
+  upload on deliberate **Stop & upload** to the exact Convex endpoint, no separate Send/review
+  control, and a missing/malformed endpoint or token shows a visible failure rather than a
+  fallback. Keep the superseded compile/worker smoke only for legacy/standalone coverage.
 
 `pnpm --filter @highlite/portal embed:verify` is the opt-in real-WASM check. It builds the
 WASM and checks golden parity: compiles `fixtures/capture.json` and asserts the canonical
@@ -962,9 +1216,10 @@ signed-in role guess. Cover at least:
   session/member row: list, detail, frames, and bundle download allowed for each role;
   rejected before any relay call for no/invalid session, no active organization, non-member,
   or a different active organization; every response `no-store`; no persistence or caching;
-  the relay URL and read token absent from HTML, JSON, headers, errors, and logs; missing or
-  malformed configuration fails closed; relay failure is generic; POST/PUT/upload and v1
-  paths rejected; no second workspace read;
+  the relay URL and read token absent from HTML, JSON, headers, errors, and logs; an absent
+  configuration reported as `not_configured` only after membership validation while a partial
+  or malformed one stays a generic failure; relay failure generic and never shown as
+  `not_configured`; POST/PUT/upload and v1 paths rejected; no second workspace read;
 - `expectedOrgId` equality only: a stale/mismatched assertion returns `workspace_changed`
   (or the documented null) before any read/write, and never selects a different tenant;
 - cross-organization isolation, including fetching another organization's workspace/embed
@@ -975,15 +1230,17 @@ signed-in role guess. Cover at least:
 - public lookup unknown key/origin mismatch, and a DTO assertion that excludes tenant IDs,
   auth-provider IDs, member data, credentials, and gateway configuration.
 
-The portal has no ingest endpoint or artifact hosting. The approved relay path uploads the
-reviewed capture directly from the browser to an operator-run relay. If any other hosted ingest
-or artifact hosting is ever accepted, add a separate acceptance test proving compiled bundles
-and capture artifacts (ZIP contents, keyframes, media) are never publicly listed or retrievable
-and that reviewer comments stay out of webhooks, ingest responses, and session lists. The
-relay's own tests cover v2 verbatim storage, distinct read-token and Origin/Host enforcement,
-and isolation from v1 recipes, providers, pipelines, and
-webhooks; portal tests do not cover those, and neither side proves an end-to-end browser
-deployment.
+The portal Worker has no ingest endpoint or artifact hosting. The current portal embed uploads
+a raw source to the Convex `/api/capture-upload` route; that route and the queued panel are
+**implemented here but not deployed to production**. The legacy relay path remains separate
+for standalone clients. Add a separate acceptance test proving uploaded raw sources stay
+private and distinct from processed output, are never publicly listed or retrievable, and that
+reviewer text stays out of ingest responses and session lists. Isolated Convex HTTP/storage
+checks passed against real loopback Convex, and the synthetic Chromium smoke passed against a
+simulated capture stream and mock upload edge; neither side proves a hosted end-to-end browser
+deployment. The relay's own tests cover v2 verbatim storage, distinct read-token and Origin/Host
+enforcement, and isolation from v1 recipes, providers, pipelines, and webhooks; portal tests do
+not cover those.
 
 `convex-test` is a mock and does not enforce every real backend or Better Auth session
 behavior, so also smoke-test the real browser flow after auth or tenancy changes.
@@ -1149,23 +1406,29 @@ If a portal frame is used, check both `frame-src` and the portal's `frame-ancest
 - Better Auth and Cloudflare Email Sending require operator configuration, including a
   onboarded sending domain. Missing configuration fails closed.
 - Authentication is permanent. There is no development bypass or fallback organization.
-- The embed public key is publishable configuration, not an ingest credential. Keep the
-  public DTO minimal and secret-free; relay endpoints and tokens stay in the site snippet,
-  never in Convex or the public config route.
+- The legacy relay endpoint/token stay outside the portal embed, in the standalone client
+  configuration. The current embed's upload endpoint is the exact Convex `.site` route and its
+  token is the automatic site-scoped capability, never the bare public key or a read
+  credential. Do not add either to the public config DTO.
 - The Sessions gateway holds `HIGHLITE_RELAY_READ_TOKEN` only in Worker server code. Never
   send it to the browser, log it, put it in a URL, or return it in an error. Gateway responses
-  are `no-store`; the portal stores no session, comment, frame, or ZIP data and adds no cache.
+  are `no-store`; the legacy gateway stores no session, comment, frame, or ZIP data and adds no
+  cache. The only Convex capture content is the current temporary raw source and its transient
+  queue metadata, including the bounded host labels. Treat host labels as untrusted display
+  text and never log, reflect, or authorize from them.
 - The gateway is not multi-tenant. Pin one dedicated relay and one Better Auth organization
   per deployment, fail closed on missing configuration or an organization mismatch, and do
   not promise isolation between workspaces sharing a relay. There is no public viewer, share
   link, or automatic auth linking.
-- v2 compilation runs on-device after stop. It does not upload a capture automatically,
-  transcribe narration, or pixel-redact captured stills. Only an explicit Send, when the site
-  configured v2 relay delivery, uploads the reviewed capture: `/v2/sessions` receives the
-  approved compiled ZIP and rejects a raw fallback. The raw fallback stays local. The
-  browser-visible token is ingest-only, is not a read or admin credential, and should be
-  the relay's existing ingest token. Keep ingest and read roles separate; v2 reads reject a
-  read token that is also listed for ingest, and read/admin tokens stay out of the embed.
-  Neither the stored ZIP nor the relay record proves compiler attestation. The relay's
-  `/v1/sessions` route remains for standalone SDK, desktop, and native clients, outside the
-  portal.
+- The current portal embed records raw source after an explicit, permission-backed start and
+  submits it only when the user deliberately activates **Stop & upload**, after the
+  pre-recording disclosure. It does not upload on start, cancellation, lifecycle cancellation,
+  unload, or a plain stop without that action; it has no separate Send/review control, no
+  automatic retry, and no browser compiler. It does not transcribe narration or pixel-redact
+  captured stills. The legacy/standalone v2 compile and relay path remains separate: when a
+  standalone client opts into relay delivery, its explicit Send uploads the reviewed compiled
+  ZIP to `/v2/sessions`, and a raw fallback stays local. The relay token there is ingest-only,
+  not a read or admin credential. Keep ingest and read roles separate; v2 reads reject a read
+  token that is also listed for ingest, and read/admin tokens stay out of every embed. Neither
+  a stored ZIP nor a relay record proves compiler attestation. The relay's `/v1/sessions` route
+  remains for standalone SDK, desktop, and native clients, outside the portal.

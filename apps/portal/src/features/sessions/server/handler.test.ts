@@ -162,6 +162,109 @@ describe('denied requests never reach auth or the relay', () => {
   });
 });
 
+describe('a Worker with no relay configuration at all', () => {
+  function unconfigured(access?: (orgId: string) => Promise<unknown>): Harness {
+    return harness(
+      () => {
+        throw new Error('relay must not be reached');
+      },
+      { env: {}, ...(access ? { access } : {}) },
+    );
+  }
+
+  it('reports the deployment state only after the live membership check', async () => {
+    const run = unconfigured();
+    const response = await handleSessionRequest(
+      request('/api/sessions?workspace=org_alpha'),
+      run.deps,
+    );
+
+    expect(response.status).toBe(503);
+    expect(await errorBody(response)).toEqual({ error: 'not_configured' });
+    expect(run.authOrgs).toEqual(['org_alpha']);
+    expect(run.calls).toEqual([]);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+  });
+
+  it.each([
+    ['unauthenticated', 401, 'unauthenticated'],
+    ['forbidden', 403, 'forbidden'],
+    ['no_organization', 403, 'forbidden'],
+    ['workspace_changed', 403, 'forbidden'],
+  ])('does not reveal it to a caller mapped to %s', async (code, status, error) => {
+    const run = unconfigured(async () => {
+      throw new ConvexError({ code, message: 'internal detail' });
+    });
+    const response = await handleSessionRequest(
+      request('/api/sessions?workspace=org_alpha'),
+      run.deps,
+    );
+
+    expect(response.status).toBe(status);
+    expect(await errorBody(response)).toEqual({ error });
+    expect(run.calls).toEqual([]);
+  });
+
+  it('does not reveal it when membership fails closed or the bridge is down', async () => {
+    const denied = unconfigured(async () => false);
+    const first = await handleSessionRequest(
+      request('/api/sessions?workspace=org_alpha'),
+      denied.deps,
+    );
+    expect(first.status).toBe(403);
+    expect(await errorBody(first)).toEqual({ error: 'forbidden' });
+
+    const down = unconfigured(async () => {
+      throw new Error('auth bridge unavailable');
+    });
+    const second = await handleSessionRequest(
+      request('/api/sessions?workspace=org_alpha'),
+      down.deps,
+    );
+    expect(second.status).toBe(503);
+    expect(await errorBody(second)).toEqual({ error: 'unavailable' });
+    expect(down.calls).toEqual([]);
+  });
+
+  it('does not reveal it before admission', async () => {
+    const run = unconfigured();
+    const response = await handleSessionRequest(
+      new Request(`${PORTAL}/api/sessions?workspace=org_alpha`, {
+        headers: { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+      }),
+      run.deps,
+    );
+
+    expect(response.status).toBe(403);
+    expect(await errorBody(response)).toEqual({ error: 'forbidden' });
+    expect(run.authOrgs).toEqual([]);
+  });
+
+  it.each([
+    { HIGHLITE_RELAY_V2_ENDPOINT: ENDPOINT },
+    { HIGHLITE_RELAY_READ_TOKEN: TOKEN },
+    { HIGHLITE_RELAY_VIEWER_ORG_ID: ORG },
+    { HIGHLITE_RELAY_V2_ENDPOINT: 'https://relay.example.com/v1/sessions' },
+  ])('keeps a partial or malformed configuration a generic failure: %o', async (env) => {
+    const run = harness(
+      () => {
+        throw new Error('relay must not be reached');
+      },
+      { env },
+    );
+    const response = await handleSessionRequest(
+      request('/api/sessions?workspace=org_alpha'),
+      run.deps,
+    );
+
+    expect(response.status).toBe(503);
+    expect(await errorBody(response)).toEqual({ error: 'unavailable' });
+    expect(run.authOrgs).toEqual([]);
+    expect(run.calls).toEqual([]);
+  });
+});
+
 describe('Better Auth session and membership recheck', () => {
   it.each([
     ['unauthenticated', 401, 'unauthenticated'],

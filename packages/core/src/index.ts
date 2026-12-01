@@ -94,6 +94,8 @@ export interface HighliteManifest {
     contactSheet?: string;
   };
   audioOffsetMs?: number;
+  /** Timeline offset where the continuous source video begins, when one was recorded. */
+  videoOffsetMs?: number;
   captureWarnings: string[];
 }
 

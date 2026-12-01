@@ -30,12 +30,19 @@ import {
   textEditPayload,
   type FieldClassification,
 } from './form';
-import { DisplayMediaFrameProvider } from './frame-provider';
+import { DisplayMediaFrameProvider, type ContinuousVideoProvider } from './frame-provider';
 import { InteractionRecorder, type CoalescedTextEdit } from './interaction-recorder';
 import { MetadataWriter } from './metadata';
-import { CaptureToolbar, type PermissionDecision, type PermissionRequest } from './toolbar';
+import {
+  CaptureToolbar,
+  type PermissionDecision,
+  type PermissionRequest,
+  type ToolbarUiCopy,
+} from './toolbar';
 
 export { MetadataValidationError, decodeMetadataValue } from './metadata';
+export type { ContinuousVideoProvider } from './frame-provider';
+export type { ToolbarUiCopy } from './toolbar';
 
 export type {
   Annotation,
@@ -57,9 +64,16 @@ export interface HighliteOptions {
   mount?: HTMLElement;
   ui?: 'floating' | 'headless';
   zIndex?: number;
+  /** Optional host copy for the floating launch panel and finish control. */
+  uiCopy?: ToolbarUiCopy;
   capture?: {
     microphone?: boolean;
     frames?: 'none' | 'prompt';
+    /**
+     * Record continuous source video from the same approved display surface. Disabled by
+     * default; it requires the display frame provider and is retained alongside stills.
+     */
+    video?: boolean;
     interactions?: boolean;
     /**
      * Include values for supported, non-sensitive form fields. Disabled by default.
@@ -99,6 +113,38 @@ export interface RelayUploadResult {
   summary?: string;
 }
 
+/** The first-pilot raw-source route accepts at most this many ZIP bytes. */
+export const RAW_CAPTURE_UPLOAD_MAX_BYTES = 12 * 1024 * 1024;
+/** A small-link upload must not hold the finish control open forever. */
+export const RAW_CAPTURE_UPLOAD_TIMEOUT_MS = 120_000;
+/** Header chosen by the portal embed for its bounded, opaque session labels. */
+export const RAW_CAPTURE_SESSION_METADATA_HEADER = 'X-Highlite-Session-Metadata';
+/** The pre-encoded header value must fit a narrow request header. */
+export const RAW_CAPTURE_SESSION_METADATA_MAX_LENGTH = 2_048;
+
+export interface RawCaptureUploadOptions {
+  /** Exact, operator-configured `/api/capture-upload` URL. */
+  endpoint: string;
+  /** Browser-visible ingest-only bearer token. */
+  token: string;
+  /** Root-level files for this attempt only, when the caller supplies any. */
+  extraFiles?: Readonly<Record<string, Blob>>;
+  /**
+   * Opaque, pre-encoded base64url session-label header. The portal snapshots
+   * the host's labels once at a deliberate stop and reuses this exact value on
+   * retry. The SDK validates only the transport shape; portal policy owns the
+   * label bounds.
+   */
+  sessionMetadataHeader?: string;
+  /** Abort this attempt. A retry reuses the same per-capture upload identifier. */
+  signal?: AbortSignal;
+}
+
+export interface RawCaptureUploadResult {
+  sessionId: string;
+  status: 'queued';
+}
+
 export interface HighliteUploadOptions {
   /**
    * Root-level files to add to this upload only. Uses the same name and collision
@@ -135,9 +181,14 @@ export interface HighliteEvents {
   'annotation-added': { annotation: Annotation };
   'target-selected': { target: Target };
   'mark-added': { label: string; atMs: number };
-  'recording-stopped': { durationMs: number };
-  'processing-started': { sessionId: string };
-  'processing-complete': { bundle: HighliteBundle };
+  /**
+   * `deliberate` is true only when the visible finish control requested the
+   * stop. Programmatic stops, interruption recovery, and teardown leave it
+   * false so hosts never treat an unexpected stop as consent to upload.
+   */
+  'recording-stopped': { durationMs: number; deliberate: boolean };
+  'processing-started': { sessionId: string; deliberate: boolean };
+  'processing-complete': { bundle: HighliteBundle; deliberate: boolean };
   'relay-uploaded': { result: RelayUploadResult };
   'relay-failed': { error: unknown; message: string };
   error: { error: unknown; message: string };
@@ -149,9 +200,19 @@ export type HighliteEventHandler<K extends HighliteEventName> = (
   payload: HighliteEvents[K],
 ) => void;
 
+export interface HighliteStopOptions {
+  /**
+   * True only when a person activated the visible finish control. The SDK uses
+   * this to label `recording-stopped` and `processing-complete`; it never
+   * triggers an upload by itself. Defaults to false for programmatic stops.
+   */
+  deliberate?: boolean;
+}
+
 export interface HighliteController {
   start(): Promise<void>;
-  stop(): Promise<HighliteBundle>;
+  /** Stop capture. Pass `{ deliberate: true }` only for an explicit user finish. */
+  stop(options?: HighliteStopOptions): Promise<HighliteBundle>;
   cancel(): Promise<void>;
   mark(label?: string): Promise<void>;
   context(scope: string, value: string): void;
@@ -177,6 +238,11 @@ export interface HighliteController {
    * per-upload extra files and an abort signal.
    */
   upload(options?: HighliteUploadOptions): Promise<RelayUploadResult>;
+  /**
+   * Upload the raw stopped capture to the configured first-pilot endpoint. Builds a
+   * store-only ZIP, sends one identified request, and validates a queued response.
+   */
+  uploadRaw(options: RawCaptureUploadOptions): Promise<RawCaptureUploadResult>;
   destroy(): Promise<void>;
 }
 
@@ -223,6 +289,22 @@ const DISPLAY_PERMISSION: PermissionStep = {
   waitingMessage: 'Waiting for your browser to confirm screen sharing…',
 };
 
+const DISPLAY_VIDEO_PERMISSION: PermissionStep = {
+  kind: 'display',
+  title: 'Current tab',
+  description:
+    'Highlite records the surface you share so an agent can extract the source video, still screenshots, and the moments you interacted.',
+  details: [
+    'Continuous source video and still frames are recorded while the session runs.',
+    'System audio is off; microphone narration is included only when this site opted in.',
+    'The current tab is preselected in the browser share picker; confirm it to continue.',
+    'Shared screen pixels are not automatically redacted, so avoid sensitive content.',
+  ],
+  allowLabel: 'Share this tab',
+  skipLabel: 'Continue without source video',
+  waitingMessage: 'Waiting for your browser to confirm screen sharing…',
+};
+
 const DEFAULT_REDACT_SELECTORS = [
   '[data-private]',
   '[data-highlite-private]',
@@ -239,6 +321,24 @@ interface DeferredClick {
 function createId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
   return `hl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** A stable UUID used as the idempotency key for one deliberate raw upload. */
+function createUploadId(): string {
+  const crypto = globalThis.crypto;
+  if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof crypto?.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function safeMessage(error: unknown): string {
@@ -411,6 +511,9 @@ class Highlite implements HighliteController {
   #recorder: MediaRecorder | undefined;
   #audioBlob: Blob | undefined;
   #audioOffsetMs: number | undefined;
+  #videoBlob: Blob | undefined;
+  #videoOffsetMs: number | undefined;
+  #rawUploadId: string | undefined;
   #bundle: HighliteBundle | undefined;
   #discardAfterStop = false;
   #startPromise: Promise<void> | undefined;
@@ -446,9 +549,11 @@ class Highlite implements HighliteController {
       const mount = options.mount ?? document.body;
       this.#toolbar = new CaptureToolbar(mount, {
         zIndex: options.zIndex ?? 2147483000,
+        ...(options.uiCopy ? { uiCopy: options.uiCopy } : {}),
         onStart: () => void this.start().catch((error: unknown) => this.#reportError(error)),
         onMark: () => void this.mark().catch((error: unknown) => this.#reportError(error)),
-        onStop: () => void this.stop().catch((error: unknown) => this.#reportError(error)),
+        onStop: () =>
+          void this.stop({ deliberate: true }).catch((error: unknown) => this.#reportError(error)),
         onCancel: () => void this.cancel().catch((error: unknown) => this.#reportError(error)),
         onAnnotation: (kind, points, clientX, clientY, target) =>
           void this.#addAnnotation(kind, points, clientX, clientY, target),
@@ -510,6 +615,9 @@ class Highlite implements HighliteController {
     this.#recorder = undefined;
     this.#audioBlob = undefined;
     this.#audioOffsetMs = undefined;
+    this.#videoBlob = undefined;
+    this.#videoOffsetMs = undefined;
+    this.#rawUploadId = undefined;
     this.#bundle = undefined;
     this.#startPromise = undefined;
     this.#lastTargetId = undefined;
@@ -535,11 +643,14 @@ class Highlite implements HighliteController {
     this.#toolbar?.clearAnnotations();
   }
 
-  async stop(): Promise<HighliteBundle> {
+  async stop(options: HighliteStopOptions = {}): Promise<HighliteBundle> {
     if (this.#state === 'starting' && this.#startPromise) await this.#startPromise;
     if (this.#state !== 'recording' || !this.#timeline) {
       throw new Error('There is no active Highlite session to stop.');
     }
+    // Only the visible finish control passes `deliberate`. Any other caller is a
+    // programmatic stop and must not look like consent to upload the source.
+    const deliberate = options.deliberate === true;
 
     // Commit held clicks and text edits before the duration snapshot so the action list
     // is complete and no event can fall after the recorded session duration.
@@ -554,16 +665,22 @@ class Highlite implements HighliteController {
     while (this.#pendingCaptures.size > 0) {
       await Promise.allSettled(this.#pendingCaptures);
     }
+    await this.#finishVideo();
     await this.#stopFrameProvider();
     this.#finalizeKeyframes(durationMs);
-    this.#emit('recording-stopped', { durationMs });
-    this.#emit('processing-started', { sessionId: this.#sessionId });
+    this.#emit('recording-stopped', { durationMs, deliberate });
+    this.#emit('processing-started', { sessionId: this.#sessionId, deliberate });
 
     const artifacts: HighliteManifest['artifacts'] = {};
     if (this.#audioBlob) {
       const extension = extensionForMime(this.#audioBlob.type, 'webm');
       artifacts.audio = `audio.${extension}`;
       this.#files[artifacts.audio] = this.#audioBlob;
+    }
+    if (this.#videoBlob) {
+      const extension = extensionForMime(this.#videoBlob.type, 'webm');
+      artifacts.video = `video.${extension}`;
+      this.#files[artifacts.video] = this.#videoBlob;
     }
 
     const manifest: HighliteManifest = {
@@ -586,6 +703,9 @@ class Highlite implements HighliteController {
       artifacts,
       ...(this.#audioBlob && this.#audioOffsetMs !== undefined
         ? { audioOffsetMs: this.#audioOffsetMs }
+        : {}),
+      ...(this.#videoBlob && this.#videoOffsetMs !== undefined
+        ? { videoOffsetMs: this.#videoOffsetMs }
         : {}),
       captureWarnings: [...this.#warnings],
     };
@@ -627,7 +747,7 @@ class Highlite implements HighliteController {
       return bundle;
     }
 
-    this.#emit('processing-complete', { bundle });
+    this.#emit('processing-complete', { bundle, deliberate });
     try {
       await this.#options.onComplete?.(bundle);
     } catch (error) {
@@ -860,9 +980,102 @@ class Highlite implements HighliteController {
     }
   }
 
+  async uploadRaw(options: RawCaptureUploadOptions): Promise<RawCaptureUploadResult> {
+    if (typeof options.endpoint !== 'string' || options.endpoint.length === 0) {
+      throw new Error('Configure the raw capture upload endpoint before uploading.');
+    }
+    if (typeof options.token !== 'string' || options.token.length === 0) {
+      throw new Error('Configure the raw capture upload token before uploading.');
+    }
+    const sessionMetadataHeader = options.sessionMetadataHeader;
+    if (sessionMetadataHeader !== undefined) {
+      if (
+        typeof sessionMetadataHeader !== 'string' ||
+        sessionMetadataHeader.length === 0 ||
+        sessionMetadataHeader.length > RAW_CAPTURE_SESSION_METADATA_MAX_LENGTH ||
+        !/^[A-Za-z0-9_-]+$/.test(sessionMetadataHeader)
+      ) {
+        throw new TypeError('The raw capture session metadata header is invalid.');
+      }
+    }
+    const signal = options.signal;
+    if (signal !== undefined && !isAbortSignal(signal)) {
+      throw new TypeError('Highlite raw upload signal must be an AbortSignal.');
+    }
+    const bundle = this.#bundle;
+    if (!bundle) throw new Error('Stop Highlite before uploading its bundle.');
+    if (signal?.aborted) throw abortError('The Highlite raw upload was aborted.');
+
+    const sessionToken = this.#sessionToken;
+    // Source video is already compressed, so STORE avoids needless DEFLATE work on
+    // the main thread and keeps the raw bytes unchanged for backend extraction.
+    const archive = await this.#createArchive(bundle, options.extraFiles, 'STORE');
+    if (signal?.aborted) throw abortError('The Highlite raw upload was aborted.');
+    if (sessionToken !== this.#sessionToken) {
+      throw abortError('The Highlite capture was released before its upload was sent.');
+    }
+    if (archive.size > RAW_CAPTURE_UPLOAD_MAX_BYTES) {
+      throw new Error('The raw capture exceeds the 12 MiB upload limit.');
+    }
+
+    this.#rawUploadId ??= createUploadId();
+    const uploadId = this.#rawUploadId;
+    const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
+    const timeout = controller
+      ? window.setTimeout(() => controller.abort(), RAW_CAPTURE_UPLOAD_TIMEOUT_MS)
+      : undefined;
+    const onAbort = controller && signal ? (): void => controller.abort() : undefined;
+    if (onAbort && signal) signal.addEventListener('abort', onAbort, { once: true });
+    const fetchSignal = controller?.signal ?? signal;
+
+    try {
+      const response = await fetch(options.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/zip',
+          Authorization: `Bearer ${options.token}`,
+          'X-Highlite-Upload-Id': uploadId,
+          ...(sessionMetadataHeader !== undefined
+            ? { [RAW_CAPTURE_SESSION_METADATA_HEADER]: sessionMetadataHeader }
+            : {}),
+        },
+        body: archive,
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        ...(fetchSignal ? { signal: fetchSignal } : {}),
+      });
+      if (!response.ok) {
+        throw new Error(`Capture upload failed: HTTP ${response.status}`);
+      }
+      const text = await response.text();
+      let payload: unknown = {};
+      try {
+        payload = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error('Capture upload failed: the server returned an unexpected response.');
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload.sessionId !== 'string' ||
+        payload.sessionId.length === 0 ||
+        payload.status !== 'queued'
+      ) {
+        throw new Error('Capture upload failed: the server returned an unexpected response.');
+      }
+      return { sessionId: payload.sessionId, status: 'queued' };
+    } finally {
+      if (timeout !== undefined) window.clearTimeout(timeout);
+      if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   async #createArchive(
     bundle: HighliteBundle,
     extraFiles?: Readonly<Record<string, Blob>>,
+    compression: 'DEFLATE' | 'STORE' = 'DEFLATE',
   ): Promise<Blob> {
     // Validate every name and collision before creating the ZIP or touching files.
     const extras = collectExtraFiles(bundle, extraFiles);
@@ -874,7 +1087,7 @@ class Highlite implements HighliteController {
     zip.file('web/annotations.json', JSON.stringify(bundle.manifest.annotations, null, 2));
     for (const [path, blob] of Object.entries(bundle.files)) zip.file(path, blob);
     for (const [name, blob] of extras) zip.file(name, blob);
-    return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+    return zip.generateAsync({ type: 'blob', compression });
   }
 
   async destroy(): Promise<void> {
@@ -895,7 +1108,12 @@ class Highlite implements HighliteController {
     if (microphoneEnabled) {
       steps.push({ step: MICROPHONE_PERMISSION, preApproved: microphonePreApproved });
     }
-    if (this.#frameProvider) steps.push({ step: DISPLAY_PERMISSION, preApproved: false });
+    if (this.#frameProvider) {
+      steps.push({
+        step: this.#captureOptions.video === true ? DISPLAY_VIDEO_PERMISSION : DISPLAY_PERMISSION,
+        preApproved: false,
+      });
+    }
 
     const promptTotal = steps.filter((entry) => !entry.preApproved).length;
     let promptNumber = 0;
@@ -1046,6 +1264,7 @@ class Highlite implements HighliteController {
       this.#addWarning(
         'Visual pixels are not automatically redacted. Review the shared surface and avoid exposing sensitive content.',
       );
+      if (this.#captureOptions.video === true) await this.#startVideo();
     } catch (error) {
       if (this.#state !== 'starting') return;
       this.#addWarning(`Visual evidence unavailable: ${safeMessage(error)}`);
@@ -1054,6 +1273,49 @@ class Highlite implements HighliteController {
         message: 'Screen sharing unavailable; Highlite continues without screenshots.',
       });
     }
+  }
+
+  async #startVideo(): Promise<void> {
+    const provider = this.#frameProvider as
+      | (FrameProvider & Partial<ContinuousVideoProvider>)
+      | undefined;
+    if (typeof provider?.startVideo !== 'function') {
+      this.#addWarning('Continuous source video is unavailable with this frame provider.');
+      return;
+    }
+    // The provider starts the recorder inside this call; the timeline offset is the
+    // closest observable moment and extraction can align interactions to it.
+    this.#videoOffsetMs = this.#timeline?.now();
+    let started = false;
+    try {
+      started = await provider.startVideo();
+    } catch {
+      started = false;
+    }
+    if (!started) {
+      this.#videoOffsetMs = undefined;
+      this.#addWarning('Continuous source video is unavailable in this browser.');
+    }
+  }
+
+  async #finishVideo(): Promise<void> {
+    const provider = this.#frameProvider as
+      | (FrameProvider & Partial<ContinuousVideoProvider>)
+      | undefined;
+    if (typeof provider?.finishVideo !== 'function') return;
+    try {
+      const blob = await provider.finishVideo();
+      if (blob && blob.size > 0) {
+        this.#videoBlob = blob;
+        return;
+      }
+    } catch {
+      // A failed finalize leaves the capture without source video; the portal
+      // upload flow reports the missing file instead of uploading a partial one.
+    }
+    this.#videoBlob = undefined;
+    this.#videoOffsetMs = undefined;
+    this.#addWarning('Continuous source video could not be finalized.');
   }
 
   async #finishAudio(): Promise<void> {

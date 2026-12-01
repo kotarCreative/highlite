@@ -1,0 +1,443 @@
+import type { HighliteBundle, HighliteController, HighliteEventHandler } from '@highlite/sdk';
+import { encodeSessionMetadataHeader } from '../../convex/lib/sessionMetadata';
+
+export const EMBED_UPLOAD_UI_ATTRIBUTE = 'data-highlite-embed-upload';
+
+export const EMBED_UPLOAD_STATUS_COPY = {
+  title: 'Highlite upload',
+  preparing: 'Preparing the raw source upload…',
+  uploading: 'Uploading capture…',
+  queued: 'Queued.',
+  failed: 'Could not upload the capture.',
+  retry: 'Retry',
+  dismiss: 'Dismiss',
+  missingVideo: 'No source video was recorded, so this capture cannot be uploaded.',
+  interrupted:
+    'Recording stopped before Stop & upload, so nothing was uploaded. Dismiss to discard this capture.',
+} as const;
+
+export type EmbedUploadPhase = 'idle' | 'preparing' | 'uploading' | 'queued' | 'failed';
+
+export interface EmbedUploadState {
+  visible: boolean;
+  phase: EmbedUploadPhase;
+  message: string;
+  canRetry: boolean;
+  canDismiss: boolean;
+}
+
+export interface EmbedUploadFlowOptions {
+  endpoint: string;
+  token: string;
+  /**
+   * Read the host's current labels. The flow calls this once at a deliberate
+   * stop and freezes the encoded header for that capture's automatic attempt
+   * and every manual retry.
+   */
+  getSessionMetadata?: () => Readonly<Record<string, string>>;
+}
+
+export type EmbedUploadController = Pick<
+  HighliteController,
+  'on' | 'off' | 'discard' | 'uploadRaw'
+>;
+
+export interface EmbedUploadFlow {
+  getState(): EmbedUploadState;
+  subscribe(listener: (state: EmbedUploadState) => void): () => void;
+  /** Retry one failed upload with the same SDK-owned per-capture upload id. */
+  retry(): void;
+  dismiss(): Promise<void>;
+  destroy(): void;
+}
+
+function closedState(): EmbedUploadState {
+  return {
+    visible: false,
+    phase: 'idle',
+    message: '',
+    canRetry: false,
+    canDismiss: false,
+  };
+}
+
+function hasSourceVideo(bundle: HighliteBundle): boolean {
+  const path = bundle.manifest.artifacts.video;
+  if (!path) return false;
+  const video = bundle.files[path];
+  return video instanceof Blob && video.size > 0;
+}
+
+function failureMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return EMBED_UPLOAD_STATUS_COPY.failed;
+}
+
+/**
+ * One deliberate stop produces one automatic upload attempt. The flow never
+ * starts from recording, a cancelled/failed start, recording-started, or
+ * teardown; only a `processing-complete` bundle whose `deliberate` flag marks
+ * the visible finish control. A programmatic stop, capture limit, ended share,
+ * or provider failure can still complete processing, but it fails visibly
+ * without uploading and cannot be retried into an implicit upload. A failed
+ * deliberate attempt waits for an explicit Retry.
+ */
+export function createEmbedUploadFlow(
+  controller: EmbedUploadController,
+  options: EmbedUploadFlowOptions,
+): EmbedUploadFlow {
+  let state = closedState();
+  let pendingBundle: HighliteBundle | null = null;
+  let abort: AbortController | null = null;
+  let attemptToken = 0;
+  let startedForThisStop = false;
+  let retryable = false;
+  let destroyed = false;
+  let frozenMetadataHeader: string | undefined;
+  let metadataCaptured = false;
+  const listeners = new Set<(state: EmbedUploadState) => void>();
+
+  const emit = (): void => {
+    const snapshot = state;
+    for (const listener of listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Presentation must never break capture lifecycle cleanup.
+      }
+    }
+  };
+
+  const abortAttempt = (): void => {
+    attemptToken += 1;
+    const current = abort;
+    abort = null;
+    if (!current) return;
+    try {
+      current.abort();
+    } catch {
+      // The generation check still ignores a late outcome.
+    }
+  };
+
+  const reset = (): void => {
+    abortAttempt();
+    startedForThisStop = false;
+    retryable = false;
+    pendingBundle = null;
+    frozenMetadataHeader = undefined;
+    metadataCaptured = false;
+    const wasVisible = state.visible;
+    state = closedState();
+    if (wasVisible) emit();
+  };
+
+  /**
+   * Freeze one snapshot for this deliberate stop. Later host calls, logout, or
+   * an SPA user change cannot alter the capture's identity or a retry.
+   */
+  const captureMetadata = (): void => {
+    if (metadataCaptured) return;
+    metadataCaptured = true;
+    try {
+      frozenMetadataHeader =
+        encodeSessionMetadataHeader(options.getSessionMetadata?.() ?? {}) ?? undefined;
+    } catch {
+      frozenMetadataHeader = undefined;
+    }
+  };
+
+  const fail = (message: string, allowRetry: boolean): void => {
+    retryable = allowRetry;
+    state = {
+      visible: true,
+      phase: 'failed',
+      message,
+      canRetry: allowRetry,
+      canDismiss: true,
+    };
+    emit();
+  };
+
+  const start = (bundle: HighliteBundle): void => {
+    if (destroyed) return;
+    pendingBundle = bundle;
+    if (!hasSourceVideo(bundle)) {
+      // A capture without source video cannot be fixed by repeating the upload.
+      fail(EMBED_UPLOAD_STATUS_COPY.missingVideo, false);
+      return;
+    }
+    retryable = true;
+
+    abortAttempt();
+    attemptToken += 1;
+    const token = attemptToken;
+    const current = new AbortController();
+    abort = current;
+    state = {
+      visible: true,
+      phase: 'uploading',
+      message: EMBED_UPLOAD_STATUS_COPY.uploading,
+      canRetry: false,
+      canDismiss: true,
+    };
+    emit();
+
+    void controller
+      .uploadRaw({
+        endpoint: options.endpoint,
+        token: options.token,
+        ...(frozenMetadataHeader !== undefined
+          ? { sessionMetadataHeader: frozenMetadataHeader }
+          : {}),
+        signal: current.signal,
+      })
+      .then(async () => {
+        if (destroyed || token !== attemptToken) return;
+        abort = null;
+        pendingBundle = null;
+        try {
+          await controller.discard();
+        } catch {
+          // The upload is still queued even if the SDK already released the bundle.
+        }
+        if (destroyed || token !== attemptToken) return;
+        state = {
+          visible: true,
+          phase: 'queued',
+          message: EMBED_UPLOAD_STATUS_COPY.queued,
+          canRetry: false,
+          canDismiss: true,
+        };
+        emit();
+      })
+      .catch((error: unknown) => {
+        if (destroyed || token !== attemptToken) return;
+        abort = null;
+        fail(failureMessage(error), true);
+      });
+  };
+
+  const onRecordingStopped: HighliteEventHandler<'recording-stopped'> = ({ deliberate }) => {
+    if (destroyed || !deliberate) return;
+    captureMetadata();
+  };
+
+  const onProcessingStarted: HighliteEventHandler<'processing-started'> = ({ deliberate }) => {
+    if (destroyed) return;
+    startedForThisStop = false;
+    retryable = false;
+    if (!deliberate) {
+      // A programmatic stop is not an upload. Keep the panel closed until the
+      // completion tells the user plainly that nothing was sent.
+      const wasVisible = state.visible;
+      state = closedState();
+      if (wasVisible) emit();
+      return;
+    }
+    captureMetadata();
+    state = {
+      visible: true,
+      phase: 'preparing',
+      message: EMBED_UPLOAD_STATUS_COPY.preparing,
+      canRetry: false,
+      canDismiss: true,
+    };
+    emit();
+  };
+  const onProcessingComplete: HighliteEventHandler<'processing-complete'> = ({
+    bundle,
+    deliberate,
+  }) => {
+    if (destroyed || startedForThisStop) return;
+    startedForThisStop = true;
+    pendingBundle = bundle;
+    if (!deliberate) {
+      fail(EMBED_UPLOAD_STATUS_COPY.interrupted, false);
+      return;
+    }
+    captureMetadata();
+    start(bundle);
+  };
+  const onRecordingStarted = (): void => {
+    reset();
+  };
+  const onCancelled = (): void => {
+    reset();
+  };
+
+  controller.on('recording-stopped', onRecordingStopped);
+  controller.on('processing-started', onProcessingStarted);
+  controller.on('processing-complete', onProcessingComplete);
+  controller.on('recording-started', onRecordingStarted);
+  controller.on('cancelled', onCancelled);
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    retry() {
+      if (destroyed || !retryable || state.phase !== 'failed' || pendingBundle === null) return;
+      start(pendingBundle);
+    },
+    async dismiss() {
+      if (!state.visible) return;
+      abortAttempt();
+      retryable = false;
+      const bundle = pendingBundle;
+      pendingBundle = null;
+      state = closedState();
+      emit();
+      if (!bundle) return;
+      try {
+        await controller.discard();
+      } catch {
+        // Dismissal is complete even if the SDK had already released the capture.
+      }
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      abortAttempt();
+      pendingBundle = null;
+      controller.off('recording-stopped', onRecordingStopped);
+      controller.off('processing-started', onProcessingStarted);
+      controller.off('processing-complete', onProcessingComplete);
+      controller.off('recording-started', onRecordingStarted);
+      controller.off('cancelled', onCancelled);
+      const wasVisible = state.visible;
+      state = closedState();
+      if (wasVisible) emit();
+      listeners.clear();
+    },
+  };
+}
+
+const UPLOAD_STYLES = `
+:host {
+  all: initial;
+  display: block;
+  position: fixed;
+  inset: auto 16px 16px 16px;
+  z-index: 2147483002;
+  color-scheme: light dark;
+  font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #30232d;
+}
+:host([hidden]) { display: none !important; }
+@media (min-width: 720px) {
+  :host { inset: auto auto 20px 20px; width: min(440px, calc(100vw - 40px)); }
+}
+.panel {
+  padding: 16px 18px;
+  border: 1px solid #d8cbbd;
+  border-radius: 14px;
+  background: #fffdf5;
+  box-shadow: 0 18px 50px rgba(32, 22, 28, 0.28);
+}
+.title { margin: 0 0 6px; font-size: 15px; font-weight: 700; line-height: 1.3; }
+.status { margin: 0; color: #6b5963; font-size: 13px; line-height: 1.5; }
+.status[data-tone='error'] { color: #b4232d; font-weight: 600; }
+.status[data-tone='success'] { color: #2f6b46; font-weight: 650; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+button {
+  min-height: 38px;
+  border: 1px solid #d8cbbd;
+  border-radius: 9px;
+  padding: 7px 12px;
+  background: transparent;
+  color: #6b5963;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+button:hover { background: rgba(48, 35, 45, 0.06); color: #30232d; }
+button:focus-visible { outline: 3px solid #a92261; outline-offset: 2px; }
+@media (prefers-color-scheme: dark) {
+  :host { color: #f7efe8; }
+  .panel { background: #1b1519; border-color: #43363e; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.62); }
+  .status { color: #c4b2bc; }
+  .status[data-tone='error'] { color: #ff7b81; }
+  .status[data-tone='success'] { color: #8ee0ad; }
+  button { border-color: #43363e; color: #c4b2bc; }
+  button:hover { background: rgba(255, 255, 255, 0.08); color: #f7efe8; }
+}
+`;
+
+export interface EmbedUploadUi {
+  destroy(): void;
+}
+
+export function mountEmbedUploadUi(
+  controller: EmbedUploadController,
+  options: EmbedUploadFlowOptions & { doc?: Document },
+): EmbedUploadUi {
+  const doc = options.doc ?? document;
+  const flow = createEmbedUploadFlow(controller, options);
+  const host = doc.createElement('div');
+  host.setAttribute(EMBED_UPLOAD_UI_ATTRIBUTE, '');
+  host.hidden = true;
+  const shadow = host.attachShadow({ mode: 'open' });
+
+  const style = doc.createElement('style');
+  style.textContent = UPLOAD_STYLES;
+  shadow.append(style);
+
+  const panel = doc.createElement('div');
+  panel.className = 'panel';
+  panel.setAttribute('role', 'status');
+  panel.setAttribute('aria-live', 'polite');
+  const title = doc.createElement('h2');
+  title.className = 'title';
+  title.textContent = EMBED_UPLOAD_STATUS_COPY.title;
+  const status = doc.createElement('p');
+  status.className = 'status';
+  const actions = doc.createElement('div');
+  actions.className = 'actions';
+  const retryButton = doc.createElement('button');
+  retryButton.type = 'button';
+  retryButton.textContent = EMBED_UPLOAD_STATUS_COPY.retry;
+  retryButton.hidden = true;
+  const dismissButton = doc.createElement('button');
+  dismissButton.type = 'button';
+  dismissButton.textContent = EMBED_UPLOAD_STATUS_COPY.dismiss;
+  actions.append(retryButton, dismissButton);
+  panel.append(title, status, actions);
+  shadow.append(panel);
+  (doc.body ?? doc.documentElement).append(host);
+
+  const render = (current: EmbedUploadState): void => {
+    host.hidden = !current.visible;
+    if (!current.visible) return;
+    status.textContent = current.message;
+    if (current.phase === 'failed') status.setAttribute('data-tone', 'error');
+    else if (current.phase === 'queued') status.setAttribute('data-tone', 'success');
+    else status.removeAttribute('data-tone');
+    retryButton.hidden = !current.canRetry;
+    dismissButton.hidden = !current.canDismiss;
+  };
+
+  const onRetry = (): void => flow.retry();
+  const onDismiss = (): void => {
+    void flow.dismiss();
+  };
+  retryButton.addEventListener('click', onRetry);
+  dismissButton.addEventListener('click', onDismiss);
+  const unsubscribe = flow.subscribe(render);
+  render(flow.getState());
+
+  return {
+    destroy() {
+      retryButton.removeEventListener('click', onRetry);
+      dismissButton.removeEventListener('click', onDismiss);
+      unsubscribe();
+      flow.destroy();
+      host.remove();
+    },
+  };
+}

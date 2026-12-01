@@ -1,11 +1,13 @@
-// Repeatable host-page smoke for the v2 browser embed.
+// Repeatable host-page smoke for the required v2 raw-source upload.
 //
-// It serves the built production v2 bundle and canonical wasm from a loopback
-// mock portal under the documented CSP, captures through a canvas-backed
-// getDisplayMedia stream, compiles locally with WASM, reviews the result, and
-// performs one explicit Send to a loopback mock /v2/sessions relay. It also
-// proves that a host policy which denies worker-src blob: or
-// 'wasm-unsafe-eval' surfaces the raw fallback and never offers Send.
+// It serves the built production v2 bundle from a loopback mock portal under a
+// no-WASM CSP, captures continuous video through a canvas-backed getDisplayMedia
+// stream, checks the pre-start disclosure, and uploads exactly once when the user
+// activates Stop & upload to a cross-origin loopback mock /api/capture-upload
+// route. It also proves that the compiler asset is never requested, that a failed
+// upload waits for an explicit Retry with the same id, and that missing,
+// malformed, legacy/global-token, or relay-only configuration blocks recording
+// with a visible setup error.
 //
 // This script is intentionally dependency-free beyond the repository's
 // existing playwright-core. It never builds assets, never contacts a network
@@ -33,24 +35,18 @@ import { chromium } from 'playwright-core';
 const repoRoot = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const embedDir = join(repoRoot, 'apps/portal/public/embed');
 const embedScript = join(embedDir, 'v2.js');
-const embedWasm = join(embedDir, 'compiler-v2.wasm');
 const artifactRoot = resolve(
   repoRoot,
   process.env.HIGHLITE_SMOKE_ARTIFACTS ?? 'target/tmp/v2-browser-smoke',
 );
 const tempRoot = resolve(repoRoot, process.env.HIGHLITE_SMOKE_TMP ?? 'target/tmp');
 
-for (const [label, path] of [
-  ['v2 embed bundle', embedScript],
-  ['v2 wasm compiler', embedWasm],
-]) {
-  if (!existsSync(path)) {
-    throw new Error(
-      `${label} missing at ${path}.\n` +
-        'Build the settled assets first:\n' +
-        '  pnpm --filter @highlite/portal embed:build',
-    );
-  }
+if (!existsSync(embedScript)) {
+  throw new Error(
+    `v2 embed bundle missing at ${embedScript}.\n` +
+      'Build the JS bundle first (--skip-wasm is sufficient for this smoke):\n' +
+      '  pnpm --filter @highlite/portal embed:build -- --skip-wasm',
+  );
 }
 
 const executablePath = [
@@ -67,8 +63,9 @@ if (!executablePath) {
 }
 
 const publicKey = `pk_smoke${'0'.repeat(24)}`;
-const ingestToken = `ingest-smoke-${crypto.randomUUID()}`;
-const comments = 'Primary action: complete purchase\nFollow-up: café ✓ <tag> "quoted" & saved.';
+const uploadToken = `s1_${publicKey}_${'A'.repeat(43)}`;
+const foreignPublicKey = `pk_smoke${'1'.repeat(24)}`;
+const foreignToken = `s1_${foreignPublicKey}_${'B'.repeat(43)}`;
 const sessionId = `smoke-${crypto.randomUUID()}`;
 
 function log(message) {
@@ -91,11 +88,11 @@ function freePort() {
   });
 }
 
-const relayPort = await freePort();
+const uploadPort = await freePort();
 const portalPort = await freePort();
-const relayBase = `http://127.0.0.1:${relayPort}`;
+const uploadBase = `http://127.0.0.1:${uploadPort}`;
 const portalBase = `http://127.0.0.1:${portalPort}`;
-const relayEndpoint = `${relayBase}/v2/sessions`;
+const uploadEndpoint = `${uploadBase}/api/capture-upload`;
 
 function escapeHtmlAttribute(value) {
   return value
@@ -106,25 +103,54 @@ function escapeHtmlAttribute(value) {
 }
 
 /**
- * The documented CSP, with one directive optionally removed to reproduce the
- * two supported host-policy failures. `default-src 'none'` makes an omitted
- * worker-src deny the Blob worker rather than silently fall back.
+ * The required raw-upload CSP. It deliberately omits 'wasm-unsafe-eval' and
+ * worker-src so a stray compiler load would fail and remain observable.
  */
-function contentSecurityPolicy(mode) {
+function contentSecurityPolicy() {
   return [
     "default-src 'none'",
-    `script-src 'self'${mode === 'no-wasm-unsafe-eval' ? '' : " 'wasm-unsafe-eval'"}`,
+    "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' blob: data:",
     "media-src 'self' blob:",
-    `connect-src 'self' blob: ${relayBase}`,
-    ...(mode === 'no-worker-src' ? [] : ['worker-src blob:']),
+    `connect-src 'self' blob: ${uploadBase}`,
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ');
 }
 
-function fixtureHtml() {
+function fixtureHtml(config = 'upload') {
+  const microphoneAttribute =
+    config === 'microphone'
+      ? `
+      data-highlite-microphone="true"`
+      : '';
+  const uploadAttributes =
+    config === 'upload' || config === 'microphone'
+      ? `
+      data-highlite-upload-endpoint="${escapeHtmlAttribute(uploadEndpoint)}"
+      data-highlite-upload-token="${escapeHtmlAttribute(uploadToken)}"`
+      : config === 'invalid'
+        ? `
+      data-highlite-upload-endpoint="${escapeHtmlAttribute(`${uploadBase}/api/other`)}"
+      data-highlite-upload-token="too-short"`
+        : config === 'legacy-placeholder'
+          ? `
+      data-highlite-upload-endpoint="${escapeHtmlAttribute(uploadEndpoint)}"
+      data-highlite-upload-token="REPLACE_WITH_YOUR_INGEST_TOKEN"`
+          : config === 'legacy-global-token'
+            ? `
+      data-highlite-upload-endpoint="${escapeHtmlAttribute(uploadEndpoint)}"
+      data-highlite-upload-token="${'A'.repeat(64)}"`
+            : config === 'foreign-token'
+              ? `
+      data-highlite-upload-endpoint="${escapeHtmlAttribute(uploadEndpoint)}"
+      data-highlite-upload-token="${escapeHtmlAttribute(foreignToken)}"`
+              : config === 'relay'
+                ? `
+      data-highlite-relay-endpoint="${escapeHtmlAttribute(`${uploadBase}/v2/sessions`)}"
+      data-highlite-relay-token="${escapeHtmlAttribute(uploadToken)}"`
+                : '';
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -151,9 +177,7 @@ function fixtureHtml() {
     </main>
     <script defer
       src="/embed/v2.js"
-      data-highlite-key="${escapeHtmlAttribute(publicKey)}"
-      data-highlite-relay-endpoint="${escapeHtmlAttribute(relayEndpoint)}"
-      data-highlite-relay-token="${escapeHtmlAttribute(ingestToken)}"></script>
+      data-highlite-key="${escapeHtmlAttribute(publicKey)}"${microphoneAttribute}${uploadAttributes}></script>
   </body>
 </html>`;
 }
@@ -168,26 +192,42 @@ const portal = createServer(async (request, response) => {
     response.end();
     return;
   }
-  if (url.pathname === '/') {
+  if (
+    url.pathname === '/' ||
+    url.pathname === '/retry-upload' ||
+    url.pathname === '/cancel-capture' ||
+    url.pathname === '/no-source-video' ||
+    url.pathname === '/microphone-capture' ||
+    url.pathname === '/missing-upload-config' ||
+    url.pathname === '/invalid-upload-config' ||
+    url.pathname === '/legacy-placeholder-config' ||
+    url.pathname === '/legacy-global-token-config' ||
+    url.pathname === '/foreign-token-config' ||
+    url.pathname === '/relay-config'
+  ) {
+    const config =
+      url.pathname === '/missing-upload-config'
+        ? 'missing'
+        : url.pathname === '/invalid-upload-config'
+          ? 'invalid'
+          : url.pathname === '/legacy-placeholder-config'
+            ? 'legacy-placeholder'
+            : url.pathname === '/legacy-global-token-config'
+              ? 'legacy-global-token'
+              : url.pathname === '/foreign-token-config'
+                ? 'foreign-token'
+                : url.pathname === '/relay-config'
+                  ? 'relay'
+                  : url.pathname === '/microphone-capture'
+                    ? 'microphone'
+                    : 'upload';
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': contentSecurityPolicy('ok'),
+      'Content-Security-Policy': contentSecurityPolicy(),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     });
-    response.end(fixtureHtml());
-    return;
-  }
-  if (url.pathname === '/csp-no-worker-src' || url.pathname === '/csp-no-wasm-unsafe-eval') {
-    response.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': contentSecurityPolicy(
-        url.pathname === '/csp-no-worker-src' ? 'no-worker-src' : 'no-wasm-unsafe-eval',
-      ),
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    response.end(fixtureHtml());
+    response.end(fixtureHtml(config));
     return;
   }
   if (url.pathname === '/embed/v2.js') {
@@ -197,16 +237,6 @@ const portal = createServer(async (request, response) => {
       'X-Content-Type-Options': 'nosniff',
     });
     response.end(await readFile(embedScript));
-    return;
-  }
-  if (url.pathname === '/embed/compiler-v2.wasm') {
-    response.writeHead(200, {
-      'Content-Type': 'application/wasm',
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=0, must-revalidate',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    response.end(await readFile(embedWasm));
     return;
   }
   if (url.pathname === '/api/embed-config') {
@@ -225,31 +255,32 @@ const portal = createServer(async (request, response) => {
   response.end('Not found');
 });
 
-const relayState = {
+const uploadState = {
   preflights: 0,
   posts: [],
   other: [],
+  failuresRemaining: 0,
 };
 
 function corsHeaders(origin) {
   if (origin !== portalBase) return {};
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-    'Access-Control-Expose-Headers': 'Content-Disposition, Location',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Authorization, Content-Type, X-Highlite-Upload-Id, X-Highlite-Session-Metadata',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   };
 }
 
-const relay = createServer(async (request, response) => {
-  const url = new URL(request.url ?? '/', relayBase);
+const upload = createServer(async (request, response) => {
+  const url = new URL(request.url ?? '/', uploadBase);
   const origin = request.headers.origin;
   const cors = corsHeaders(origin);
 
   if (request.method === 'OPTIONS') {
-    relayState.preflights += 1;
+    uploadState.preflights += 1;
     if (origin !== portalBase) {
       response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
       response.end('Forbidden');
@@ -260,8 +291,8 @@ const relay = createServer(async (request, response) => {
     return;
   }
 
-  if (request.method !== 'POST' || url.pathname !== '/v2/sessions') {
-    relayState.other.push({ method: request.method, path: url.pathname });
+  if (request.method !== 'POST' || url.pathname !== '/api/capture-upload') {
+    uploadState.other.push({ method: request.method, path: url.pathname });
     response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     response.end('Not found');
     return;
@@ -272,7 +303,7 @@ const relay = createServer(async (request, response) => {
     response.end('Forbidden');
     return;
   }
-  if (request.headers.authorization !== `Bearer ${ingestToken}`) {
+  if (request.headers.authorization !== `Bearer ${uploadToken}`) {
     response.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', ...cors });
     response.end('Unauthorized');
     return;
@@ -282,25 +313,43 @@ const relay = createServer(async (request, response) => {
   for await (const chunk of request) chunks.push(chunk);
   const body = Buffer.concat(chunks);
   const contentType = request.headers['content-type'] ?? '';
+  const uploadId = request.headers['x-highlite-upload-id'] ?? '';
   if (!/application\/zip/i.test(contentType) || body.length === 0) {
     response.writeHead(415, { 'Content-Type': 'text/plain; charset=utf-8', ...cors });
     response.end('Expected a ZIP');
     return;
   }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uploadId)) {
+    response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...cors });
+    response.end('Expected an upload id');
+    return;
+  }
 
-  relayState.posts.push({
+  uploadState.posts.push({
     body,
     authorization: request.headers.authorization,
     contentType,
     cookie: request.headers.cookie,
+    metadataHeader: request.headers['x-highlite-session-metadata'] ?? null,
     origin,
+    uploadId,
   });
+  if (uploadState.failuresRemaining > 0) {
+    uploadState.failuresRemaining -= 1;
+    response.writeHead(503, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...cors,
+    });
+    response.end('Temporary failure');
+    return;
+  }
   response.writeHead(201, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     ...cors,
   });
-  response.end(JSON.stringify({ sessionId, status: 'ready' }));
+  response.end(JSON.stringify({ sessionId, status: 'queued' }));
 });
 
 await new Promise((resolveListen, reject) => {
@@ -308,35 +357,32 @@ await new Promise((resolveListen, reject) => {
   portal.listen(portalPort, '127.0.0.1', resolveListen);
 });
 await new Promise((resolveListen, reject) => {
-  relay.once('error', reject);
-  relay.listen(relayPort, '127.0.0.1', resolveListen);
+  upload.once('error', reject);
+  upload.listen(uploadPort, '127.0.0.1', resolveListen);
 });
 
-async function assertRelayCorsContract() {
-  const preflight = await fetch(relayEndpoint, {
+async function assertUploadCorsContract() {
+  const preflight = await fetch(uploadEndpoint, {
     method: 'OPTIONS',
     headers: {
       Origin: portalBase,
       'Access-Control-Request-Method': 'POST',
-      'Access-Control-Request-Headers': 'authorization,content-type',
+      'Access-Control-Request-Headers':
+        'authorization,content-type,x-highlite-upload-id,x-highlite-session-metadata',
     },
   });
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('access-control-allow-origin'), portalBase);
-  assert.equal(preflight.headers.get('access-control-allow-methods'), 'GET, POST, OPTIONS');
+  assert.equal(preflight.headers.get('access-control-allow-methods'), 'POST, OPTIONS');
   assert.equal(
     preflight.headers.get('access-control-allow-headers'),
-    'Authorization, Content-Type',
-  );
-  assert.equal(
-    preflight.headers.get('access-control-expose-headers'),
-    'Content-Disposition, Location',
+    'Authorization, Content-Type, X-Highlite-Upload-Id, X-Highlite-Session-Metadata',
   );
   assert.equal(preflight.headers.get('access-control-max-age'), '600');
   assert.equal(preflight.headers.get('vary'), 'Origin');
   assert.equal(preflight.headers.get('access-control-allow-credentials'), null);
 
-  const denied = await fetch(relayEndpoint, {
+  const denied = await fetch(uploadEndpoint, {
     method: 'OPTIONS',
     headers: {
       Origin: 'https://not-allowed.example.test',
@@ -347,8 +393,8 @@ async function assertRelayCorsContract() {
   assert.equal(denied.headers.get('access-control-allow-origin'), null);
 }
 
-await assertRelayCorsContract();
-const preflightBaseline = relayState.preflights;
+await assertUploadCorsContract();
+const preflightBaseline = uploadState.preflights;
 
 const runId = new Date().toISOString().replaceAll(/[:.]/g, '-');
 const runDir = join(artifactRoot, `run-${runId}`);
@@ -418,7 +464,7 @@ function zipEntries(buffer) {
 function instrumentPage(page) {
   const state = {
     wasmRequests: [],
-    relayRequests: [],
+    uploadRequests: [],
     externalRequests: [],
     console: [],
     pageErrors: [],
@@ -431,9 +477,9 @@ function instrumentPage(page) {
       url,
       headers: request.headers(),
     };
-    if (url.startsWith(relayBase)) state.relayRequests.push(record);
+    if (url.startsWith(uploadBase)) state.uploadRequests.push(record);
     else if (!url.startsWith(portalBase)) state.externalRequests.push(record);
-    if (url.endsWith('/embed/compiler-v2.wasm')) state.wasmRequests.push(record);
+    if (url.includes('compiler-v2.wasm')) state.wasmRequests.push(record);
   });
   page.on('console', (message) => {
     if (message.type() === 'error' || message.type() === 'warning') {
@@ -444,62 +490,34 @@ function instrumentPage(page) {
   return state;
 }
 
-async function readReview(page) {
-  return page.locator('[data-highlite-embed-review]').evaluate((host) => {
+async function readUploadPanel(page) {
+  return page.locator('[data-highlite-embed-upload]').evaluate((host) => {
     const shadow = host.shadowRoot;
-    const badge = shadow.querySelector('.badge');
-    const save = shadow.querySelector('a[download]');
-    const send = [...shadow.querySelectorAll('button')].find((button) =>
-      /send capture/i.test(button.textContent ?? ''),
-    );
+    const buttons = [...shadow.querySelectorAll('button')];
     return {
-      frames: shadow.querySelectorAll('img').length,
-      badge: badge && !badge.hidden ? badge.textContent.trim() : '',
-      save: save
-        ? {
-            hidden: save.hidden,
-            text: save.textContent.trim(),
-            download: save.getAttribute('download'),
-          }
-        : null,
-      send: send ? { hidden: send.hidden, disabled: send.disabled } : null,
+      title: shadow.querySelector('.title')?.textContent?.trim() ?? '',
       status: shadow.querySelector('.status')?.textContent?.trim() ?? '',
+      tone: shadow.querySelector('.status')?.getAttribute('data-tone') ?? '',
+      retry: buttons.some((button) => /retry/i.test(button.textContent ?? '') && !button.hidden),
+      dismiss: buttons.some(
+        (button) => /dismiss/i.test(button.textContent ?? '') && !button.hidden,
+      ),
     };
   });
 }
 
-async function readPreview(page) {
-  return page.evaluate(async () => {
-    const host = document.querySelector('[data-highlite-embed-review]');
-    const image = [...(host?.shadowRoot?.querySelectorAll('img') ?? [])].find((candidate) =>
-      candidate.src.startsWith('blob:'),
-    );
-    if (!image) return null;
-    if (typeof image.decode === 'function') {
-      try {
-        await image.decode();
-      } catch {
-        // The blob fetch below still reads the preview.
-      }
-    }
-    const response = await fetch(image.src);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    let binary = '';
-    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    }
-    return {
-      base64: btoa(binary),
-      width: image.naturalWidth,
-      height: image.naturalHeight,
-    };
-  });
-}
-
-async function captureUntilStop(page, state) {
+async function captureUntilStop(page, state, postsBefore = 0) {
   const launcher = page.getByRole('button', { name: 'Open Highlite tools' });
   await launcher.waitFor({ state: 'visible', timeout: 30_000 });
   await launcher.click();
+  const disclosure = await page
+    .getByRole('region', { name: 'Highlite session toolbar' })
+    .textContent();
+  assert.match(
+    disclosure ?? '',
+    /Stop & upload sends them to this site's configured private storage/i,
+  );
+  assert.match(disclosure ?? '', /Nothing uploads while recording/i);
   await page.getByRole('button', { name: 'Start Highlite' }).click();
 
   const share = page.getByRole('button', { name: 'Share this tab' });
@@ -519,20 +537,23 @@ async function captureUntilStop(page, state) {
   assert.equal(
     state.wasmRequests.length,
     0,
-    'The v2 compiler must not be loaded before the capture stops.',
+    'The v2 compiler must never be loaded by the raw-upload embed.',
   );
-  await page.getByRole('button', { name: 'Stop Highlite' }).click();
+  assert.equal(
+    uploadState.posts.length,
+    postsBefore,
+    'Recording must not upload anything before Stop & upload.',
+  );
+  assert.equal(
+    await page.getByRole('button', { name: 'Stop & upload' }).count(),
+    1,
+    'The finish control must be visibly and accessibly named Stop & upload.',
+  );
 }
 
-async function openReview(page) {
-  const host = page.locator('[data-highlite-embed-review]');
+async function openUploadPanel(page) {
+  const host = page.locator('[data-highlite-embed-upload]');
   await host.waitFor({ state: 'visible', timeout: 120_000 });
-  await page.waitForFunction(() => {
-    const image = document
-      .querySelector('[data-highlite-embed-review]')
-      ?.shadowRoot?.querySelector('img');
-    return image && image.complete && image.naturalWidth > 0;
-  });
   return host;
 }
 
@@ -544,67 +565,47 @@ async function assertLoopbackOnly(state) {
   );
 }
 
-async function assertCspFailure(path, label, expectedWasmRequests, expectPageCspMessage) {
+async function assertConfigBlocked(path, label, expectedMessage) {
   const page = await context.newPage();
   const state = instrumentPage(page);
-  const postsBefore = relayState.posts.length;
+  const postsBefore = uploadState.posts.length;
   try {
     await page.goto(`${portalBase}${path}`, { waitUntil: 'load' });
-    await captureUntilStop(page, state);
-    await openReview(page);
-    await page.waitForTimeout(500);
-
-    const review = await readReview(page);
-    assert.match(
-      review.badge,
-      /Raw capture\b.*\bnot compiled/i,
-      `${label}: a blocked CSP must label the fallback as raw, not compiled.`,
+    const setupError = page.locator('[data-highlite-embed-setup-error]');
+    await setupError.waitFor({ state: 'visible', timeout: 10_000 });
+    const detail = await setupError.evaluate(
+      (host) => host.shadowRoot?.querySelector('.detail')?.textContent?.trim() ?? '',
     );
+    assert.match(detail, expectedMessage, `${label}: must explain the setup failure.`);
     assert.equal(
-      review.send?.hidden,
-      true,
-      `${label}: a raw fallback must never offer relay Send.`,
-    );
-    assert.equal(review.save?.hidden, false, `${label}: the raw fallback must offer a local save.`);
-    assert.equal(
-      review.save?.download,
-      'highlite-session-raw.zip',
-      `${label}: the raw fallback must save highlite-session-raw.zip.`,
-    );
-    assert.match(review.save?.text ?? '', /save raw zip/i);
-    assert.equal(
-      relayState.posts.length,
-      postsBefore,
-      `${label}: a raw fallback must not upload anything.`,
-    );
-    assert.equal(
-      state.relayRequests.filter((request) => request.method === 'POST').length,
+      await page.getByRole('button', { name: 'Open Highlite tools' }).count(),
       0,
-      `${label}: a raw fallback must not POST to /v2/sessions.`,
+      `${label}: broken configuration must block recording before the SDK starts.`,
+    );
+    assert.equal(
+      await page.evaluate(() => window.__v2Smoke?.displayCalls ?? 0),
+      0,
+      `${label}: broken configuration must not request display capture.`,
+    );
+    assert.equal(
+      uploadState.posts.length,
+      postsBefore,
+      `${label}: broken configuration must not upload anything.`,
+    );
+    assert.equal(
+      state.uploadRequests.length,
+      0,
+      `${label}: broken configuration must not call the upload endpoint.`,
     );
     assert.equal(
       state.wasmRequests.length,
-      expectedWasmRequests,
-      `${label}: unexpected compiler-asset loading after the blocked policy.`,
+      0,
+      `${label}: the compiler asset must never be requested.`,
     );
     assert.deepEqual(state.pageErrors, [], `${label}: unexpected page error.`);
-
-    if (expectPageCspMessage) {
-      // Worker creation fails in the page, so the policy rejection is visible
-      // to the host. A WebAssembly denial happens inside the Blob worker and is
-      // proved by the raw fallback and the fetched compiler asset instead.
-      const cspMessages = state.console.filter((message) =>
-        /content security policy|worker-src/i.test(message),
-      );
-      assert.ok(
-        cspMessages.length > 0,
-        `${label}: the blocked policy must surface a CSP failure, got:\n${state.console.join('\n')}`,
-      );
-    }
-
     await page.screenshot({ path: join(runDir, `${label}.png`) });
     await assertLoopbackOnly(state);
-    log(`  - ${label}: resisted the blocked policy with a labelled raw fallback`);
+    log(`  - ${label}: visible setup error and no recording`);
   } finally {
     await page.close();
   }
@@ -613,9 +614,9 @@ async function assertCspFailure(path, label, expectedWasmRequests, expectPageCsp
 let context;
 
 try {
-  log(`Run dir: ${runDir}`);
-  log(`Mock portal: ${portalBase}`);
-  log(`Mock relay:  ${relayBase}`);
+  log(`Run dir:        ${runDir}`);
+  log(`Mock portal:    ${portalBase}`);
+  log(`Mock upload:    ${uploadBase}/api/capture-upload`);
 
   let lastLaunchError;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -696,6 +697,11 @@ try {
       configurable: true,
       value: { query: async () => ({ state: 'prompt' }) },
     });
+
+    window.addEventListener('highlite:ready', () => {
+      window.highlite?.addVar('env', 'production');
+      window.highlite?.addVar('user', 'Zoë ✅');
+    });
   });
 
   const page = await context.newPage();
@@ -703,116 +709,151 @@ try {
 
   await page.goto(portalBase, { waitUntil: 'load' });
   await captureUntilStop(page, state);
-  const host = await openReview(page);
-  await page.waitForTimeout(500);
+
+  const responsePromise = page.waitForResponse(
+    (response) => response.url() === uploadEndpoint && response.request().method() === 'POST',
+    { timeout: 120_000 },
+  );
+  await page.getByRole('button', { name: 'Stop & upload' }).click();
+  const response = await responsePromise;
+  await openUploadPanel(page);
+  await page.waitForFunction(() => {
+    const shadow = document.querySelector('[data-highlite-embed-upload]')?.shadowRoot;
+    return /queued/i.test(shadow?.querySelector('.status')?.textContent ?? '');
+  });
 
   assert.ok(
     (await page.evaluate(() => window.__v2Smoke?.displayCalls ?? 0)) >= 1,
     'The production frame provider must request a display stream.',
   );
-  assert.ok(state.wasmRequests.length >= 1, 'The v2 compiler asset must load only after Stop.');
   assert.equal(
-    relayState.posts.length,
+    state.wasmRequests.length,
     0,
-    'Stop and review must not POST to /v2/sessions; only explicit Send may upload.',
-  );
-
-  const review = await readReview(page);
-  assert.ok(review.frames > 0, 'The compiled review must show selected frame images.');
-  assert.equal(review.badge, '', 'A successful compile must not show the raw-fallback badge.');
-  assert.equal(review.send?.hidden, false, 'A compiled relay review must offer Send capture.');
-  assert.equal(review.save?.hidden, true, 'Send mode must not offer a local save link.');
-
-  const preview = await readPreview(page);
-  assert.ok(preview, 'The compiled review must expose a preview image.');
-  assert.ok(preview.width > 0 && preview.height > 0, 'The preview image must decode.');
-  const previewBytes = Buffer.from(preview.base64, 'base64');
-  await writeFile(join(runDir, 'compiled-review-preview.png'), previewBytes);
-
-  const commentsField = host.locator('textarea');
-  await commentsField.waitFor({ state: 'visible' });
-  assert.equal(await commentsField.inputValue(), '', 'A fresh review starts with blank comments.');
-  await commentsField.fill(comments);
-  assert.equal(await commentsField.inputValue(), comments, 'Comments must stay verbatim.');
-  await page.waitForTimeout(500);
-  assert.equal(relayState.posts.length, 0, 'Typing comments must not upload anything.');
-  await page.screenshot({ path: join(runDir, 'compiled-review-before-send.png') });
-
-  const responsePromise = page.waitForResponse(
-    (response) => response.url() === relayEndpoint && response.request().method() === 'POST',
-    { timeout: 120_000 },
-  );
-  await host.getByRole('button', { name: /send capture/i }).click();
-  const response = await responsePromise;
-  await page.waitForTimeout(500);
-
-  assert.equal(
-    relayState.posts.length,
-    1,
-    'Exactly one explicit Send POST must reach /v2/sessions.',
+    'The compiler asset must never be requested by the raw-upload embed.',
   );
   assert.equal(
-    relayState.preflights - preflightBaseline,
+    uploadState.posts.length,
     1,
-    'The browser must make exactly one CORS preflight for the explicit upload.',
+    'Exactly one Stop & upload POST must reach the endpoint.',
+  );
+  assert.equal(
+    uploadState.preflights - preflightBaseline,
+    1,
+    'The browser must make exactly one CORS preflight for the Stop & upload request.',
+  );
+  assert.equal(
+    await page.getByRole('button', { name: /send capture/i }).count(),
+    0,
+    'The embed must not expose a separate Send action.',
+  );
+  assert.equal(
+    await page.locator('[data-highlite-embed-review]').count(),
+    0,
+    'The embed must not open a review step.',
   );
 
-  const uploaded = relayState.posts[0];
-  assert.equal(uploaded.authorization, `Bearer ${ingestToken}`);
+  const uploaded = uploadState.posts[0];
+  assert.equal(uploaded.authorization, `Bearer ${uploadToken}`);
   assert.equal(uploaded.cookie, undefined, 'The browser upload must not carry cookies.');
   assert.equal(uploaded.origin, portalBase);
   assert.match(uploaded.contentType, /application\/zip/i);
-  await writeFile(join(runDir, 'sent-compiled.zip'), uploaded.body);
+  assert.match(uploaded.uploadId, /^[0-9a-f-]{36}$/i);
+  assert.ok(uploaded.metadataHeader, 'The upload must carry the session label header.');
+  assert.deepEqual(
+    JSON.parse(Buffer.from(uploaded.metadataHeader, 'base64url').toString('utf8')),
+    { env: 'production', user: 'Zoë ✅' },
+    'The upload must carry the UTF-8 host labels from window.highlite.',
+  );
+  assert.ok(
+    uploaded.body.length <= 12 * 1024 * 1024,
+    'The raw source ZIP must stay within the 12 MiB cap.',
+  );
+  await writeFile(join(runDir, 'stop-and-upload.zip'), uploaded.body);
 
   assert.ok(
     [200, 201].includes(response.status()),
-    `Unexpected relay status ${response.status()}.`,
+    `Unexpected upload status ${response.status()}.`,
   );
   const payload = await response.json();
   assert.deepEqual(Object.keys(payload).sort(), ['sessionId', 'status']);
-  assert.equal(payload.status, 'ready');
+  assert.equal(payload.status, 'queued');
   assert.equal(payload.sessionId, sessionId);
 
-  const afterSend = await readReview(page);
-  assert.match(afterSend.status, /capture sent/i, 'The review must confirm the explicit send.');
+  const panel = await readUploadPanel(page);
+  assert.equal(panel.title, 'Highlite upload');
+  assert.match(panel.status, /^Queued\.$/i);
+  assert.equal(panel.tone, 'success');
+  assert.equal(panel.retry, false, 'A queued upload must not offer a retry.');
+  assert.equal(panel.dismiss, true);
+  await page.screenshot({ path: join(runDir, 'stop-and-upload-queued.png') });
 
   const entries = zipEntries(uploaded.body);
   const names = [...entries.keys()];
-  for (const required of ['manifest.json', 'summary.md', 'report.json', 'comments.txt']) {
-    assert.ok(names.includes(required), `The sent ZIP must contain ${required}.`);
+  for (const required of [
+    'manifest.json',
+    'summary.md',
+    'video.webm',
+    'web/interactions.json',
+    'web/targets.json',
+    'web/annotations.json',
+  ]) {
+    assert.ok(names.includes(required), `The uploaded raw ZIP must contain ${required}.`);
   }
+  assert.equal(
+    names.includes('report.json'),
+    false,
+    'The raw upload must not include compiled output.',
+  );
+  assert.equal(names.includes('analysis.json'), false, 'The raw upload must not include analysis.');
+  assert.equal(names.includes('comments.txt'), false, 'No review exists to add comments.');
+
   const manifest = JSON.parse(entries.get('manifest.json').toString('utf8'));
   assert.equal(
     typeof manifest.sessionId,
     'string',
-    'The sent ZIP manifest must carry the browser capture id.',
+    'The uploaded ZIP manifest must carry the browser capture id.',
   );
-  assert.ok(manifest.sessionId.length > 0);
-  assert.ok(manifest.keyframes.length > 0, 'The sent ZIP manifest must carry compiled keyframes.');
-  assert.deepEqual(
-    entries.get('comments.txt'),
-    Buffer.from(comments, 'utf8'),
-    'The sent ZIP must carry the exact review comments.',
+  assert.equal(
+    Object.hasOwn(manifest, 'metadata'),
+    false,
+    'Session labels travel only in the request header, not the manifest.',
+  );
+  assert.equal(
+    JSON.stringify(manifest).includes('Zoë'),
+    false,
+    'Session label values must not leak into the ZIP.',
+  );
+  assert.equal(manifest.artifacts.video, 'video.webm');
+  assert.ok(
+    entries.has(manifest.artifacts.video),
+    'The manifest video artifact must name the uploaded video entry.',
+  );
+  assert.equal(typeof manifest.videoOffsetMs, 'number');
+  assert.ok(manifest.videoOffsetMs >= 0);
+  assert.ok(
+    manifest.videoOffsetMs <= manifest.durationMs,
+    'The video timeline offset must stay inside the session duration.',
+  );
+  assert.equal(
+    names.some((name) => /^audio\./i.test(name)),
+    false,
+    'Microphone audio must be absent unless the site opted in.',
+  );
+  assert.ok(manifest.timeline.some((event) => event.kind === 'click'));
+  assert.ok(manifest.timeline.some((event) => event.kind === 'mark'));
+  assert.ok(
+    entries.get('video.webm').length > 0,
+    'The uploaded ZIP must carry source video bytes.',
   );
 
-  const frames = names.filter((name) => /^frames\/frame-\d+\.png$/i.test(name)).sort();
-  assert.ok(frames.length > 0, 'The sent ZIP must contain rendered frame PNGs.');
-  assert.equal(
-    frames.length,
-    review.frames,
-    'The reviewed frame count must match the rendered frame count.',
-  );
-  assert.ok(
-    frames.some((name) => entries.get(name).equals(previewBytes)),
-    'At least one visible review preview must byte-match a frame in the sent ZIP.',
-  );
-  assert.ok(entries.get('summary.md').length > 0, 'The sent ZIP must carry a compiled summary.');
+  const frames = names.filter((name) => /^frames\/\d+\.png$/i.test(name)).sort();
+  assert.ok(frames.length > 0, 'The uploaded ZIP must contain captured still frames.');
+  assert.ok(entries.get('summary.md').length > 0, 'The uploaded ZIP must carry the SDK summary.');
 
   await assertLoopbackOnly(state);
   assert.deepEqual(state.pageErrors, [], `Unexpected page errors:\n${state.pageErrors.join('\n')}`);
   const unexpectedConsole = state.console.filter(
-    (message) =>
-      !/favicon|401 \(Unauthorized\)|Failed to load resource.*(?:401|404)/i.test(message),
+    (message) => !/favicon|Failed to load resource.*(?:401|404)/i.test(message),
   );
   assert.deepEqual(
     unexpectedConsole,
@@ -820,14 +861,240 @@ try {
     `Unexpected browser console output:\n${unexpectedConsole.join('\n')}`,
   );
 
-  log('Compiled capture/review/Send passed:');
-  log('  - compiler asset loaded only after Stop, and nothing was uploaded before Send');
-  log('  - exactly one explicit POST carried the compiled ZIP and ingest-only bearer token');
-  log('  - the ZIP contains compiled report/summary/frames and the exact comments.txt');
-  log('  - the visible preview byte-matches a rendered frame');
+  log('Raw capture/Stop & upload passed:');
+  log('  - compiler asset was never requested');
+  log('  - nothing was uploaded during recording; exactly one POST followed Stop & upload');
+  log('  - host labels were snapshotted at Stop and reused unchanged on retry');
+  log('  - no review, Send, save, or download control exists');
+  log('  - the payload carried source video, stills, and interaction timing');
+  log('  - no compiled report/analysis was produced or uploaded');
 
-  await assertCspFailure('/csp-no-worker-src', 'csp-no-worker-src', 0, true);
-  await assertCspFailure('/csp-no-wasm-unsafe-eval', 'csp-no-wasm-unsafe-eval', 1, false);
+  const retryBaseline = uploadState.posts.length;
+  uploadState.failuresRemaining = 1;
+  const retryPage = await context.newPage();
+  const retryState = instrumentPage(retryPage);
+  try {
+    await retryPage.goto(`${portalBase}/retry-upload`, { waitUntil: 'load' });
+    await captureUntilStop(retryPage, retryState, retryBaseline);
+
+    const firstAttempt = retryPage.waitForResponse(
+      (candidate) => candidate.url() === uploadEndpoint && candidate.request().method() === 'POST',
+      { timeout: 120_000 },
+    );
+    await retryPage.getByRole('button', { name: 'Stop & upload' }).click();
+    await firstAttempt;
+    await retryPage.waitForFunction(() => {
+      const shadow = document.querySelector('[data-highlite-embed-upload]')?.shadowRoot;
+      return /upload failed|HTTP 503|could not upload/i.test(
+        shadow?.querySelector('.status')?.textContent ?? '',
+      );
+    });
+    const failedPanel = await readUploadPanel(retryPage);
+    assert.equal(failedPanel.retry, true, 'A failed automatic upload must offer Retry.');
+    assert.equal(failedPanel.tone, 'error');
+    const firstUploadId = uploadState.posts.at(-1)?.uploadId;
+    const firstMetadataHeader = uploadState.posts.at(-1)?.metadataHeader;
+    assert.ok(firstMetadataHeader, 'The failed attempt must still carry the stop-time labels.');
+
+    // Mutable host state after the stop must not rewrite this capture's retry.
+    await retryPage.evaluate(() => window.highlite?.addVar('env', 'changed-after-stop'));
+
+    const secondAttempt = retryPage.waitForResponse(
+      (candidate) => candidate.url() === uploadEndpoint && candidate.request().method() === 'POST',
+      { timeout: 120_000 },
+    );
+    await retryPage.getByRole('button', { name: 'Retry' }).click();
+    await secondAttempt;
+    await retryPage.waitForFunction(() => {
+      const shadow = document.querySelector('[data-highlite-embed-upload]')?.shadowRoot;
+      return /queued/i.test(shadow?.querySelector('.status')?.textContent ?? '');
+    });
+
+    const retryPosts = uploadState.posts.slice(retryBaseline);
+    assert.equal(
+      retryPosts.length,
+      2,
+      'One failed attempt and one explicit retry must be the only requests.',
+    );
+    assert.equal(
+      retryPosts[1].uploadId,
+      firstUploadId,
+      'Retry must reuse the same per-capture upload id.',
+    );
+    assert.equal(
+      retryPosts[1].metadataHeader,
+      firstMetadataHeader,
+      'Retry must reuse the metadata snapshot frozen at Stop & upload.',
+    );
+    assert.equal(retryState.wasmRequests.length, 0, 'Retry must not load a compiler.');
+    assert.deepEqual(
+      retryState.pageErrors,
+      [],
+      `Unexpected retry page errors:\n${retryState.pageErrors.join('\n')}`,
+    );
+    await retryPage.screenshot({ path: join(runDir, 'stop-and-upload-retry-queued.png') });
+    log('  - failed upload stayed visible; explicit Retry reused the same upload id');
+  } finally {
+    await retryPage.close();
+  }
+
+  // Opt-in microphone narration must travel with the source video and a
+  // timeline offset, so the ZIP and manifest stay aligned for extraction.
+  const micBaseline = uploadState.posts.length;
+  const micPage = await context.newPage();
+  const micState = instrumentPage(micPage);
+  try {
+    await micPage.goto(`${portalBase}/microphone-capture`, { waitUntil: 'load' });
+    await micPage.getByRole('button', { name: 'Open Highlite tools' }).click();
+    await micPage.getByRole('button', { name: 'Start Highlite' }).click();
+    const allowMicrophone = micPage.getByRole('button', { name: 'Allow microphone' });
+    await allowMicrophone.waitFor({ state: 'visible', timeout: 30_000 });
+    await allowMicrophone.click();
+    const micShare = micPage.getByRole('button', { name: 'Share this tab' });
+    await micShare.waitFor({ state: 'visible', timeout: 30_000 });
+    await micShare.click();
+    const micMark = micPage.getByRole('button', { name: 'Mark a moment in Highlite' });
+    await micMark.waitFor({ state: 'visible', timeout: 30_000 });
+    await micMark.click();
+    await micPage.waitForTimeout(500);
+
+    const micResponse = micPage.waitForResponse(
+      (candidate) => candidate.url() === uploadEndpoint && candidate.request().method() === 'POST',
+      { timeout: 120_000 },
+    );
+    await micPage.getByRole('button', { name: 'Stop & upload' }).click();
+    await micResponse;
+    await micPage.waitForFunction(() => {
+      const shadow = document.querySelector('[data-highlite-embed-upload]')?.shadowRoot;
+      return /queued/i.test(shadow?.querySelector('.status')?.textContent ?? '');
+    });
+
+    assert.equal(
+      uploadState.posts.length,
+      micBaseline + 1,
+      'Microphone capture must upload exactly once after Stop & upload.',
+    );
+    const micPost = uploadState.posts.at(-1);
+    const micEntries = zipEntries(micPost.body);
+    const micManifest = JSON.parse(micEntries.get('manifest.json').toString('utf8'));
+    assert.match(micManifest.artifacts.audio, /^audio\./);
+    assert.ok(
+      micEntries.has(micManifest.artifacts.audio),
+      'The manifest audio artifact must name the uploaded audio entry.',
+    );
+    assert.equal(typeof micManifest.audioOffsetMs, 'number');
+    assert.ok(micManifest.audioOffsetMs >= 0);
+    assert.ok(micManifest.audioOffsetMs <= micManifest.durationMs);
+    assert.equal(micManifest.artifacts.video, 'video.webm');
+    assert.ok(micEntries.has(micManifest.artifacts.video));
+    assert.equal(micState.wasmRequests.length, 0, 'Microphone capture must not load a compiler.');
+    assert.deepEqual(
+      micState.pageErrors,
+      [],
+      `Unexpected microphone capture page errors:\n${micState.pageErrors.join('\n')}`,
+    );
+    await micPage.screenshot({ path: join(runDir, 'microphone-queued.png') });
+    log('  - opt-in microphone audio and both timeline offsets shipped in the ZIP');
+  } finally {
+    await micPage.close();
+  }
+
+  // An interrupted start or a cancelled recording must never upload. These
+  // paths never reach processing, so the upload panel must stay closed.
+  const cancelBaseline = uploadState.posts.length;
+  const cancelPage = await context.newPage();
+  const cancelState = instrumentPage(cancelPage);
+  try {
+    await cancelPage.goto(`${portalBase}/cancel-capture`, { waitUntil: 'load' });
+    await cancelPage.getByRole('button', { name: 'Open Highlite tools' }).click();
+    await cancelPage.getByRole('button', { name: 'Start Highlite' }).click();
+    const cancelButton = cancelPage.getByRole('button', {
+      name: 'Cancel Highlite and discard',
+    });
+    await cancelButton.waitFor({ state: 'visible', timeout: 30_000 });
+    await cancelButton.click();
+    await cancelPage.waitForTimeout(500);
+    assert.equal(
+      uploadState.posts.length,
+      cancelBaseline,
+      'Cancelling during the start permission prompt must not upload.',
+    );
+    assert.equal(
+      await cancelPage
+        .locator('[data-highlite-embed-upload]')
+        .evaluate((host) => host.hidden === true),
+      true,
+      'A cancelled start must not open the upload panel.',
+    );
+    assert.deepEqual(
+      cancelState.pageErrors,
+      [],
+      `Unexpected cancelled-start page errors:\n${cancelState.pageErrors.join('\n')}`,
+    );
+    log('  - cancelled start uploaded nothing and showed no upload panel');
+  } finally {
+    await cancelPage.close();
+  }
+
+  // A capture with no display surface has no source video. Stop & upload must
+  // fail visibly without sending an incomplete archive.
+  const noVideoBaseline = uploadState.posts.length;
+  const noVideoPage = await context.newPage();
+  const noVideoState = instrumentPage(noVideoPage);
+  try {
+    await noVideoPage.goto(`${portalBase}/no-source-video`, { waitUntil: 'load' });
+    await noVideoPage.getByRole('button', { name: 'Open Highlite tools' }).click();
+    await noVideoPage.getByRole('button', { name: 'Start Highlite' }).click();
+    const skipShare = noVideoPage.getByRole('button', {
+      name: 'Continue without source video',
+    });
+    await skipShare.waitFor({ state: 'visible', timeout: 30_000 });
+    await skipShare.click();
+    await noVideoPage
+      .getByRole('button', { name: 'Mark a moment in Highlite' })
+      .waitFor({ state: 'visible', timeout: 30_000 });
+    await noVideoPage.getByRole('button', { name: 'Stop & upload' }).click();
+    await noVideoPage.waitForFunction(() => {
+      const shadow = document.querySelector('[data-highlite-embed-upload]')?.shadowRoot;
+      return /no source video/i.test(shadow?.querySelector('.status')?.textContent ?? '');
+    });
+    const noVideoPanel = await readUploadPanel(noVideoPage);
+    assert.match(noVideoPanel.status, /no source video/i);
+    assert.equal(
+      noVideoPanel.retry,
+      false,
+      'A capture without source video has no safe retry action.',
+    );
+    assert.equal(
+      uploadState.posts.length,
+      noVideoBaseline,
+      'A capture without source video must not upload.',
+    );
+    assert.deepEqual(
+      noVideoState.pageErrors,
+      [],
+      `Unexpected no-source-video page errors:\n${noVideoState.pageErrors.join('\n')}`,
+    );
+    await noVideoPage.screenshot({ path: join(runDir, 'no-source-video.png') });
+    log('  - missing source video failed visibly with no upload and no retry');
+  } finally {
+    await noVideoPage.close();
+  }
+
+  await assertConfigBlocked('/missing-upload-config', 'missing-upload-config', /not configured/i);
+  await assertConfigBlocked('/invalid-upload-config', 'invalid-upload-config', /invalid/i);
+  await assertConfigBlocked('/legacy-placeholder-config', 'legacy-placeholder-config', /invalid/i);
+  await assertConfigBlocked(
+    '/legacy-global-token-config',
+    'legacy-global-token-config',
+    /invalid/i,
+  );
+  await assertConfigBlocked('/foreign-token-config', 'foreign-token-config', /invalid/i);
+  await assertConfigBlocked(
+    '/relay-config',
+    'relay-config',
+    /raw capture upload, not relay delivery/i,
+  );
 
   log('');
   log('v2 browser smoke passed.');
@@ -844,7 +1111,7 @@ try {
 } finally {
   await context?.close().catch(() => {});
   await new Promise((resolveClose) => portal.close(resolveClose));
-  await new Promise((resolveClose) => relay.close(resolveClose));
+  await new Promise((resolveClose) => upload.close(resolveClose));
   await rm(profileBase, { recursive: true, force: true }).catch(() => {});
   await rm(`${profileBase}-1`, { recursive: true, force: true }).catch(() => {});
   await rm(`${profileBase}-2`, { recursive: true, force: true }).catch(() => {});

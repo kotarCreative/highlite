@@ -31,11 +31,51 @@ export const embeds = defineTable({
   createdBy: v.string(),
 })
   .index('by_workspace_created', ['workspaceId', 'createdAt'])
-  .index('by_public_key_origin', ['publicKey', 'origin']);
+  .index('by_public_key_origin', ['publicKey', 'origin'])
+  // Bounded exact-origin lookup for the browser upload preflight. The preflight
+  // learns only the Origin header, so it checks that some registered site owns
+  // that exact origin before echoing it in CORS; POST authorization still
+  // resolves and verifies the full site capability independently.
+  .index('by_origin', ['origin']);
+
+/**
+ * A temporary raw SDK source ZIP accepted by the opt-in first-pilot upload.
+ *
+ * The row stores private Convex storage metadata only. It never stores a
+ * public URL, a compiled artifact, comments, a transcript, or a relay secret.
+ * `metadata` is the bounded host-label map supplied with that one upload; old
+ * rows have no field and render as an empty map.
+ * `uploadId` is the browser's retry key; `sessionId` is the opaque identifier
+ * returned to the browser and used by the server-only processor route.
+ *
+ * Expiry is checked on every read and enforced by an indexed cleanup job.
+ * `by_org_status_expires` is the live-range bound: it lets the cap count only
+ * rows with `expiresAt > now` instead of scanning an expired backlog.
+ *
+ * A `reserved` row holds a live slot while its Blob is being stored; it has no
+ * storage ID until `finalizeUpload` attaches one and makes it `queued`.
+ */
+export const captureUploads = defineTable({
+  orgId: v.string(),
+  uploadId: v.string(),
+  sessionId: v.string(),
+  status: v.union(v.literal('reserved'), v.literal('queued')),
+  sizeBytes: v.number(),
+  /** Bounded host labels captured once at deliberate Stop & upload. */
+  metadata: v.optional(v.record(v.string(), v.string())),
+  storageId: v.optional(v.id('_storage')),
+  createdAt: v.number(),
+  expiresAt: v.number(),
+})
+  .index('by_org_upload', ['orgId', 'uploadId'])
+  .index('by_org_session', ['orgId', 'sessionId'])
+  .index('by_org_status_expires', ['orgId', 'status', 'expiresAt'])
+  .index('by_expires_at', ['expiresAt']);
 
 const schema = defineSchema({
   workspaces,
   embeds,
+  captureUploads,
 });
 
 export default schema;

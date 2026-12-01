@@ -30,8 +30,18 @@ export interface PermissionRequest {
 
 export type PermissionDecision = 'granted' | 'skipped';
 
+export interface ToolbarUiCopy {
+  /** Accessible and visible label for the start control; defaults to `Start Highlite`. */
+  startLabel?: string;
+  /** Visible and accessible label for the finish control; defaults to `Stop Highlite`. */
+  stopLabel?: string;
+  /** Pre-start disclosure text; defaults to the generic screen/microphone notice. */
+  disclosure?: string;
+}
+
 export interface ToolbarOptions {
   zIndex: number;
+  uiCopy?: ToolbarUiCopy;
   onStart: () => void;
   onMark: () => void;
   onStop: () => void;
@@ -311,11 +321,16 @@ export class CaptureToolbar {
     const disclosure = document.createElement('p');
     disclosure.className = 'disclosure';
     disclosure.textContent =
+      options.uiCopy?.disclosure ??
       'Microphone and screen access are requested one at a time after you press Record. Shared screen pixels are not automatically redacted.';
 
     const primaryRow = document.createElement('div');
     primaryRow.className = 'row';
-    this.#recordButton = this.#button('Record', 'Start Highlite', 'primary');
+    this.#recordButton = this.#button(
+      'Record',
+      options.uiCopy?.startLabel ?? 'Start Highlite',
+      'primary',
+    );
     primaryRow.append(this.#recordButton);
 
     this.#panel.id = 'highlite-capture-panel';
@@ -388,13 +403,17 @@ export class CaptureToolbar {
     this.#cancelButton.dataset.tooltip = 'Discard Highlite session (Ctrl+D)';
     this.#cancelButton.innerHTML = iconSvg(ICON_TRASH);
 
+    const stopLabel = options.uiCopy?.stopLabel ?? 'Stop Highlite';
     this.#stopButton = document.createElement('button');
     this.#stopButton.type = 'button';
     this.#stopButton.className = 'stop';
-    this.#stopButton.setAttribute('aria-label', 'Stop Highlite');
+    this.#stopButton.setAttribute('aria-label', stopLabel);
     this.#stopButton.setAttribute('aria-keyshortcuts', 'Control+S');
-    this.#stopButton.title = 'Stop Highlite (Ctrl+S)';
-    this.#stopButton.innerHTML = `${iconSvg(ICON_STOP)}<span>Stop</span>`;
+    this.#stopButton.title = `${stopLabel} (Ctrl+S)`;
+    this.#stopButton.innerHTML = iconSvg(ICON_STOP);
+    const stopText = document.createElement('span');
+    stopText.textContent = stopLabel;
+    this.#stopButton.append(stopText);
 
     dockBar.append(
       this.#dockLabel,

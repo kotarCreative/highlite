@@ -1,6 +1,7 @@
 import { httpRouter } from 'convex/server';
 
 import { authComponent, createHttpAuth } from './auth';
+import { captureUploadOptions, captureUploadPost, captureUploadSource } from './captureUploadHttp';
 
 const http = httpRouter();
 
@@ -13,5 +14,27 @@ const http = httpRouter();
  * direct cross-origin Convex call.
  */
 authComponent.registerRoutes(http, createHttpAuth);
+
+/**
+ * Opt-in first-pilot raw-source intake. The browser-visible POST accepts one
+ * temporary raw SDK ZIP after resolving the registered site from its exact
+ * Origin and site capability; the processor GET is server-only and never
+ * participates in browser CORS.
+ */
+http.route({
+  path: '/api/capture-upload',
+  method: 'OPTIONS',
+  handler: captureUploadOptions,
+});
+http.route({
+  path: '/api/capture-upload',
+  method: 'POST',
+  handler: captureUploadPost,
+});
+http.route({
+  path: '/api/capture-upload/source',
+  method: 'GET',
+  handler: captureUploadSource,
+});
 
 export default http;

@@ -1,9 +1,8 @@
 import { createHighlite } from '@highlite/sdk';
-import { createEmbedCompilerProcessor } from './lib/embed-compiler';
-import { createEmbedCompileStatusStore } from './lib/embed-compile-status';
-import { EMBED_COMPILER_WASM_PATH, isSupportedPortalOrigin } from './lib/embed';
-import { createRelayDelivery, readEmbedRelayConfig } from './lib/embed-relay';
-import { mountEmbedReviewUi } from './lib/embed-review';
+import { isSupportedPortalOrigin } from './lib/embed';
+import { mountEmbedSetupError } from './lib/embed-setup-error';
+import { readRequiredEmbedUploadConfig } from './lib/embed-upload';
+import { mountEmbedUploadUi } from './lib/embed-upload-status';
 import {
   currentEmbedScript,
   fetchEmbedConfig,
@@ -11,61 +10,93 @@ import {
   startEmbedRuntime,
   warnEmbed,
 } from './lib/embed-runtime';
+import { installHostVars } from './lib/host-vars';
+
+const MISSING_UPLOAD_MESSAGE =
+  'Capture upload is not configured. The install snippet must include data-highlite-upload-endpoint and its site upload token.';
+
+const INVALID_UPLOAD_MESSAGE =
+  'Capture upload settings are invalid. Copy the current install snippet from the portal without editing its upload endpoint or token.';
+
+const RELAY_NOT_SUPPORTED_MESSAGE =
+  'This embed uses raw capture upload, not relay delivery. Remove the relay attributes and configure data-highlite-upload-endpoint and data-highlite-upload-token.';
+
+const FINISH_LABEL = 'Stop & upload';
+const PRE_START_DISCLOSURE =
+  "Recording captures screen video, any microphone audio this site enabled, still frames, and interaction timing. Stop & upload sends them to this site's configured private storage. Nothing uploads while recording. Discard cancels without uploading.";
+
+function failSetup(message: string): void {
+  warnEmbed(message);
+  mountEmbedSetupError(message);
+}
 
 function start(): void {
   if (typeof isSecureContext === 'boolean' && !isSecureContext) {
-    warnEmbed('Capture requires HTTPS or a loopback development origin.');
+    failSetup('Capture requires HTTPS or a loopback development origin.');
     return;
   }
 
   const script = currentEmbedScript();
   if (!script) {
-    warnEmbed('Embed script tag could not be identified.');
+    failSetup('Embed script tag could not be identified.');
     return;
   }
 
   const portalOrigin = readEmbedPortalOrigin(script);
   if (!portalOrigin || !isSupportedPortalOrigin(portalOrigin)) {
-    warnEmbed('Embed script source must use HTTPS or a loopback development origin.');
+    failSetup('Embed script source must use HTTPS or a loopback development origin.');
     return;
   }
 
-  // Relay delivery is opt-in for v2 only. No attributes keeps the default local
-  // download path; a malformed pair stops initialization before any config
-  // fetch or capture so a broken relay can never silently fall back or expose
-  // the configured values in a warning.
-  const relayConfig = readEmbedRelayConfig(script);
-  if (relayConfig.status === 'invalid') {
-    warnEmbed('Embed relay configuration is invalid; capture was not started.');
+  // Raw source upload is the only recording path for the portal-served v2 embed.
+  // Validate the complete pair before fetching config or starting a capture. Any
+  // relay attributes are rejected rather than treated as an alternative path.
+  const uploadConfig = readRequiredEmbedUploadConfig(script);
+  if (uploadConfig.status === 'relay-configured') {
+    failSetup(RELAY_NOT_SUPPORTED_MESSAGE);
     return;
   }
-  const relaySetup = relayConfig.status === 'configured' ? relayConfig : undefined;
+  if (uploadConfig.status === 'missing') {
+    failSetup(MISSING_UPLOAD_MESSAGE);
+    return;
+  }
+  if (uploadConfig.status === 'invalid') {
+    failSetup(INVALID_UPLOAD_MESSAGE);
+    return;
+  }
+  const uploadSetup = uploadConfig.upload;
 
-  // The compiler status starts idle. The Blob worker and the fixed public wasm
-  // asset are not touched until the SDK calls the processor after capture stops.
-  const compileStatus = createEmbedCompileStatusStore();
-  const processor = createEmbedCompilerProcessor({
-    wasmUrl: new URL(EMBED_COMPILER_WASM_PATH, portalOrigin).href,
-    report: (status) => compileStatus.set(status),
-  });
+  // Install the label API synchronously, before any recording UI exists. A
+  // host that already owns window.highlite keeps it; the embed still captures,
+  // but session labels are simply unavailable.
+  const hostVars = installHostVars();
+  if (hostVars.status === 'conflict') {
+    warnEmbed(
+      'window.highlite is already defined by the host page, so session labels are unavailable.',
+    );
+  }
+  const sessionMetadata = hostVars.status === 'conflict' ? () => ({}) : hostVars.snapshot;
 
-  // The shared runtime claim suppresses duplicate starts; this promise never
-  // rejects, and a failed boot releases the claim for a reinserted script.
   void startEmbedRuntime({
     script,
     deps: {
       fetchConfig: fetchEmbedConfig,
-      createCapture: (options) => createHighlite(options),
-      processor,
-      ...(relaySetup ? { relay: relaySetup.relay } : {}),
+      createCapture: (options) =>
+        createHighlite({
+          ...options,
+          uiCopy: {
+            stopLabel: FINISH_LABEL,
+            disclosure: PRE_START_DISCLOSURE,
+          },
+        }),
       warn: warnEmbed,
     },
     onController: (controller) => {
-      // Review may only request a capture upload; relay read links and
-      // credentials stay inside this runtime and are never handed to the UI.
-      const delivery = relaySetup ? createRelayDelivery(controller) : undefined;
-      const reviewOptions = delivery ? { compileStatus, delivery } : { compileStatus };
-      mountEmbedReviewUi(controller, reviewOptions);
+      mountEmbedUploadUi(controller, {
+        endpoint: uploadSetup.endpoint,
+        token: uploadSetup.token,
+        getSessionMetadata: sessionMetadata,
+      });
     },
   });
 }

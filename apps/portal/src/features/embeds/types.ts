@@ -9,5 +9,4 @@ export type EmbedSummary = NonNullable<FunctionReturnType<typeof api.embeds.list
 export interface EmbedDraft {
   name: string;
   origin: string;
-  metadata: Record<string, string>;
 }

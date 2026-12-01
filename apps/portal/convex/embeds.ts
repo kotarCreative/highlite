@@ -2,6 +2,8 @@ import { v } from 'convex/values';
 
 import { components } from './_generated/api';
 import { mutation, query } from './_generated/server';
+import { createCaptureCapability } from './lib/captureCapability';
+import { readCaptureSigningSecret } from './lib/captureConfig';
 import { appError } from './lib/errors';
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
 import {
@@ -24,12 +26,19 @@ const embedSummaryValidator = v.object({
   publicKey: v.string(),
   metadata: metadataValidator,
   createdAt: v.number(),
+  /**
+   * Ready-to-paste site capability for the install snippet, or `null` when this
+   * deployment has no signing key. Admin/owner only; it is never part of the
+   * public bootstrap DTO, metadata, or a member response.
+   */
+  installToken: v.union(v.string(), v.null()),
 });
 
 /**
  * Embed configuration is admin/owner-only in this MVP: the returned
  * publishable keys, origins, and copy are site configuration. Plain members do
- * not receive snippets or metadata through this query.
+ * not receive snippets or metadata through this query. The derived install
+ * token is therefore admin-only as well.
  */
 export const list = query({
   args: {
@@ -55,13 +64,32 @@ export const list = query({
       .order('desc')
       .take(MAX_EMBEDS_PER_WORKSPACE);
 
-    return embeds.map((embed) => ({
+    const signingSecret = readCaptureSigningSecret();
+    const installTokens = await Promise.all(
+      embeds.map(async (embed) => {
+        if (signingSecret === null) {
+          return null;
+        }
+        try {
+          return await createCaptureCapability(signingSecret, {
+            publicKey: embed.publicKey,
+            origin: embed.origin,
+            orgId: workspace.orgId,
+          });
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    return embeds.map((embed, index) => ({
       _id: embed._id,
       name: embed.name,
       origin: embed.origin,
       publicKey: embed.publicKey,
       metadata: embed.metadata,
       createdAt: embed.createdAt,
+      installToken: installTokens[index] ?? null,
     }));
   },
 });

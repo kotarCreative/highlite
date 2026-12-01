@@ -81,6 +81,63 @@ describe('session list reads', () => {
     }
   });
 
+  it('distinguishes a deployment with no compiled-session reads from a failure', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => jsonResponse({ error: 'not_configured' }, 503)),
+    );
+
+    expect(await fetchSessionList('org-1', new AbortController().signal)).toEqual({
+      status: 'error',
+      code: 'not_configured',
+    });
+    expect(await fetchSessionDetail('org-1', 'sess_01', new AbortController().signal)).toEqual({
+      status: 'error',
+      code: 'not_configured',
+    });
+  });
+
+  it.each([
+    [{ error: 'unavailable' }],
+    [{ error: 'not-configured' }],
+    [{ message: 'not_configured' }],
+    ['not_configured'],
+  ])('keeps every other 503 body a generic failure: %s', async (body) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(body, 503)));
+    expect(await fetchSessionList('org-1', new AbortController().signal)).toEqual({
+      status: 'error',
+      code: 'unavailable',
+    });
+  });
+
+  it('accepts the deployment outcome only on a 503', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ error: 'not_configured' }, 500)),
+    );
+    expect(await fetchSessionList('org-1', new AbortController().signal)).toEqual({
+      status: 'error',
+      code: 'unavailable',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ error: 'not_configured' }, 401)),
+    );
+    expect(await fetchSessionList('org-1', new AbortController().signal)).toEqual({
+      status: 'error',
+      code: 'unauthenticated',
+    });
+  });
+
+  it('does not fail on a non-JSON 503 body', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('unavailable', { status: 503 })));
+    expect(await fetchSessionList('org-1', new AbortController().signal)).toEqual({
+      status: 'error',
+      code: 'unavailable',
+    });
+  });
+
   it('rejects a malformed success payload without exposing it', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ sessions: [{}] })));
     expect(await fetchSessionList('org-1', new AbortController().signal)).toEqual({

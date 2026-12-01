@@ -11,7 +11,13 @@ export type SessionErrorCode =
   | 'forbidden'
   | 'not_found'
   | 'method_not_allowed'
-  | 'unavailable';
+  | 'unavailable'
+  /**
+   * This Worker carries no relay read configuration, reported only to a caller
+   * whose live Better Auth membership has just been validated. It is a
+   * deliberate deployment state, not a relay failure.
+   */
+  | 'not_configured';
 
 const HARDENED_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',

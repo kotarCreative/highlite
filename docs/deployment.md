@@ -1,18 +1,33 @@
-# Deployment preparation: operator-run staging
+# Deployment runbook: optional staging example and production rollout
 
-This document is an **operator-run staging runbook**, not a deployment. Nothing here
-publishes a Worker, creates a Convex deployment, provisions a relay, sets a secret, or adds a
-DNS record. It prepares the pieces that an operator may use when they have an explicit
-staging target and the credentials to reach it.
+This document is an **optional operator-run staging example and production rollout runbook**,
+not a deployment action itself. Nothing here publishes a Worker, creates a Convex deployment,
+provisions a relay, sets a secret, or adds a DNS record. The current product target is **one
+production environment**; the staging sequence is optional and is not the only supported path.
+Use it only when a separate staging environment is explicitly useful.
 
-The repository still does not configure a hosted portal or relay deployment. In particular,
-`apps/portal/wrangler.jsonc` is the build input, the Vite/Cloudflare plugin writes the
-deployable `dist/server/wrangler.json` at build time, and this repository does not add
-Cloudflare routes, custom domains, or production secrets. The files under `deploy/relay` are
-operator samples, not an activated deployment.
+This document does not create or update any deployment. An existing development deployment,
+if one exists, is outside this runbook; do not copy its origins, tokens, or other public
+details into these examples. `apps/portal/wrangler.jsonc` remains the build input, the
+Vite/Cloudflare plugin writes the deployable `dist/server/wrangler.json` at build time, and
+this repository does not add Cloudflare routes, custom domains, or production secrets. The
+files under `deploy/relay` are operator samples, not an activated deployment.
 
 Use reserved `example.com` names in this document as placeholders. Do not copy them into a
 hosted deployment without replacing them with the operator's own exact origins.
+
+Labels used in this runbook:
+
+- **Current (portal embed)** — explicit recording start, **Stop & upload**, Convex
+  `/api/capture-upload`, transient queued raw source. Endpoint/token are mandatory;
+  misconfiguration is a visible failure.
+- **Superseded plan (portal embed local compile/relay)** — the earlier browser-compile,
+  local-save, and optional direct-to-relay flow. Do not configure or test it as the portal
+  embed.
+- **Legacy/separate (Sessions relay reads)** — the existing authenticated relay read gateway
+  and its relay sessions. It is not fed by the current portal embed.
+- **Standalone/CLI (separate)** — SDK/CLI/desktop/native clients and their relay/compiler
+  paths outside the portal embed.
 
 Related material:
 
@@ -23,27 +38,45 @@ Related material:
 - [Caddy TLS proxy sample](../deploy/relay/Caddyfile)
 - [Staging relay env example](../deploy/relay/relay-staging.env.example)
 
-## What is deployed
+## What the optional staging example uses
 
-A staging environment has four independently isolated pieces:
+The optional staging example has four independently isolated pieces:
 
-| Piece             | Runs on                | Stores                                         | Never stores                       |
-| ----------------- | ---------------------- | ---------------------------------------------- | ---------------------------------- |
-| Portal Worker     | Cloudflare Workers     | Nothing capture-related                        | Captures, ZIPs, frames, comments   |
-| Convex deployment | Convex                 | Workspace, embed config, Better Auth records   | Captures, relay tokens, sessions   |
-| Relay             | Operator's Linux host  | Verbatim v2 compiled ZIPs under its `v2/` tree | Portal credentials, compiled code  |
-| Caddy             | Same host as the relay | TLS certificates and Caddy state               | Request/response bodies by default |
+| Piece             | Runs on                | Stores                                                                                    | Never stores                                                      |
+| ----------------- | ---------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Portal Worker     | Cloudflare Workers     | Nothing capture-related                                                                   | Captures, ZIPs, frames, comments                                  |
+| Convex deployment | Convex                 | Workspace, embed config, Better Auth records, plus the current temporary raw-source queue | Captures other than that temporary source, relay tokens, sessions |
+| Relay             | Operator's Linux host  | Verbatim v2 compiled ZIPs under its `v2/` tree                                            | Portal credentials, compiled code                                 |
+| Caddy             | Same host as the relay | TLS certificates and Caddy state                                                          | Request/response bodies by default                                |
 
-The browser sends a compiled ZIP **directly** to the relay's `/v2/sessions` route only after
-the user explicitly activates **Send capture**. The portal Worker reads sessions through a
-server-side gateway with the relay read token. Captures never pass through the portal or
-Convex. See [Browser evidence compiler](browser-evidence-compiler.md) for the contract.
+The browser sends a compiled ZIP **directly** to the relay's `/v2/sessions` route only for the
+**legacy/standalone** path. The current portal embed does not do this. After an explicit,
+permission-backed start and the pre-recording disclosure, the user activates **Stop & upload**;
+that ends capture and uploads the raw source once to the Convex deployment's
+`/api/capture-upload` route for transient queuing. The portal Worker reads legacy relay sessions
+through a server-side gateway with the relay read token. By default, captures do not pass
+through the portal or Convex; the current portal embed upload is the explicit exception. See
+[Browser evidence compiler](browser-evidence-compiler.md) for the standalone/CLI contract.
+
+The current portal embed upload is described in
+[3.1 Current portal embed upload](#31-current-portal-embed-upload) and
+[5.2 Current portal embed raw upload](#52-current-portal-embed-raw-upload). The upload route and
+queued panel are **implemented here but not deployed to production**. Isolated Convex
+HTTP/storage checks passed against real loopback Convex, and the synthetic Chromium smoke
+passed against a simulated capture stream and a mock upload edge; neither is a hosted
+end-to-end production validation. Existing development deployments are outside this runbook;
+do not copy their public details or credentials. The Convex deployment
+temporarily holds the bounded raw source and its queued metadata in addition to
+workspace/embed configuration; it still holds no compiled output or relay data. The legacy
+relay and Sessions paths remain separate.
 
 ## Environment separation
 
 Staging and production must not share a Worker, Convex deployment, relay process, data
-directory, token, Caddy site, or Better Auth organization pin. Use a table like this and fill
-it in outside the repository before an operator starts:
+directory, token, Caddy site, or Better Auth organization pin. If you run only one production
+environment, use the Production column and skip the staging-specific example steps. If you
+also run the optional staging example, use a table like this and fill it in outside the
+repository before an operator starts:
 
 | Item                           | Staging                              | Production                                          |
 | ------------------------------ | ------------------------------------ | --------------------------------------------------- |
@@ -87,11 +120,12 @@ workspace relay CLI. Re-check `--help` after an upgrade.
 - Node.js 22.12 or newer, pnpm 12, and a Rust toolchain.
 - The `wasm32-unknown-unknown` Rust target for a working v2 browser compiler.
 - A Cloudflare account with Workers access and a DNS/TLS plan for the relay host.
-- A Convex account and separate staging/production deployments.
+- A Convex account and a production deployment; add a separate staging deployment only if you
+  use the optional staging example.
 - A Linux host with systemd and Caddy 2.x for the relay.
 - Cloudflare Email Sending configured for auth mail (beta; see the portal guide).
-- A secret store for the relay tokens, Convex deploy key, and the three portal gateway
-  values. Do not put those values in this repository.
+- A secret store for the relay tokens, Convex deploy key, Sessions gateway values, and capture
+  upload values. Do not put those values in this repository.
 
 Local build and check commands:
 
@@ -105,10 +139,10 @@ pnpm --filter @highlite/portal deploy:dry-run
 
 `pnpm check` is the repository gate. `deploy:dry-run` builds the portal and runs
 `wrangler deploy --dry-run` with output under `.wrangler/dry-run`; it does not publish. It
-needs the WASM target. Record the commit SHA that produced the binary and Worker build; the
-same SHA must be used for staging and for the eventual production promotion.
+needs the WASM target. Record the commit SHA that produced the binary and Worker build; use
+that same SHA for the production build, and for the optional staging example if you use it.
 
-## 1. Prepare the relay host
+## 1. Optional staging example: prepare the relay host
 
 Run on the relay host (not the portal or Convex host). The sample unit is a template:
 `%i` selects the instance, env file, and data directory.
@@ -174,7 +208,7 @@ sudo journalctl -u highlite-relay@staging --since "10 minutes ago" --no-pager
 The relay startup line prints the listener and data directory, not a token. If the unit
 fails, fix permissions or the env file; do not add a token to the unit or command line.
 
-## 2. Put TLS in front of the relay
+## 2. Optional staging example: put TLS in front of the relay
 
 Caddy terminates public TLS and proxies to the loopback listener. It does not replace the
 relay's bearer-token or Host/Origin checks.
@@ -221,7 +255,7 @@ Restrict the public firewall to 80/443. The relay port stays loopback-only. If a
 is placed in front of Caddy, configure trusted proxies deliberately and do not treat a
 forwarded address as identity or authorization.
 
-## 3. Configure Convex for staging
+## 3. Optional staging example: configure Convex
 
 Choose the canonical staging portal origin before setting `SITE_URL`. The commands below use
 the custom-domain placeholder `https://portal-staging.example.com`, attached to the staging
@@ -275,7 +309,91 @@ the target rather than a local `.env.local` deployment. Use a different key for 
 shared key defeats the separation. If the deploy changes indexes or schema, wait for the
 reported backfill and verify staging before moving on.
 
-## 4. Build and deploy the staging portal Worker
+### 3.1 Current portal embed upload
+
+`/api/capture-upload` and the queued panel are **implemented here but not deployed to
+production**. The current portal embed requires the exact upload endpoint and one server-only
+signing key; each registered site's upload capability is derived automatically, so owners and
+admins copy the snippet without editing a token. There is no local-compile, local-save, or
+relay fallback. Set these variables on the target Convex deployment (the optional staging
+example uses the staging deployment); they are not Worker settings and not `VITE_` values. Use
+the same explicit `--deployment` for each command and never print the values. The commands
+below use the optional staging placeholder; for the production-only path, substitute the
+production deployment and production names consistently.
+
+```sh
+# One deployment-wide, server-only HMAC key for every site capability.
+# At least 43 URL-safe characters; rotating it revokes every issued capability.
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' | \
+  pnpm --filter @highlite/portal exec convex env set HIGHLITE_CAPTURE_SIGNING_SECRET \
+  --deployment <staging-convex-deployment>
+
+# Independent server-only processor token. Never browser-visible.
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' | \
+  pnpm --filter @highlite/portal exec convex env set HIGHLITE_CAPTURE_PROCESSOR_TOKEN \
+  --deployment <staging-convex-deployment>
+
+# Better Auth organization ID the processor reads; read it with 4.1.
+pnpm --filter @highlite/portal exec convex env set HIGHLITE_CAPTURE_ORG_ID \
+  '<staging-better-auth-org-id>' --deployment <staging-convex-deployment>
+
+pnpm --filter @highlite/portal exec convex env list --names-only \
+  --deployment <staging-convex-deployment>
+```
+
+- The upload endpoint is exactly
+  `https://<staging-convex>.convex.site/api/capture-upload`. It is a Convex HTTP route on the
+  existing site deployment; do not add a Worker route, Worker secret, or a second Worker name.
+- The endpoint and signing key are mandatory for the current portal embed. Missing, partial, or
+  mismatched configuration hides the snippet copy with a brief status and fails visibly; it
+  must not fall back to local save, browser compile, relay delivery, another endpoint, or
+  automatic upload.
+- The only upload trigger is the deliberate **Stop & upload**, after the pre-recording
+  disclosure. Starting the capture, denying permission, cancelling the start, lifecycle
+  cancellation, unload, or a plain stop without that action uploads nothing. Exactly one
+  attempt begins; failures are visible with manual retry only, never automatic retry.
+- `HIGHLITE_CAPTURE_SIGNING_SECRET` mints and verifies each site's `s1_...` capability from
+  its opaque public key, exact registered origin, and trusted organization. It must never be
+  browser-visible, placed in a snippet, logged, or reused as a processor, relay, ingest, or
+  auth credential. Any visitor to an embedding origin can reuse that site's capability outside
+  the browser, so apply upload caps/rate limits and a budget, and revoke by removing the site
+  or rotate the signing key deliberately. There is no per-site, per-origin, or
+  per-organization token for an operator to create or paste.
+- `HIGHLITE_CAPTURE_PROCESSOR_TOKEN` is used only by the server-side source read
+  (`GET /api/capture-upload/source?id=<sessionId>`). Keep it independent of the signing key and
+  never put it in the snippet, browser bundle, logs, or an error.
+- `HIGHLITE_CAPTURE_ORG_ID` is a Better Auth **organization ID**, not a workspace document
+  ID, public key, relay tenant, or arbitrary label. It is the explicit pin for the processor
+  source read only; the authenticated queued view follows the caller's own current
+  organization.
+- The intake enforces 7-day retention and at most 20 live slots (reserved + queued) for the
+  uploading organization: reservation revalidates the site and checks the live count, expiry
+  is applied on read, and an hourly cron reaps expired sources. Both bounds are per
+  organization, not per deployment.
+- `data-highlite-relay-endpoint` and `data-highlite-relay-token` are **superseded** for the
+  portal embed. Do not mix them with the upload pair or offer them as a fallback. The legacy
+  relay path remains separate for standalone clients.
+
+Rollout and migration:
+
+- Setting `HIGHLITE_CAPTURE_SIGNING_SECRET` is the only new deployment requirement. Existing
+  registered sites immediately derive a capability from their stored public key, exact origin,
+  and organization; there is no per-site data migration or token backfill. Reload the admin
+  page (and redeploy if an already-open tab still shows the old result) so the reactive list
+  re-derives snippets from the new key.
+- The old browser-global `HIGHLITE_CAPTURE_INGEST_TOKEN` and `HIGHLITE_CAPTURE_ORIGIN` mode is
+  removed. A snippet that still carries a manual pilot token is rejected at startup; replace
+  it with the current ready-to-paste snippet. There is deliberately no compatibility branch
+  that could bypass site revocation.
+- Adding `embeds.by_origin` is an ordinary Convex index addition. Wait for the reported index
+  backfill before relying on upload preflight in a large existing deployment.
+- Rotating the signing key invalidates every issued capability at once and does not move or
+  delete queued sources. Removing a site or organization revokes that site's capability
+  immediately. The processor source read keeps its separate token and explicit
+  `HIGHLITE_CAPTURE_ORG_ID` pin; the queued member view follows each caller's own current
+  organization and is not widened by that pin.
+
+## 4. Optional staging example: build and deploy the staging portal Worker
 
 Build with the staging Convex public URLs. Process environment values take precedence over
 `.env.local`; still confirm there is no stale mixed pair in the build environment.
@@ -369,11 +487,16 @@ pnpm --filter @highlite/portal exec wrangler secret list \
 The endpoint is exactly `https://relay-staging.example.com/v2/sessions` (no trailing slash,
 query, or fragment). The read token is the relay's read credential. The organization ID is
 the Better Auth organization ID from 4.1, not a workspace document ID or public key.
-Missing, partial, or malformed values make the Sessions view fail closed.
+A partial or malformed set (some values present, or an unsafe value) fails closed with a
+generic failure. Leaving all three unset is a supported deployment state: the Sessions view
+then shows only the queued-recordings section.
 
 Setting a secret creates a new Worker version and deploys it. Until all three are present,
-the portal is reachable but the Sessions gateway returns its generic unavailable response.
-Do not add a fallback relay or a public viewer to work around a missing secret.
+the portal is reachable; a signed-in member sees the **Queued recordings** section and the
+gateway reports the deployment as not configured, while a caller whose membership is not
+validated gets a generic response. An incomplete set is a generic unavailable failure rather
+than "not set up". Do not add a fallback relay or a public viewer to work around a missing
+secret.
 
 Record the deployed version for rollback:
 
@@ -384,105 +507,125 @@ pnpm --filter @highlite/portal exec wrangler versions list \
   --name highlite-portal-staging
 ```
 
-## 5. Staging smoke test
+## 5. Smoke test (optional staging example or production)
 
-Run this in order on the staging host and staging portal. Use synthetic capture content only.
-A local `pnpm test:e2e` or `node scripts/browser-smoke.mjs` run is useful, but it exercises
-the SDK demo, not this deployed portal/relay/CSP path; it is not staging sign-off.
+Run this in order against the chosen target. The placeholders below use the optional staging
+example; for a production-only rollout, substitute the production Worker, Convex deployment,
+relay, and exact origins consistently. Use short synthetic capture content only. A local
+`pnpm test:e2e` or `node scripts/browser-smoke.mjs` run is useful, but it exercises the SDK
+demo, not this deployed portal/relay/CSP path; it is not environment sign-off.
 
 ### 5.1 Prepare the embedding page
 
 1. The staging owner and organization from 4.1 are already active. Open the canonical portal
    origin and create a site whose exact origin is the page that will host the embed, for
-   example `https://app-staging.example.com`. Add that same origin to
-   `HIGHLITE_RELAY_ALLOWED_ORIGINS`.
-2. Copy the generated v2 snippet and add the staging relay attributes:
+   example `https://app-staging.example.com`. The site's exact origin is stored with its
+   capability; there is no deployment-wide origin to keep in sync.
+2. Use the canonical current attributes. The site list shows the complete ready-to-paste
+   tag with `data-highlite-upload-token="s1_..."`; copy it as-is rather than constructing or
+   editing a token:
 
    ```html
    <script
      defer
      src="https://portal-staging.example.com/embed/v2.js"
      data-highlite-key="pk_staging_example"
-     data-highlite-relay-endpoint="https://relay-staging.example.com/v2/sessions"
-     data-highlite-relay-token="<staging-ingest-only-token>"
+     data-highlite-upload-endpoint="https://<staging-convex>.convex.site/api/capture-upload"
+     data-highlite-upload-token="s1_pk_staging_example_<derived-mac>"
    ></script>
    ```
 
-   The token is browser-visible by design and must be ingest-only. Never put the relay read
-   token, a portal token, or a read link in the page. If section 3/4 used the Workers.dev
-   origin, the `src` must use that exact origin instead of the custom domain; never mix them.
+   Do not add `data-highlite-relay-endpoint` or `data-highlite-relay-token`; those are the
+   superseded portal embed plan. If section 3/4 used the Workers.dev origin, the `src` must use
+   that exact origin instead of the custom domain; never mix them.
 
-3. Set the host page's CSP with exact origins: the portal origin in `script-src`, the portal
-   and relay origins in `connect-src`, `'wasm-unsafe-eval'` in `script-src`, and
-   `worker-src blob:`. Do not add `unsafe-eval` or a wildcard. Keep `style-src` scoped to the
-   runtime's styles.
+3. Set the host page's CSP with exact origins: the portal origin in `script-src`; the portal
+   origin plus the exact Convex `.site` origin in `connect-src`. Do not add `*.convex.site`,
+   `unsafe-eval`, `'wasm-unsafe-eval'`, `worker-src blob:`, a relay origin, or any wildcard
+   for the current upload flow.
 
-### 5.2 Browser → local compile
+### 5.2 Current portal embed raw upload
 
 1. Open the page in a real secure context (HTTPS, or loopback for local testing) in Chromium
    with DevTools Network open. Clear the network log.
-2. Start a capture from the explicit user control; grant only the permissions the test
-   needs. Do not enable microphone unless the test is specifically about narration.
-3. Stop the capture. Confirm:
-   - no request to `/v2/sessions` has happened yet;
-   - `/embed/compiler-v2.wasm` is requested only after stop;
-   - the review shows the local final frames and the optional comments field;
-   - a successful compile has no state badge; with no relay configured it offers the local
-     save, and with the staging relay configured it offers **Send capture** instead of a
-     local save. A compile failure says **Raw capture — not compiled**, offers **Save raw
-     ZIP**, and offers no Send.
-4. Confirm no ZIP is downloaded until the local save link is activated. Do not click Send
-   yet.
-
-The browser compiler does not transcribe. A live capture with narration keeps audio; no
-transcript is expected. The separate pre-transcribed fixture in 5.5 covers existing
-transcript text.
-
-### 5.3 Explicit Send
-
-1. With a compiled bundle, activate **Send capture** exactly once. Confirm:
-   - one `POST` to `https://relay-staging.example.com/v2/sessions` with
+2. Before starting, confirm the embed clearly discloses that **Stop & upload** ends capture
+   and submits the source to the site's configured private Convex storage. Start a capture
+   from the explicit user control; grant only the permissions the test needs. Confirm starting
+   or cancelling the start uploads nothing. Do not enable microphone unless the test is
+   specifically about narration.
+3. Deliberately activate **Stop & upload**. Confirm:
+   - no request to `/api/capture-upload` or `/v2/sessions` happened before that action;
+   - no `/embed/compiler-v2.wasm` request and no browser compile;
+   - there is no separate review or Send control and no local save link, compiled label, or
+     relay Send;
+   - exactly one upload attempt starts from the deliberate action and one `POST` goes to the
+     exact `https://<staging-convex>.convex.site/api/capture-upload` endpoint with
      `Content-Type: application/zip`;
-   - no portal or Convex request carries the ZIP;
-   - the response is `201` (first) or `200` (duplicate) and contains only
-     `{ "sessionId": "...", "status": "ready" }`;
-   - the review does not show a read link, read token, bundle URL, or relay credentials;
-   - send mode offers no local save link for a compiled bundle; the raw fallback stays local
-     and never offers Send.
-2. Negative check: make the relay token invalid or block the relay origin in the host CSP.
-   The review must stay open with a visible failure and a retry action. It must not retry
-   automatically, switch endpoints, proxy through the portal, or downgrade to v1. Restore the
-   correct token/CSP afterward.
-3. Record the returned session ID in the test notes without recording the ingest token.
+   - no portal Worker or relay request carries the source; the response identifies the stable
+     session and a transient `queued` status, not processed or compiled.
+4. Force a failure (bad token or blocked endpoint) and confirm it stays visible with a manual
+   retry only. Confirm no automatic retry occurs. Restore the token/endpoint and retry.
+5. Replay the same request with the same stable UUID. Confirm the endpoint returns the same
+   queued session and does not create a second copy. Do not vary the UUID unless the test is
+   specifically about a separate source.
+6. Confirm queued visibility only after the separate authenticated read path exists: a current
+   member of the workspace that registered the site sees its `queued` source, and a member of
+   another organization does not. The processor source read remains pinned by
+   `HIGHLITE_CAPTURE_ORG_ID`; do not widen that pin to unrelated organizations. The current
+   portal embed must never appear as a relay session.
 
-### 5.4 Member Sessions check, roles, and logout
+The browser does not transcribe or compile in this flow. A live capture with narration keeps
+audio; no transcript or compiled bundle is expected.
+
+### 5.3 Current portal embed: mandatory config and visible failure
+
+1. Remove or corrupt `data-highlite-upload-token` (or the endpoint) and reload. The embed must
+   fail visibly. It must not offer local save, browser compile, relay delivery, a silent
+   background queue, or another endpoint.
+2. Attempt a deliberate **Stop & upload** from an origin other than the registered site
+   origin, then with a stale/foreign capability, then with a body over 12 MiB. Confirm each is
+   rejected and the failure is visible; do not add a fallback. Confirm starting the capture
+   or cancelling it still uploads nothing.
+3. Block the exact Convex `.site` origin in the host CSP. Confirm the upload fails visibly with
+   a retry action where safe and does not downgrade to a portal proxy, relay, or local path.
+   Restore the correct snippet and CSP afterward.
+4. Record the returned session ID in the test notes without recording the site capability. Do
+   not run the processor, ASR, or cleanup job.
+
+### 5.4 Member views, roles, and logout (legacy/separate Sessions)
 
 1. Invite a second user as a **member** through the organization plugin and accept the
    invitation in a separate browser profile.
-2. As the member, open Sessions. Confirm the just-sent session appears, the detail opens,
-   frames render, and the bundle downloads. Confirm every response carries
-   `Cache-Control: no-store` and contains no relay URL, read token, or upstream error text.
-   Because the browser does not transcribe, this live session's detail has no
-   `frameNarration` and its frames show no **Narration** labels; narration audio may still be
-   present. The pre-transcribed fixture in 5.5 covers transcript text separately.
-3. Confirm the member cannot see site keys, private site configuration, or Admin actions.
+2. The current portal embed does not create relay sessions. If a legacy relay session exists
+   from a standalone client, open Sessions and confirm the detail, frames, and bundle download
+   work with `Cache-Control: no-store` and no relay URL, read token, or upstream error text.
+   The current upload must not appear as a relay session. If the separate authenticated Convex
+   queued read path exists, confirm the current queued source is visible to a current member of
+   the workspace that registered the site and not to another organization; otherwise record it
+   as not run.
+3. Because the current upload does not transcribe, a live session has no transcript and no
+   **Narration** labels; narration audio may still be present. The pre-transcribed fixture in
+   5.5 covers transcript text separately for the legacy path.
+4. Confirm the member cannot see site keys, private site configuration, or Admin actions.
    As an admin, confirm sites and team invitations are available. As the owner, confirm the
    owner-only role path is present; do not grant owner to a test member unless the test is
    specifically about that guard.
-4. Demote or remove the member, then reload Sessions in that profile. The next request must
+5. Demote or remove the member, then reload Sessions in that profile. The next request must
    be rejected without serving cached data. Check that no relay call is needed for the
    rejection by watching the portal response, not by exposing relay logs.
-5. Sign out and reload. Confirm no tenant, session, frame, or bundle data renders, and the
+6. Sign out and reload. Confirm no tenant, session, frame, or bundle data renders, and the
    browser does not retain a usable read link. Also verify a user in a different organization
    sees no sessions from the pinned workspace.
-6. As a member, attempt an upload, delete, or other write against the gateway. The gateway is
-   read-only; confirm there is no such route or capability and no capture storage appears in
-   Convex.
+7. As a member, attempt an upload, delete, or other write against the gateway. The gateway is
+   read-only; confirm there is no such route or capability and no gateway capture storage. The
+   separate current upload queue is not served by this gateway.
 
-### 5.5 Separate pre-transcribed fixture
+### 5.5 Legacy/standalone pre-transcribed fixture (separate)
 
-The v2 browser path never runs speech-to-text, so transcript behavior needs a capture whose
-manifest already contains transcript segments. The repository's v2 transcript harness is
+The legacy/standalone v2 path never runs speech-to-text in the browser, so transcript behavior
+needs a capture whose manifest already contains transcript segments. This check is
+**separate** from the current portal embed upload and exercises the legacy relay/Sessions path.
+The repository's v2 transcript harness is
 `scripts/v2-transcript-fixture.mjs` (owned by the v2 transcript worker). It compiles the
 canonical pre-transcribed `fixtures/capture.json` through the production WASM processor and
 SDK archive and writes a relay-acceptable ZIP; it never uploads or contacts a relay. Verify
@@ -502,16 +645,17 @@ The fixture script writes with exclusive-create semantics, so it refuses to sile
 replace an existing file. Remove the previous ZIP (as above) or choose a new path when
 rerunning this check.
 
-`scripts/v2-browser-smoke.mjs` is a loopback mock-portal/mock-relay smoke. It checks the
-documented CSP, that the compiler loads only after stop, that nothing uploads before Send,
-that a raw fallback never offers Send, and that one explicit Send makes exactly one
-`/v2/sessions` POST. It does not contact staging.
+`scripts/v2-browser-smoke.mjs` is a loopback mock-portal/mock-relay smoke for the
+**legacy/standalone** plan. It checks the documented CSP, that the compiler loads only after
+stop, that nothing uploads before Send, that a raw fallback never offers Send, and that one
+explicit Send makes exactly one `/v2/sessions` POST. It does not contact staging and is not
+the current portal embed contract.
 
 Upload the generated pre-transcribed ZIP to the **staging** relay as an operator-assisted
-check of transcript preservation and the Sessions view. This is not the browser Send path;
-the live browser test in 5.3 covers that path. Use a fresh staging data directory or a fresh
-fixture session ID for this check: the fixture is `session-1`, and a duplicate upload returns
-`200` while keeping the first stored bytes.
+check of transcript preservation and the legacy Sessions view. This is not the current portal
+embed path; the current upload does not use `/v2/sessions`. Use a fresh staging data directory
+or a fresh fixture session ID for this check: the fixture is `session-1`, and a duplicate
+upload returns `200` while keeping the first stored bytes.
 
 ```sh
 export HIGHLITE_RELAY_INGEST_TOKEN="$(< /run/secrets/highlite-relay-staging-ingest-token)"
@@ -552,6 +696,79 @@ than substituting a raw capture, relay-side ASR, or `pnpm test:parakeet`. A live
 capture cannot satisfy it. If the transcript worker later adds a browser-driven staging mode
 that exercises the explicit **Send capture** action with this fixture, prefer that mode and
 record its exact command here.
+
+### 5.6 Current portal embed local contract check
+
+The upload route and queued panel are **implemented here but not deployed to production**.
+Isolated Convex HTTP/storage checks passed against real loopback Convex, and the synthetic
+Chromium smoke passed against a simulated capture stream and a mock upload edge; neither is a
+hosted end-to-end validation. Run this local check against the local implementation as a
+contract check. Prefer a **local** Convex deployment and a loopback test page; keep all writes
+inside that local data directory and do not point the test at staging or production. If the
+route is unavailable in the local build, record the check as **not run** rather than simulating
+a pass.
+
+Use synthetic, short capture content only. Leave microphone off unless the existing
+`data-highlite-microphone="true"` opt-in is part of the test. Frames, interaction timing, any
+recording/video, audio, and reviewer text are sensitive even in a synthetic capture.
+
+1. Set `HIGHLITE_CAPTURE_SIGNING_SECRET`, `HIGHLITE_CAPTURE_PROCESSOR_TOKEN`, and
+   `HIGHLITE_CAPTURE_ORG_ID` from 3.1 on the local deployment, using placeholder values.
+   Register the loopback test page's exact origin as a site so the preflight and capability
+   resolve against it.
+2. Serve a loopback test page whose snippet uses only the upload attributes, with no relay
+   attributes:
+
+   ```html
+   <script
+     defer
+     src="https://portal.example.test/embed/v2.js"
+     data-highlite-key="pk_local_example"
+     data-highlite-upload-endpoint="http://127.0.0.1:3211/api/capture-upload"
+     data-highlite-upload-token="s1_pk_local_example_<derived-mac>"
+   ></script>
+   ```
+
+   The page CSP must allow the portal test origin in `script-src` and the exact
+   `http://127.0.0.1:3211` origin in `connect-src`. Do not add `'wasm-unsafe-eval'`,
+   `worker-src blob:`, a wildcard, or `*.convex.site` for this flow.
+
+3. Check the preflight and rejection paths with `curl` against the loopback endpoint. Do not
+   print capabilities in shell history or logs; read them from local files or the environment.
+   Confirm the `OPTIONS` response allows only an exact registered origin, not `*`, and that a
+   wrong `Origin`, a missing/stale/foreign capability, and a body larger than 12 MiB are
+   rejected.
+4. In Chromium with DevTools Network open, confirm the pre-recording disclosure that
+   **Stop & upload** ends capture and submits to the configured private storage. Start and
+   cancel a capture; confirm nothing uploads. Start again and deliberately **Stop & upload**.
+   Confirm:
+   - no upload occurs on start, cancellation, lifecycle cancellation, or unload;
+   - there is no separate review or Send control;
+   - the action sends one `POST` with `Content-Type: application/zip` to the exact
+     `/api/capture-upload` endpoint;
+   - the result is a transient `queued` stage, not `processed`, and is not labelled compiled
+     or transcribed;
+   - the browser does not fetch or run the compiler for this path.
+5. Force a visible failure (stale capability or blocked endpoint). Confirm there is no automatic
+   retry and a manual retry is available. Replay the same request with the same stable UUID;
+   confirm the endpoint returns the same queued session and does not create a second copy. A
+   changed UUID is a separate source and should only be used when the test intends that.
+6. Read the source with a server-side request using only
+   `HIGHLITE_CAPTURE_PROCESSOR_TOKEN`. Confirm the browser capability is rejected, no browser
+   CORS header exposes the source, and no `getUrl`, signed URL, or public storage URL is
+   returned. Do not open the raw ZIP from the public test page; it is untrusted browser output.
+7. If the authenticated member read path exists, sign in as a member of the organization that
+   registered the site and confirm its queued source is visible and labelled `queued`, while a
+   member of another organization sees nothing. The processor source read stays pinned by
+   `HIGHLITE_CAPTURE_ORG_ID`; do not widen it. If that read path does not exist, record the
+   check as **not run**; do not change auth or add a bypass to demonstrate it.
+8. Do not run a processor, Parakeet/ASR worker, or final bundle build; the hourly cleanup
+   cron runs on its own. The 7-day retention and 20-live-slot bounds are enforced in code,
+   but are not verified against a hosted deployment until a run confirms expiry and
+   over-cap rejection; record that as untested.
+
+Record the endpoint, origin, queued session ID, retry result, and rejection codes without
+recording either token. This section does not authorize a deploy or a remote run.
 
 ## 6. Rollback
 
@@ -669,10 +886,12 @@ production.
 
 ### Portal and host configuration
 
-The portal has no capture data to back up. Its code is reproducible from the commit and
-lockfile. Back up the secret names and locations, not secret values in git. Keep the systemd
-unit, Caddyfile, and env file templates under version control; fill them through the secret
-store.
+The portal Worker has no capture data to back up. Its code is reproducible from the commit and
+lockfile. If the current portal embed upload is implemented, its temporary raw sources are
+Convex deployment data, not portal data; follow that deployment's backup and retention policy
+and do not restore those sources into production. Back up the secret names and locations, not
+secret values in git. Keep the systemd unit, Caddyfile, and env file templates under version
+control; fill them through the secret store.
 
 Do a restore drill at least quarterly and record the date, backup ID, restored session,
 bundle checksum, and restore target.
@@ -685,6 +904,11 @@ bundle checksum, and restore target.
   token to the relay list, updating the embed snippet, then removing the old value; rotate
   read by adding the new token, updating the portal Worker secret, then removing the old
   value. Never log a token or put one in a URL, query string, cookie, or signed link.
+- **Portal upload capabilities.** Each site's `s1_...` capability is also browser-visible and
+  can be reused outside the browser. It is scoped to one public key, exact origin, and
+  organization. Revoke it by removing the site (or its organization), or rotate every
+  capability by rotating `HIGHLITE_CAPTURE_SIGNING_SECRET`. Never log it or put it in embed
+  metadata, a URL, a cookie, or an error.
 - **Origin and host checks.** `HIGHLITE_RELAY_ALLOWED_ORIGINS` and
   `HIGHLITE_RELAY_ALLOWED_HOSTS` must be exact. An empty origin list rejects cross-origin
   browser ingest; it is not a public allow-all. Caddy preserves the Host header by default;
@@ -726,26 +950,31 @@ bundle checksum, and restore target.
   relay authentication failures. The relay has no dashboard or metrics UI; use its health
   endpoint, journald, Caddy logs, and the portal/Convex observability tools.
 
-## 9. Production promotion guardrails
+## 9. Production rollout guardrails
 
-This runbook does **not** authorize a production launch. When production is explicitly
-approved:
+This runbook does **not** execute a production launch. The current product target is one
+production environment; the optional staging example is not a required gate.
 
-1. Promote the same commit SHA and build artifacts that passed staging. Do not rebuild from
-   an unrecorded working tree.
-2. Rebuild the portal with the production `VITE_CONVEX_URL` / `VITE_CONVEX_SITE_URL` pair,
-   then deploy the generated config as `highlite-portal` (no staging `--name`). Attach the
+Production-only path, when explicitly approved:
+
+1. Build the portal with the production `VITE_CONVEX_URL` / `VITE_CONVEX_SITE_URL` pair, then
+   deploy the generated config as `highlite-portal` (no staging `--name`). Attach the
    production canonical hostname with `--domain`, or use the exact Workers.dev URL
-   consistently; set `SITE_URL` to that same origin. Set the three production gateway values
-   as that Worker's secrets; never reuse staging tokens or the staging organization pin.
-3. Use the production Convex deployment and production-only deploy key, the
-   `highlite-relay@production` instance, its own data directory, and the production Caddy
-   site block. Do not copy staging data, Convex exports, or env files into production.
-4. Run the ordered smoke test from section 5 against production with controlled, authorized
+   consistently; set `SITE_URL` to that same origin.
+2. Use the production Convex deployment and production-only deploy key, the
+   `highlite-relay@production` instance, its own data directory, and the production Caddy site
+   block. Set the production Sessions gateway and capture upload variables as server-side
+   configuration; never reuse staging tokens or the staging organization pin.
+3. Run the ordered smoke test from section 5 against production with controlled, authorized
    test data. Follow the production retention and deletion policy; do not use customer
    captures for a smoke test.
-5. Record the Worker version, relay binary SHA, Convex deploy, Caddyfile revision, and the
+4. Record the Worker version, relay binary SHA, Convex deploy, Caddyfile revision, and the
    smoke-test result before announcing the environment.
+
+If you also use the optional staging example, promote the same commit SHA and reviewed build
+artifacts and compare the smoke result. Do not copy staging data, Convex exports, env files, or
+tokens into production. Staging is optional, not a prerequisite for the single production
+environment.
 
 ## 10. Validation status and limitations
 
@@ -781,16 +1010,27 @@ Checked locally for this runbook:
 - A local relay round-trip of the generated transcript fixture returned `frameCount: 4` and
   the exact three `frameNarration` entries in 5.5, while the v2 list omitted
   `frameNarration`. This is a loopback contract check, not a staging member check.
-- A local `node scripts/v2-browser-smoke.mjs` run passed in this environment: compiler load
-  only after stop, one explicit Send POST with the compiled ZIP, and labelled raw fallback
-  under blocked worker/WebAssembly policies. It uses a loopback mock portal and relay and
-  does not prove a staging deployment.
+- A local `node scripts/v2-browser-smoke.mjs` run passed in this environment for the
+  **legacy/standalone** plan: compiler load only after stop, one explicit Send POST with the
+  compiled ZIP, and labelled raw fallback under blocked worker/WebAssembly policies. It uses a
+  loopback mock portal and relay and does not prove a staging deployment or the current portal
+  embed.
 - `node scripts/v2-transcript-fixture.mjs /tmp/highlite-v2-transcript-staging.zip` generated
   the canonical pre-transcribed fixture with three transcript segments, four selected frames,
   and no upload. The staging relay upload and member transcript view were not run here.
+- The current `/api/capture-upload` route and queued panel are **implemented here but not
+  deployed to production**. The contract, 12 MiB bound, transient queued member panel,
+  processor-only source read, and CSP origin are present. Isolated Convex HTTP/storage checks
+  passed against real loopback Convex, and the synthetic Chromium smoke passed against a
+  simulated capture stream and mock upload edge. Neither proves a hosted end-to-end or
+  production deployment. The 7-day retention and 20-live-slot bounds are enforced by the
+  reservation, expiry read, and hourly cleanup code, but have not been exercised against a
+  hosted deployment. The **Stop & upload** disclosure and one-attempt behavior were
+  exercised only in the synthetic smoke, not against a hosted capture stream.
 
 Not validated by this document: a real Cloudflare deployment, DNS or certificate issuance,
 a real relay host, the CSP on a customer page, browser/mobile compatibility, rate limiting,
 a live backup restore, or any production traffic. The portal and relay route tests do not
-prove an end-to-end browser deployment. Complete the ordered staging smoke test before
-calling a staging environment ready.
+prove an end-to-end browser deployment. Complete the ordered smoke test for the target
+environment before calling it ready; the staging example is optional, not required for the
+single production environment.

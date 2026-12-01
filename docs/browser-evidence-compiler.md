@@ -85,11 +85,12 @@ field, or bundle marker, and the compiler schema is unchanged. Because the revie
 that name, the browser archive mapping treats `comments.txt` as reserved and renames a media
 artifact that would otherwise collide.
 
-The runtime delegates public embed metadata to the SDK's supported
-`metadata(scope, values)` API when it binds a session. The SDK writes the same legacy
-`context` event chunks for scope `embed` that earlier captures used, so the capture wire
-format and existing consumers are unchanged; the runtime does not keep a second metadata
-encoder.
+The current portal embed no longer applies legacy public embed metadata as session labels.
+Host pages may instead call `window.highlite.addVar(key, value)`; the embed snapshots those
+bounded labels once at a deliberate Stop & upload and sends them in the
+`X-Highlite-Session-Metadata` request header. They are not part of the ZIP, manifest, or
+compiler input. The SDK's static `metadata(scope, values)` API and its legacy `context` wire
+format remain unchanged for standalone callers.
 
 The browser compiler is not the full CLI `bundle` pipeline. It does not run speech-to-text,
 `ffmpeg`, native transcriber processes, or video generation. If the manifest already contains
@@ -556,11 +557,13 @@ the real host page before calling browser compilation done.
   credentials, query strings, and fragments. Free-form labels, selectors, transcript text,
   and context values are left alone. This is deterministic structured-data hygiene, not PII
   classification, anonymization, or a guarantee about what is visible in pixels.
-- **Public metadata is public.** Embed metadata is returned to unauthenticated browsers and
-  can appear in the capture. Never put secrets, tokens, user data, or capture content there.
-  The runtime passes it to the SDK's `metadata(scope, values)` API, which writes the legacy
-  `embed` context chunks; metadata rules and the wire format stay owned by the SDK and embed
-  policy, not a portal-side encoder.
+- **Legacy public metadata is public; host labels are private queue metadata.** Existing
+  site metadata is still returned to unauthenticated browsers for its exact origin, so never
+  put secrets, tokens, user data, or capture content there. Host labels from
+  `window.highlite.addVar` are held in memory, snapshotted once at a deliberate Stop & upload,
+  and stored only on that workspace's queued row for current members. Treat the labels as
+  untrusted text, avoid secrets, and send a username only under the host's own disclosure.
+  Labels are never in the public config response or the capture ZIP.
 - **Memory only until download or explicit Send.** Reloading or navigating away can discard
   an unexported or undownloaded session. Discard in the review overlay releases the SDK
   bundle and revokes preview/ZIP object URLs immediately. Do not add background persistence

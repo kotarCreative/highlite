@@ -17,7 +17,9 @@ import type { SessionListResponse } from '../session-contract';
  *
  * Order is intentional and fail-closed:
  *  1. admit only same-origin GETs on the exact four paths and one query key;
- *  2. load the Worker's pinned relay read configuration (503 if incomplete);
+ *  2. load the Worker's pinned relay read configuration; a partial or malformed
+ *     configuration is a generic 503, while a Worker with no relay configuration
+ *     at all reports `not_configured` only after step 4 has proven membership;
  *  3. require the browser's workspace assertion to equal the Worker pin;
  *  4. revalidate the live Better Auth session/current membership through the
  *     official Convex bridge for this exact pinned organization;
@@ -54,7 +56,21 @@ export async function handleSessionRequest(
   }
 
   const configured = parseSessionViewerConfig(deps.env);
-  if (!configured.ok) return sessionErrorResponse(503, 'unavailable');
+  if (!configured.ok) {
+    // An incomplete or malformed configuration is a real failure and stays
+    // generic. A Worker with no relay setting at all is a deliberate deployment
+    // state, but that fact is only reported to a caller whose live session and
+    // current membership have just been validated through the official bridge;
+    // anonymous and non-member callers get the same response as any other
+    // deployment, and no relay is contacted either way.
+    if (configured.reason === 'invalid') return sessionErrorResponse(503, 'unavailable');
+
+    const absentAccess = await checkSessionViewerAccess(deps.checkAccess, admission.workspace);
+    if (!absentAccess.ok) {
+      return sessionErrorResponse(absentAccess.status, absentAccess.error);
+    }
+    return sessionErrorResponse(503, 'not_configured');
+  }
   const config = configured.config;
 
   // The browser value is an assertion against the one pinned workspace, never

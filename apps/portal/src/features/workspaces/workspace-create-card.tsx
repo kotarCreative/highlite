@@ -1,7 +1,6 @@
 import { ArrowRight, Building2, LoaderCircle } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { useNavigate } from '@tanstack/react-router';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -9,78 +8,102 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { authErrorMessage } from '@/features/auth/auth-errors';
-import { createWorkspaceSlug } from '@/features/workspaces/slug';
-import { activateWorkspace } from '@/features/workspaces/workspace-activation';
+import { createWorkspaceOrganization } from '@/features/workspaces/workspace-first-site';
+import { useWorkspaceSetup } from '@/features/workspaces/workspace-setup';
 import { authClient } from '@/lib/auth-client';
 
 const CREATE_FAILED_MESSAGE = 'The workspace could not be created. Try again.';
 
 interface WorkspaceCreateCardProps {
-  /** Called after the new workspace is created and made active. */
+  /** Called after the new workspace and its first site are ready. */
   onCreated?: () => Promise<void> | void;
   title?: string;
   description?: string;
   compact?: boolean;
 }
 
+interface FieldErrors {
+  name?: string;
+  website?: string;
+}
+
 /**
- * Self-service workspace creation. Better Auth creates the organization and
- * the caller becomes its owner; the portal only materializes the Convex
- * workspace lazily from the signed active organization.
+ * Self-service workspace creation. The website is required before the Better
+ * Auth organization is created, so an invalid origin never leaves a partial
+ * workspace. Better Auth creates the organization and the caller becomes its
+ * owner; the setup provider then activates it and registers the first site
+ * through the existing `embeds.create` tenant mutation.
  */
 export function WorkspaceCreateCard({
   onCreated,
   title = 'Create a workspace',
-  description = 'You’ll be the workspace owner and can invite teammates after setup.',
+  description = 'You’ll be the workspace owner. We’ll register your website as the first site.',
   compact = false,
 }: WorkspaceCreateCardProps) {
-  const navigate = useNavigate();
+  const setup = useWorkspaceSetup();
+  const session = authClient.useSession();
   const [name, setName] = useState('');
+  const [website, setWebsite] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) return;
+    if (pending || submittingRef.current) return;
 
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError('Enter a workspace name.');
-      return;
-    }
-
+    submittingRef.current = true;
     setPending(true);
     setError(null);
-    try {
-      const created = await authClient.organization.create({
-        name: trimmed,
-        slug: createWorkspaceSlug(trimmed),
-      });
-      if (created.error || !created.data) {
-        setError(authErrorMessage(created.error));
-        setPending(false);
-        return;
-      }
+    setFieldErrors({});
 
-      const activated = await activateWorkspace(
-        created.data.id,
+    // Snapshot the workspace the user is leaving before Better Auth activates
+    // the new one, so setup retries can tell that organization apart from a
+    // deliberate later switch.
+    const previousOrganizationId = session.data?.session?.activeOrganizationId ?? null;
+
+    try {
+      const created = await createWorkspaceOrganization(
         {
-          setActive: (organizationId) => authClient.organization.setActive({ organizationId }),
-          refresh: async () => {
-            await onCreated?.();
+          createOrganization: async (input) => {
+            const result = await authClient.organization.create(input);
+            if (result.error || !result.data) {
+              return { ok: false, message: authErrorMessage(result.error) };
+            }
+            return { ok: true, organizationId: result.data.id };
           },
         },
-        { failureMessage: CREATE_FAILED_MESSAGE },
+        { name, website },
       );
-      if (!activated.ok) {
-        setError(activated.message);
+
+      if (!created.ok) {
+        if ('field' in created) {
+          setFieldErrors({ [created.field]: created.message });
+        } else {
+          setError(created.message);
+        }
+        submittingRef.current = false;
         setPending(false);
         return;
       }
 
-      setName('');
-      await navigate({ to: '/', replace: true });
+      // The provider owns activation and the first-site write from here, so a
+      // failure remains retryable after Better Auth reports the new workspace.
+      // Keep this form disabled until the setup screen replaces it; re-enabling
+      // here would allow a second organization before that render.
+      const started = setup.begin({
+        organizationId: created.organizationId,
+        previousOrganizationId,
+        draft: created.draft,
+        onCreated,
+      });
+      if (!started) {
+        submittingRef.current = false;
+        setPending(false);
+      }
     } catch {
+      submittingRef.current = false;
       setError(CREATE_FAILED_MESSAGE);
       setPending(false);
     }
@@ -106,17 +129,60 @@ export function WorkspaceCreateCard({
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
+                setFieldErrors((current) => ({ ...current, name: undefined }));
                 setError(null);
               }}
               placeholder="Acme product team"
               autoComplete="organization"
               disabled={pending}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? 'workspace-error' : undefined}
+              aria-invalid={fieldErrors.name ? true : undefined}
+              aria-describedby={fieldErrors.name ? 'workspace-name-error' : undefined}
             />
-            <p className="text-xs text-muted-foreground">
-              This is the team name people see when they switch workspaces.
-            </p>
+            {fieldErrors.name ? (
+              <p id="workspace-name-error" className="text-xs text-destructive">
+                {fieldErrors.name}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                This is the team name people see when they switch workspaces.
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="workspace-website">Website URL</Label>
+            <Input
+              id="workspace-website"
+              name="websiteUrl"
+              type="url"
+              inputMode="url"
+              value={website}
+              onChange={(event) => {
+                setWebsite(event.target.value);
+                setFieldErrors((current) => ({ ...current, website: undefined }));
+                setError(null);
+              }}
+              placeholder="https://app.example.com"
+              autoComplete="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              disabled={pending}
+              aria-invalid={fieldErrors.website ? true : undefined}
+              aria-describedby={
+                fieldErrors.website ? 'workspace-website-error' : 'workspace-website-help'
+              }
+            />
+            {fieldErrors.website ? (
+              <p id="workspace-website-error" className="text-xs text-destructive">
+                {fieldErrors.website}
+              </p>
+            ) : (
+              <p id="workspace-website-help" className="text-xs leading-5 text-muted-foreground">
+                Origin only: <span className="font-mono">https://app.example.com</span>. We’ll
+                register it as your first site. Plain HTTP is only for localhost development.
+              </p>
+            )}
           </div>
 
           {error ? (

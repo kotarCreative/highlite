@@ -8,6 +8,7 @@ import type { EmbedSummary } from '@/features/embeds/types';
 interface EmbedListProps {
   embeds: EmbedSummary[];
   portalOrigin: string | null;
+  convexSiteUrl: string | null;
   isAdmin: boolean;
   highlightedId: string | null;
   onRemove: (id: EmbedSummary['_id']) => Promise<unknown>;
@@ -16,6 +17,7 @@ interface EmbedListProps {
 export function EmbedList({
   embeds,
   portalOrigin,
+  convexSiteUrl,
   isAdmin,
   highlightedId,
   onRemove,
@@ -48,6 +50,7 @@ export function EmbedList({
           key={embed._id}
           embed={embed}
           portalOrigin={portalOrigin}
+          convexSiteUrl={convexSiteUrl}
           isAdmin={isAdmin}
           highlighted={highlightedId === embed._id}
           onRemove={onRemove}

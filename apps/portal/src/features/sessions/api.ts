@@ -25,7 +25,9 @@ export type SessionsFailureCode =
   | 'forbidden'
   | 'not_found'
   | 'unavailable'
-  | 'invalid_response';
+  | 'invalid_response'
+  /** This deployment has no legacy relay read configuration. */
+  | 'not_configured';
 
 /**
  * Shared fetch result. Aborts are a distinct outcome because a workspace
@@ -52,6 +54,20 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
+/**
+ * The gateway's 503 body distinguishes a deployment with no relay configured
+ * from an actual failure. Only the exact stable code is honoured; any other
+ * body, status, or message stays a generic failure.
+ */
+function isNotConfiguredBody(body: unknown): boolean {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    'error' in body &&
+    (body as { error?: unknown }).error === 'not_configured'
+  );
+}
+
 async function readJson(path: string, signal: AbortSignal): Promise<SessionsRequest<unknown>> {
   let response: Response;
   try {
@@ -69,6 +85,15 @@ async function readJson(path: string, signal: AbortSignal): Promise<SessionsRequ
   }
 
   if (!response.ok) {
+    if (response.status === 503) {
+      try {
+        if (isNotConfiguredBody(await response.json())) {
+          return { status: 'error', code: 'not_configured' };
+        }
+      } catch (error) {
+        if (isAbortError(error) || signal.aborted) return { status: 'aborted' };
+      }
+    }
     return { status: 'error', code: statusFailure(response.status) };
   }
 

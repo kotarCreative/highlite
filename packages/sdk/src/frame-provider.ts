@@ -13,10 +13,40 @@ interface CurrentTabDisplayOptions extends DisplayMediaStreamOptions {
   systemAudio?: 'include' | 'exclude';
 }
 
-export class DisplayMediaFrameProvider implements FrameProvider {
+/**
+ * Optional continuous recording layered on the same approved display surface as
+ * the still-frame provider. The required raw-source upload needs real video, so
+ * this stays an explicit capture option rather than an always-on recording.
+ */
+export interface ContinuousVideoProvider {
+  /** Start recording the current display stream. Returns false when unsupported. */
+  startVideo(): Promise<boolean>;
+  /** Stop recording and return the retained bytes, or null when none were captured. */
+  finishVideo(): Promise<Blob | null>;
+}
+
+/** Modest encoder bounds keep a first-pilot upload near the 12 MiB request cap. */
+const VIDEO_MIME_CANDIDATES = [
+  'video/webm;codecs=vp9',
+  'video/webm;codecs=vp8',
+  'video/webm',
+  'video/mp4',
+] as const;
+const VIDEO_BITS_PER_SECOND = 500_000;
+const MAX_VIDEO_BYTES = 8 * 1024 * 1024;
+const MAX_VIDEO_DURATION_MS = 120_000;
+const VIDEO_CHUNK_INTERVAL_MS = 1_000;
+
+export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideoProvider {
   #stream: MediaStream | undefined;
   #video: HTMLVideoElement | undefined;
   #endedHandler: (() => void) | undefined;
+  #videoRecorder: MediaRecorder | undefined;
+  #videoChunks: Blob[] = [];
+  #videoMimeType = '';
+  #videoBytes = 0;
+  #videoTimer: ReturnType<typeof setTimeout> | undefined;
+  #videoStopPromise: Promise<void> | undefined;
 
   async start(): Promise<void> {
     const getDisplayMedia = navigator.mediaDevices?.getDisplayMedia?.bind(navigator.mediaDevices);
@@ -25,7 +55,7 @@ export class DisplayMediaFrameProvider implements FrameProvider {
     }
 
     const options: CurrentTabDisplayOptions = {
-      video: { frameRate: { ideal: 2, max: 5 }, displaySurface: 'browser' },
+      video: { frameRate: { ideal: 10, max: 15 }, displaySurface: 'browser' },
       audio: false,
       // The picker cannot be skipped, but these hints make the current tab the
       // preselected surface instead of asking the user to hunt for it.
@@ -37,7 +67,14 @@ export class DisplayMediaFrameProvider implements FrameProvider {
     };
     this.#stream = await getDisplayMedia(options);
     for (const track of this.#stream.getVideoTracks()) {
-      track.addEventListener('ended', () => this.#endedHandler?.(), { once: true });
+      track.addEventListener(
+        'ended',
+        () => {
+          void this.#stopVideoRecorder();
+          this.#endedHandler?.();
+        },
+        { once: true },
+      );
     }
 
     this.#video = document.createElement('video');
@@ -63,6 +100,56 @@ export class DisplayMediaFrameProvider implements FrameProvider {
     return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
   }
 
+  async startVideo(): Promise<boolean> {
+    if (this.#videoRecorder) return true;
+    if (!this.#stream || typeof MediaRecorder === 'undefined') return false;
+    const hasVideo = this.#stream.getVideoTracks().length > 0;
+    if (!hasVideo) return false;
+
+    const mimeType = VIDEO_MIME_CANDIDATES.find((candidate) =>
+      MediaRecorder.isTypeSupported(candidate),
+    );
+    if (!mimeType) return false;
+
+    try {
+      const recorder = new MediaRecorder(this.#stream, {
+        mimeType,
+        videoBitsPerSecond: VIDEO_BITS_PER_SECOND,
+      });
+      this.#videoMimeType = recorder.mimeType || mimeType;
+      this.#videoBytes = 0;
+      this.#videoChunks = [];
+      this.#videoStopPromise = undefined;
+      recorder.addEventListener('dataavailable', (event: BlobEvent) => {
+        if (event.data.size === 0) return;
+        this.#videoChunks.push(event.data);
+        this.#videoBytes += event.data.size;
+        if (this.#videoBytes >= MAX_VIDEO_BYTES) void this.#stopVideoRecorder();
+      });
+      recorder.start(VIDEO_CHUNK_INTERVAL_MS);
+      this.#videoRecorder = recorder;
+      this.#videoTimer = setTimeout(() => {
+        this.#videoTimer = undefined;
+        void this.#stopVideoRecorder();
+      }, MAX_VIDEO_DURATION_MS);
+      return true;
+    } catch {
+      this.#videoRecorder = undefined;
+      this.#videoChunks = [];
+      this.#videoBytes = 0;
+      return false;
+    }
+  }
+
+  async finishVideo(): Promise<Blob | null> {
+    await this.#stopVideoRecorder();
+    const chunks = this.#videoChunks;
+    this.#videoChunks = [];
+    this.#videoBytes = 0;
+    if (chunks.length === 0) return null;
+    return new Blob(chunks, { type: this.#videoMimeType || 'video/webm' });
+  }
+
   onEnded(handler: () => void): () => void {
     this.#endedHandler = handler;
     return () => {
@@ -71,10 +158,33 @@ export class DisplayMediaFrameProvider implements FrameProvider {
   }
 
   async stop(): Promise<void> {
+    await this.finishVideo();
     this.#video?.pause();
     if (this.#video) this.#video.srcObject = null;
     this.#video = undefined;
     for (const track of this.#stream?.getTracks() ?? []) track.stop();
     this.#stream = undefined;
+  }
+
+  #stopVideoRecorder(): Promise<void> {
+    if (this.#videoTimer !== undefined) {
+      clearTimeout(this.#videoTimer);
+      this.#videoTimer = undefined;
+    }
+    if (this.#videoStopPromise) return this.#videoStopPromise;
+    const recorder = this.#videoRecorder;
+    if (!recorder) return Promise.resolve();
+    this.#videoRecorder = undefined;
+    const stopping =
+      recorder.state === 'inactive'
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            recorder.addEventListener('stop', () => resolve(), { once: true });
+            recorder.stop();
+          });
+    this.#videoStopPromise = stopping.finally(() => {
+      this.#videoStopPromise = undefined;
+    });
+    return this.#videoStopPromise;
   }
 }

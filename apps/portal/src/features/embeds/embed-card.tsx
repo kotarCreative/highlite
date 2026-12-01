@@ -14,12 +14,20 @@ import { CopyButton } from '@/features/portal/copy-button';
 interface EmbedCardProps {
   embed: EmbedSummary;
   portalOrigin: string | null;
+  convexSiteUrl: string | null;
   isAdmin: boolean;
   highlighted: boolean;
   onRemove: (id: EmbedSummary['_id']) => Promise<unknown>;
 }
 
-export function EmbedCard({ embed, portalOrigin, isAdmin, highlighted, onRemove }: EmbedCardProps) {
+export function EmbedCard({
+  embed,
+  portalOrigin,
+  convexSiteUrl,
+  isAdmin,
+  highlighted,
+  onRemove,
+}: EmbedCardProps) {
   const [showSnippet, setShowSnippet] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
@@ -30,8 +38,6 @@ export function EmbedCard({ embed, portalOrigin, isAdmin, highlighted, onRemove 
       setShowSnippet(true);
     }
   }, [highlighted]);
-
-  const metadataEntries = Object.entries(embed.metadata).sort(([a], [b]) => a.localeCompare(b));
 
   async function handleRemove() {
     if (pending) {
@@ -109,28 +115,6 @@ export function EmbedCard({ embed, portalOrigin, isAdmin, highlighted, onRemove 
           </code>
         </div>
 
-        {metadataEntries.length > 0 ? (
-          <div className="space-y-2">
-            <p className="text-[0.6875rem] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
-              Public metadata
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {metadataEntries.map(([key, value]) => (
-                <Badge
-                  key={key}
-                  variant="outline"
-                  className="max-w-full gap-0 font-mono font-normal"
-                  title={`${key}=${value}`}
-                >
-                  <span className="text-muted-foreground">{key}</span>
-                  <span className="mx-1 text-muted-foreground">=</span>
-                  <span className="truncate">{value || '""'}</span>
-                </Badge>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
@@ -168,7 +152,12 @@ export function EmbedCard({ embed, portalOrigin, isAdmin, highlighted, onRemove 
 
         <div id={`embed-snippet-${embed._id}`}>
           {showSnippet ? (
-            <EmbedSnippet portalOrigin={portalOrigin} publicKey={embed.publicKey} />
+            <EmbedSnippet
+              portalOrigin={portalOrigin}
+              publicKey={embed.publicKey}
+              installToken={embed.installToken}
+              convexSiteUrl={convexSiteUrl}
+            />
           ) : null}
         </div>
 

@@ -9,6 +9,7 @@ const CODES: SessionsFailureCode[] = [
   'not_found',
   'unavailable',
   'invalid_response',
+  'not_configured',
 ];
 
 describe('sessions error copy', () => {
@@ -26,6 +27,7 @@ describe('sessions error copy', () => {
   it('does not offer a pointless retry for a missing session or a forbidden workspace', () => {
     expect(sessionsErrorCopy('not_found', 'session').retry).toBe(false);
     expect(sessionsErrorCopy('forbidden', 'list').retry).toBe(false);
+    expect(sessionsErrorCopy('not_configured', 'list').retry).toBe(false);
     expect(sessionsErrorCopy('unavailable', 'list').retry).toBe(true);
   });
 

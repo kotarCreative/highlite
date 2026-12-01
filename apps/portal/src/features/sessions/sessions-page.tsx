@@ -1,13 +1,26 @@
 import { Images } from 'lucide-react';
+import type { ReactNode } from 'react';
 
 import { EmptyState } from '@/components/portal/state-panel';
+import { QueuedRecordingsPanel } from '@/features/sessions/queued-recordings-panel';
 import { SessionList, SessionListSkeleton } from '@/features/sessions/session-list';
 import { SessionsHeading } from '@/features/sessions/sessions-heading';
 import { SessionsErrorNotice } from '@/features/sessions/sessions-notice';
+import type { SessionsResource } from '@/features/sessions/use-sessions';
 import { useSessionList } from '@/features/sessions/use-sessions';
+import type { SessionList as SessionListDto } from '@/features/sessions/session-contract';
 
 interface SessionsPageProps {
   orgId: string;
+}
+
+/**
+ * True only when the gateway reported that this deployment has no compiled
+ * session read configuration. A configured deployment whose relay fails keeps
+ * `unavailable`, so a real failure is never shown as "not set up".
+ */
+function isCompiledSessionsUnconfigured(sessions: SessionsResource<SessionListDto>): boolean {
+  return sessions.status === 'error' && sessions.code === 'not_configured';
 }
 
 /**
@@ -19,27 +32,78 @@ interface SessionsPageProps {
  */
 export function SessionsPage({ orgId }: SessionsPageProps) {
   const sessions = useSessionList(orgId);
+  const compiledSessionsAvailable = !isCompiledSessionsUnconfigured(sessions);
 
+  return (
+    <SessionsPageView
+      sessions={sessions}
+      queuedRecordings={
+        <QueuedRecordingsPanel
+          orgId={orgId}
+          compiledSessionsAvailable={compiledSessionsAvailable}
+        />
+      }
+    />
+  );
+}
+
+/**
+ * Presentation for the Sessions view.
+ *
+ * A deployment without compiled-session reads omits that section entirely
+ * instead of showing a connection error: the queued-recordings section then
+ * carries the empty and setup information. A configured deployment keeps the
+ * list, its loading state, and its retryable error.
+ */
+export function SessionsPageView({
+  sessions,
+  queuedRecordings,
+}: {
+  sessions: SessionsResource<SessionListDto>;
+  queuedRecordings: ReactNode;
+}) {
   return (
     <div className="space-y-8">
       <SessionsHeading title="Sessions" description="Browser sessions sent from your sites." />
 
-      <section aria-label="Sessions" className="space-y-3">
-        {sessions.status === 'loading' ? (
-          <SessionListSkeleton />
-        ) : sessions.status === 'error' ? (
-          <SessionsErrorNotice code={sessions.code} subject="list" onRetry={sessions.retry} />
-        ) : sessions.data.sessions.length === 0 ? (
-          <EmptyState
-            icon={Images}
-            titleAs="h2"
-            title="No sessions yet"
-            description="Sessions appear here after someone sends a capture from your site."
-          />
-        ) : (
-          <SessionList sessions={sessions.data.sessions} truncated={sessions.data.truncated} />
-        )}
-      </section>
+      {queuedRecordings}
+
+      {isCompiledSessionsUnconfigured(sessions) ? null : (
+        <CompiledSessionsSection sessions={sessions} />
+      )}
     </div>
+  );
+}
+
+function CompiledSessionsSection({ sessions }: { sessions: SessionsResource<SessionListDto> }) {
+  return (
+    <section aria-labelledby="compiled-sessions-heading" className="space-y-3">
+      <div className="space-y-1">
+        <h2
+          id="compiled-sessions-heading"
+          className="font-serif text-xl font-semibold tracking-tight text-foreground"
+        >
+          Compiled sessions
+        </h2>
+        <p className="text-sm leading-6 text-muted-foreground">
+          Browser-compiled sessions sent to your relay.
+        </p>
+      </div>
+
+      {sessions.status === 'loading' ? (
+        <SessionListSkeleton />
+      ) : sessions.status === 'error' ? (
+        <SessionsErrorNotice code={sessions.code} subject="list" onRetry={sessions.retry} />
+      ) : sessions.data.sessions.length === 0 ? (
+        <EmptyState
+          icon={Images}
+          titleAs="h2"
+          title="No sessions yet"
+          description="Sessions appear here after someone sends a capture from your site."
+        />
+      ) : (
+        <SessionList sessions={sessions.data.sessions} truncated={sessions.data.truncated} />
+      )}
+    </section>
   );
 }

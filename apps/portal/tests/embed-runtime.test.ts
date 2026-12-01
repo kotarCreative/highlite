@@ -54,14 +54,14 @@ function createFakeController() {
 }
 
 describe('bindEmbedSession', () => {
-  it('delegates metadata to the SDK when recording starts and notifies on completion', () => {
+  it('does not apply site config metadata as session labels', () => {
     const fake = createFakeController();
     const onComplete = vi.fn();
-    const unbind = bindEmbedSession(fake.controller, { plan: 'pro' }, { onComplete });
+    const unbind = bindEmbedSession(fake.controller, { onComplete });
 
     expect(fake.metadataCalls).toEqual([]);
     fake.emit('recording-started');
-    expect(fake.metadataCalls).toEqual([{ scope: 'embed', values: { plan: 'pro' } }]);
+    expect(fake.metadataCalls).toEqual([]);
     expect(onComplete).not.toHaveBeenCalled();
 
     fake.emit('processing-complete');
@@ -74,14 +74,16 @@ describe('bindEmbedSession', () => {
 });
 
 describe('createEmbedCaptureOptions', () => {
-  it('uses transparent, local-only defaults', () => {
+  it('uses the required raw-source upload defaults', () => {
     const options = createEmbedCaptureOptions();
 
     expect(options.ui).toBe('floating');
     expect(options.relay).toBeUndefined();
+    expect(options.processor).toBeUndefined();
     expect(options.capture).toEqual({
       microphone: false,
       frames: 'prompt',
+      video: true,
       interactions: true,
       formValues: false,
     });
@@ -146,7 +148,7 @@ describe('bootstrapEmbed', () => {
     dataset: { highliteKey: KEY },
   };
 
-  it('creates one user-initiated capture and binds public metadata', async () => {
+  it('creates one user-initiated capture without applying site metadata', async () => {
     const fake = createFakeController();
     const createCapture = vi.fn((options: HighliteOptions) => {
       void options;
@@ -165,7 +167,7 @@ describe('bootstrapEmbed', () => {
     expect(createCapture.mock.calls[0]![0].capture?.formValues).toBe(false);
 
     fake.emit('recording-started');
-    expect(fake.metadataCalls).toEqual([{ scope: 'embed', values: { plan: 'pro' } }]);
+    expect(fake.metadataCalls).toEqual([]);
   });
 
   it('rejects a plain HTTP portal origin that is not loopback', async () => {
@@ -548,7 +550,7 @@ describe('startEmbedRuntime', () => {
     expect(first.createCapture.mock.calls.length + second.createCapture.mock.calls.length).toBe(1);
 
     const winner = first.createCapture.mock.calls.length === 1 ? first : second;
-    expect(winner.fake.listenerCount('recording-started')).toBe(1);
+    expect(winner.fake.listenerCount('recording-started')).toBe(0);
     expect(winner.fake.listenerCount('processing-complete')).toBe(0);
   });
 
