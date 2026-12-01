@@ -22,8 +22,8 @@ const RELAY_NOT_SUPPORTED_MESSAGE =
   'This embed uses raw capture upload, not relay delivery. Remove the relay attributes and configure data-highlite-upload-endpoint and data-highlite-upload-token.';
 
 const FINISH_LABEL = 'Stop & upload';
-const PRE_START_DISCLOSURE =
-  "Recording captures screen video, any microphone audio this site enabled, still frames, and interaction timing. Stop & upload sends them to this site's configured private storage. Nothing uploads while recording. Discard cancels without uploading.";
+const UPLOAD_DISCLOSURE =
+  "The stop icon (Stop & upload) ends recording and sends it to this site's private storage. Discard sends nothing.";
 
 function failSetup(message: string): void {
   warnEmbed(message);
@@ -84,9 +84,13 @@ function start(): void {
       createCapture: (options) =>
         createHighlite({
           ...options,
+          launchDialog: true,
           uiCopy: {
             stopLabel: FINISH_LABEL,
-            disclosure: PRE_START_DISCLOSURE,
+            launcherDisclosure: UPLOAD_DISCLOSURE,
+            disclosure: `Highlite records screen video, still frames, and interaction timing${
+              options.capture?.microphone ? ', plus microphone audio if you allow it' : ''
+            }. Shared screen pixels aren't automatically redacted.`,
           },
         }),
       warn: warnEmbed,

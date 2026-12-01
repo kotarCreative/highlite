@@ -1,7 +1,8 @@
 import { CircleCheck, TriangleAlert } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { CopyButton } from '@/features/portal/copy-button';
 import {
@@ -43,6 +44,7 @@ export function EmbedSnippet({
   installToken,
   convexSiteUrl,
 }: EmbedSnippetProps) {
+  const [microphone, setMicrophone] = useState(false);
   const result = useMemo<SnippetResult>(() => {
     if (!portalOrigin) {
       return { status: 'loading' };
@@ -64,12 +66,14 @@ export function EmbedSnippet({
       const uploadEndpoint = createEmbedUploadEndpoint(convexSiteUrl);
       return {
         status: 'ready',
-        snippet: createEmbedSnippet(portalOrigin, publicKey, uploadEndpoint, installToken),
+        snippet: createEmbedSnippet(portalOrigin, publicKey, uploadEndpoint, installToken, {
+          microphone,
+        }),
       };
     } catch {
       return { status: 'invalid' };
     }
-  }, [convexSiteUrl, installToken, portalOrigin, publicKey]);
+  }, [convexSiteUrl, installToken, microphone, portalOrigin, publicKey]);
 
   if (result.status === 'loading') {
     return (
@@ -144,6 +148,15 @@ export function EmbedSnippet({
           variant="secondary"
         />
       </div>
+      <Label>
+        <input
+          type="checkbox"
+          className="size-4 accent-primary"
+          checked={microphone}
+          onChange={(event) => setMicrophone(event.currentTarget.checked)}
+        />
+        Ask visitors for microphone access when they start recording
+      </Label>
       <pre className="overflow-x-auto rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs leading-5 text-foreground">
         <code className="font-mono break-all whitespace-pre-wrap">{result.snippet}</code>
       </pre>

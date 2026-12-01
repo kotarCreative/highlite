@@ -72,6 +72,19 @@ describe('createEmbedSnippet', () => {
     );
   });
 
+  it('opts into microphone permissions only when requested for the snippet', () => {
+    const args = ['https://portal.example.com', KEY, UPLOAD_ENDPOINT, TOKEN] as const;
+    expect(createEmbedSnippet(...args, { microphone: false })).not.toContain(
+      'data-highlite-microphone',
+    );
+    expect(createEmbedSnippet(...args, { microphone: true })).toBe(
+      createEmbedSnippet(...args).replace(
+        '></script>',
+        ' data-highlite-microphone="true"></script>',
+      ),
+    );
+  });
+
   it('requires an exact upload endpoint instead of falling back to another mode', () => {
     for (const endpoint of [
       '',

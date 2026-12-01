@@ -37,6 +37,7 @@ export {
 export const EMBED_SCRIPT_PATH = '/embed/v2.js';
 export const EMBED_COMPILER_WASM_PATH = '/embed/compiler-v2.wasm';
 export const EMBED_CONFIG_PATH = '/api/embed-config';
+export const EMBED_MICROPHONE_ATTRIBUTE = 'data-highlite-microphone';
 
 /**
  * Embed metadata is public: it is returned to unauthenticated browsers for the
@@ -121,6 +122,7 @@ export function createEmbedSnippet(
   publicKey: string,
   uploadEndpoint: string,
   installToken: string,
+  options: { microphone?: boolean } = {},
 ): string {
   const origin = normalizePortalOrigin(portalOrigin);
   const key = publicKey.trim();
@@ -140,7 +142,8 @@ export function createEmbedSnippet(
   }
 
   const src = `${origin}${EMBED_SCRIPT_PATH}`;
-  return `<script defer src="${escapeEmbedSnippetAttribute(src)}" data-highlite-key="${escapeEmbedSnippetAttribute(key)}" ${EMBED_UPLOAD_ENDPOINT_ATTRIBUTE}="${escapeEmbedSnippetAttribute(upload.endpoint)}" ${EMBED_UPLOAD_TOKEN_ATTRIBUTE}="${escapeEmbedSnippetAttribute(token)}"></script>`;
+  const microphone = options.microphone === true ? ` ${EMBED_MICROPHONE_ATTRIBUTE}="true"` : '';
+  return `<script defer src="${escapeEmbedSnippetAttribute(src)}" data-highlite-key="${escapeEmbedSnippetAttribute(key)}" ${EMBED_UPLOAD_ENDPOINT_ATTRIBUTE}="${escapeEmbedSnippetAttribute(upload.endpoint)}" ${EMBED_UPLOAD_TOKEN_ATTRIBUTE}="${escapeEmbedSnippetAttribute(token)}"${microphone}></script>`;
 }
 
 export function buildEmbedConfigUrl(portalOrigin: string, publicKey: string): string {

@@ -7,7 +7,7 @@ export const EMBED_UPLOAD_STATUS_COPY = {
   title: 'Highlite upload',
   preparing: 'Preparing the raw source upload…',
   uploading: 'Uploading capture…',
-  queued: 'Queued.',
+  queued: 'Capture uploaded and queued.',
   failed: 'Could not upload the capture.',
   retry: 'Retry',
   dismiss: 'Dismiss',
@@ -340,9 +340,7 @@ const UPLOAD_STYLES = `
   box-shadow: 0 18px 50px rgba(32, 22, 28, 0.28);
 }
 .title { margin: 0 0 6px; font-size: 15px; font-weight: 700; line-height: 1.3; }
-.status { margin: 0; color: #6b5963; font-size: 13px; line-height: 1.5; }
-.status[data-tone='error'] { color: #b4232d; font-weight: 600; }
-.status[data-tone='success'] { color: #2f6b46; font-weight: 650; }
+.status { margin: 0; color: #b4232d; font-size: 13px; font-weight: 600; line-height: 1.5; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 button {
   min-height: 38px;
@@ -361,9 +359,7 @@ button:focus-visible { outline: 3px solid #a92261; outline-offset: 2px; }
 @media (prefers-color-scheme: dark) {
   :host { color: #f7efe8; }
   .panel { background: #1b1519; border-color: #43363e; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.62); }
-  .status { color: #c4b2bc; }
-  .status[data-tone='error'] { color: #ff7b81; }
-  .status[data-tone='success'] { color: #8ee0ad; }
+  .status { color: #ff7b81; }
   button { border-color: #43363e; color: #c4b2bc; }
   button:hover { background: rgba(255, 255, 255, 0.08); color: #f7efe8; }
 }
@@ -374,7 +370,7 @@ export interface EmbedUploadUi {
 }
 
 export function mountEmbedUploadUi(
-  controller: EmbedUploadController,
+  controller: EmbedUploadController & Pick<HighliteController, 'setLauncherFeedback'>,
   options: EmbedUploadFlowOptions & { doc?: Document },
 ): EmbedUploadUi {
   const doc = options.doc ?? document;
@@ -412,12 +408,16 @@ export function mountEmbedUploadUi(
   (doc.body ?? doc.documentElement).append(host);
 
   const render = (current: EmbedUploadState): void => {
-    host.hidden = !current.visible;
-    if (!current.visible) return;
+    if (current.phase === 'preparing' || current.phase === 'uploading') {
+      controller.setLauncherFeedback({ kind: 'busy', message: current.message });
+    } else if (current.phase === 'queued') {
+      controller.setLauncherFeedback({ kind: 'success', message: current.message });
+    } else {
+      controller.setLauncherFeedback(null);
+    }
+    host.hidden = current.phase !== 'failed';
+    if (host.hidden) return;
     status.textContent = current.message;
-    if (current.phase === 'failed') status.setAttribute('data-tone', 'error');
-    else if (current.phase === 'queued') status.setAttribute('data-tone', 'success');
-    else status.removeAttribute('data-tone');
     retryButton.hidden = !current.canRetry;
     dismissButton.hidden = !current.canDismiss;
   };
@@ -437,6 +437,7 @@ export function mountEmbedUploadUi(
       dismissButton.removeEventListener('click', onDismiss);
       unsubscribe();
       flow.destroy();
+      controller.setLauncherFeedback(null);
       host.remove();
     },
   };

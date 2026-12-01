@@ -798,9 +798,11 @@ local/relay modes.
   `data-highlite-relay-endpoint`, `data-highlite-relay-token`, browser compilation, or local
   save. Those are the **superseded plan**. A missing or invalid upload pair is a
   configuration failure; the runtime must not silently pick another path.
-- **Disclosure before recording.** Before capture starts, the embed must clearly tell the user
-  that **Stop & upload** ends capture and submits the source to the site's configured private
-  Convex storage. This is the only finish action; do not add a separate review or Send step.
+- **Disclosure before recording.** The notice above the Highlite launcher explains that the stop
+  icon (**Stop & upload**) ends capture and submits the source to the site's configured private
+  Convex storage. During upload, the launcher shows a spinner; once the source is queued, a
+  checkmark appears briefly before fading back to the normal button. This is the only finish
+  action; do not add a separate review or Send step.
 - **One attempt at deliberate Stop & upload.** The source uploads only when the user
   deliberately activates **Stop & upload**. Stopping otherwise, starting the capture, denying
   permission, cancelling the start, leaving the page, or lifecycle cancellation uploads
@@ -924,7 +926,10 @@ production-only rollout separately.
 
 The current portal embed defaults to floating UI, explicit user-started capture,
 permission-prompted frames, interactions on, form values off, an exact required upload
-endpoint/token, microphone off, and no relay. Microphone narration is opt-in only:
+endpoint/token, microphone off, and no relay. To opt in to microphone narration, select
+**Ask visitors for microphone access when they start recording** before copying the install
+snippet. This adds the microphone attribute shown below; replace the site's existing snippet
+to apply the change. Visitors can still skip or deny microphone access.
 
 ```html
 <script

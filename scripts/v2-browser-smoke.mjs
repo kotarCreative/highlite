@@ -260,6 +260,7 @@ const uploadState = {
   posts: [],
   other: [],
   failuresRemaining: 0,
+  holdResponse: null,
 };
 
 function corsHeaders(origin) {
@@ -334,6 +335,7 @@ const upload = createServer(async (request, response) => {
     origin,
     uploadId,
   });
+  await uploadState.holdResponse;
   if (uploadState.failuresRemaining > 0) {
     uploadState.failuresRemaining -= 1;
     response.writeHead(503, {
@@ -497,7 +499,6 @@ async function readUploadPanel(page) {
     return {
       title: shadow.querySelector('.title')?.textContent?.trim() ?? '',
       status: shadow.querySelector('.status')?.textContent?.trim() ?? '',
-      tone: shadow.querySelector('.status')?.getAttribute('data-tone') ?? '',
       retry: buttons.some((button) => /retry/i.test(button.textContent ?? '') && !button.hidden),
       dismiss: buttons.some(
         (button) => /dismiss/i.test(button.textContent ?? '') && !button.hidden,
@@ -509,19 +510,22 @@ async function readUploadPanel(page) {
 async function captureUntilStop(page, state, postsBefore = 0) {
   const launcher = page.getByRole('button', { name: 'Open Highlite tools' });
   await launcher.waitFor({ state: 'visible', timeout: 30_000 });
+  const notice = page.getByText(/The stop icon \(Stop & upload\) ends recording/);
+  assert.ok(await notice.isVisible(), 'The upload disclosure must be visible before capture.');
+  assert.match(await notice.textContent(), /sends it to this site's private storage/i);
   await launcher.click();
-  const disclosure = await page
-    .getByRole('region', { name: 'Highlite session toolbar' })
-    .textContent();
-  assert.match(
-    disclosure ?? '',
-    /Stop & upload sends them to this site's configured private storage/i,
-  );
-  assert.match(disclosure ?? '', /Nothing uploads while recording/i);
-  await page.getByRole('button', { name: 'Start Highlite' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Highlite session', exact: true });
+  assert.doesNotMatch(await dialog.textContent(), /Stop & upload|private storage/i);
+  const box = await dialog.boundingBox();
+  const viewport = page.viewportSize();
+  assert.ok(box && viewport && Math.abs(box.x + box.width / 2 - viewport.width / 2) < 2);
+  assert.ok(Math.abs(box.y + box.height / 2 - viewport.height / 2) < 2);
+  await dialog.getByRole('button', { name: 'Start Highlite' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await launcher.isVisible(), false, 'The corner launcher hides during capture.');
 
-  const share = page.getByRole('button', { name: 'Share this tab' });
-  if (await share.isVisible().catch(() => false)) await share.click();
+  await page.getByRole('button', { name: 'Share this tab' }).click();
+  assert.equal(await page.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
   const mark = page.getByRole('button', { name: 'Mark a moment in Highlite' });
   await mark.waitFor({ state: 'visible', timeout: 30_000 });
 
@@ -544,17 +548,17 @@ async function captureUntilStop(page, state, postsBefore = 0) {
     postsBefore,
     'Recording must not upload anything before Stop & upload.',
   );
-  assert.equal(
-    await page.getByRole('button', { name: 'Stop & upload' }).count(),
-    1,
-    'The finish control must be visibly and accessibly named Stop & upload.',
-  );
+  const stop = page.getByRole('button', { name: 'Stop & upload' });
+  assert.ok(await stop.isEnabled(), 'The icon-only finish control needs an accessible name.');
+  assert.equal(await stop.textContent(), '', 'The finish control should have no visible text.');
+  assert.equal(await stop.locator('svg').count(), 1);
 }
 
-async function openUploadPanel(page) {
-  const host = page.locator('[data-highlite-embed-upload]');
-  await host.waitFor({ state: 'visible', timeout: 120_000 });
-  return host;
+async function expectUploadCheckmark(page) {
+  await page.locator('.launcher[data-feedback="success"]').waitFor({ state: 'visible' });
+  assert.match(await page.locator('.launcher-feedback').textContent(), /uploaded and queued/i);
+  assert.equal(await page.locator('[data-highlite-embed-upload]').isVisible(), false);
+  assert.ok(await page.getByRole('button', { name: 'Open Highlite tools' }).isEnabled());
 }
 
 async function assertLoopbackOnly(state) {
@@ -672,8 +676,13 @@ try {
     window.requestAnimationFrame(draw);
 
     const stream = canvas.captureStream(5);
-    window.__v2Smoke = { displayCalls: 0 };
+    window.__v2Smoke = { displayCalls: 0, microphoneCalls: 0 };
     const mediaDevices = navigator.mediaDevices;
+    const getUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
+    mediaDevices.getUserMedia = (constraints) => {
+      window.__v2Smoke.microphoneCalls += 1;
+      return getUserMedia(constraints);
+    };
     try {
       Object.defineProperty(mediaDevices, 'getDisplayMedia', {
         configurable: true,
@@ -714,12 +723,38 @@ try {
     (response) => response.url() === uploadEndpoint && response.request().method() === 'POST',
     { timeout: 120_000 },
   );
-  await page.getByRole('button', { name: 'Stop & upload' }).click();
+  const { promise: holdResponse, resolve: releaseResponse } = Promise.withResolvers();
+  uploadState.holdResponse = holdResponse;
+  try {
+    await page.getByRole('button', { name: 'Stop & upload' }).click();
+    const busy = page.locator('.launcher[data-feedback="busy"]');
+    await busy.waitFor({ state: 'visible' });
+    assert.equal(await busy.isEnabled(), false);
+    assert.equal(await page.locator('[data-highlite-embed-upload]').isVisible(), false);
+    await page.waitForFunction(() => {
+      const spinner = document
+        .querySelector('[data-highlite-root]')
+        ?.shadowRoot?.querySelector('.launcher-spinner');
+      return spinner && getComputedStyle(spinner).opacity === '1';
+    });
+  } finally {
+    releaseResponse();
+    uploadState.holdResponse = null;
+  }
   const response = await responsePromise;
-  await openUploadPanel(page);
+  await expectUploadCheckmark(page);
   await page.waitForFunction(() => {
-    const shadow = document.querySelector('[data-highlite-embed-upload]')?.shadowRoot;
-    return /queued/i.test(shadow?.querySelector('.status')?.textContent ?? '');
+    const checkmark = document
+      .querySelector('[data-highlite-root]')
+      ?.shadowRoot?.querySelector('.launcher-check');
+    return checkmark && getComputedStyle(checkmark).opacity === '1';
+  });
+  await page.screenshot({ path: join(runDir, 'stop-and-upload-queued.png') });
+  await page.waitForFunction(() => {
+    const label = document
+      .querySelector('[data-highlite-root]')
+      ?.shadowRoot?.querySelector('.launcher-label');
+    return label && getComputedStyle(label).opacity === '1';
   });
 
   assert.ok(
@@ -778,14 +813,6 @@ try {
   assert.deepEqual(Object.keys(payload).sort(), ['sessionId', 'status']);
   assert.equal(payload.status, 'queued');
   assert.equal(payload.sessionId, sessionId);
-
-  const panel = await readUploadPanel(page);
-  assert.equal(panel.title, 'Highlite upload');
-  assert.match(panel.status, /^Queued\.$/i);
-  assert.equal(panel.tone, 'success');
-  assert.equal(panel.retry, false, 'A queued upload must not offer a retry.');
-  assert.equal(panel.dismiss, true);
-  await page.screenshot({ path: join(runDir, 'stop-and-upload-queued.png') });
 
   const entries = zipEntries(uploaded.body);
   const names = [...entries.keys()];
@@ -891,7 +918,8 @@ try {
     });
     const failedPanel = await readUploadPanel(retryPage);
     assert.equal(failedPanel.retry, true, 'A failed automatic upload must offer Retry.');
-    assert.equal(failedPanel.tone, 'error');
+    assert.ok(await retryPage.locator('[data-highlite-embed-upload]').isVisible());
+    assert.equal(await retryPage.locator('.launcher[data-feedback]').count(), 0);
     const firstUploadId = uploadState.posts.at(-1)?.uploadId;
     const firstMetadataHeader = uploadState.posts.at(-1)?.metadataHeader;
     assert.ok(firstMetadataHeader, 'The failed attempt must still carry the stop-time labels.');
@@ -905,10 +933,7 @@ try {
     );
     await retryPage.getByRole('button', { name: 'Retry' }).click();
     await secondAttempt;
-    await retryPage.waitForFunction(() => {
-      const shadow = document.querySelector('[data-highlite-embed-upload]')?.shadowRoot;
-      return /queued/i.test(shadow?.querySelector('.status')?.textContent ?? '');
-    });
+    await expectUploadCheckmark(retryPage);
 
     const retryPosts = uploadState.posts.slice(retryBaseline);
     assert.equal(
@@ -949,9 +974,11 @@ try {
     await micPage.getByRole('button', { name: 'Start Highlite' }).click();
     const allowMicrophone = micPage.getByRole('button', { name: 'Allow microphone' });
     await allowMicrophone.waitFor({ state: 'visible', timeout: 30_000 });
+    assert.equal(await micPage.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
     await allowMicrophone.click();
     const micShare = micPage.getByRole('button', { name: 'Share this tab' });
     await micShare.waitFor({ state: 'visible', timeout: 30_000 });
+    assert.equal(await micPage.evaluate(() => window.__v2Smoke.microphoneCalls), 1);
     await micShare.click();
     const micMark = micPage.getByRole('button', { name: 'Mark a moment in Highlite' });
     await micMark.waitFor({ state: 'visible', timeout: 30_000 });
@@ -964,10 +991,8 @@ try {
     );
     await micPage.getByRole('button', { name: 'Stop & upload' }).click();
     await micResponse;
-    await micPage.waitForFunction(() => {
-      const shadow = document.querySelector('[data-highlite-embed-upload]')?.shadowRoot;
-      return /queued/i.test(shadow?.querySelector('.status')?.textContent ?? '');
-    });
+    await expectUploadCheckmark(micPage);
+    assert.equal(await micPage.getByRole('dialog', { name: 'Highlite session' }).count(), 0);
 
     assert.equal(
       uploadState.posts.length,
@@ -1006,6 +1031,12 @@ try {
   const cancelState = instrumentPage(cancelPage);
   try {
     await cancelPage.goto(`${portalBase}/cancel-capture`, { waitUntil: 'load' });
+    await cancelPage.getByRole('button', { name: 'Open Highlite tools' }).click();
+    const startDialog = cancelPage.getByRole('dialog', { name: 'Highlite session', exact: true });
+    await startDialog.waitFor({ state: 'visible' });
+    await cancelPage.keyboard.press('Escape');
+    await startDialog.waitFor({ state: 'hidden' });
+    assert.equal(await cancelPage.evaluate(() => window.__v2Smoke.displayCalls), 0);
     await cancelPage.getByRole('button', { name: 'Open Highlite tools' }).click();
     await cancelPage.getByRole('button', { name: 'Start Highlite' }).click();
     const cancelButton = cancelPage.getByRole('button', {

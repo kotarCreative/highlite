@@ -35,6 +35,7 @@ import { InteractionRecorder, type CoalescedTextEdit } from './interaction-recor
 import { MetadataWriter } from './metadata';
 import {
   CaptureToolbar,
+  type LauncherFeedback,
   type PermissionDecision,
   type PermissionRequest,
   type ToolbarUiCopy,
@@ -42,7 +43,7 @@ import {
 
 export { MetadataValidationError, decodeMetadataValue } from './metadata';
 export type { ContinuousVideoProvider } from './frame-provider';
-export type { ToolbarUiCopy } from './toolbar';
+export type { LauncherFeedback, ToolbarUiCopy } from './toolbar';
 
 export type {
   Annotation,
@@ -64,6 +65,8 @@ export interface HighliteOptions {
   mount?: HTMLElement;
   ui?: 'floating' | 'headless';
   zIndex?: number;
+  /** Open a centered start dialog instead of a panel above the floating launcher. */
+  launchDialog?: boolean;
   /** Optional host copy for the floating launch panel and finish control. */
   uiCopy?: ToolbarUiCopy;
   capture?: {
@@ -243,6 +246,8 @@ export interface HighliteController {
    * store-only ZIP, sends one identified request, and validates a queued response.
    */
   uploadRaw(options: RawCaptureUploadOptions): Promise<RawCaptureUploadResult>;
+  /** Show activity or brief success feedback on the floating launcher, without opening a panel. */
+  setLauncherFeedback(feedback: LauncherFeedback): void;
   destroy(): Promise<void>;
 }
 
@@ -549,6 +554,7 @@ class Highlite implements HighliteController {
       const mount = options.mount ?? document.body;
       this.#toolbar = new CaptureToolbar(mount, {
         zIndex: options.zIndex ?? 2147483000,
+        launchDialog: options.launchDialog === true,
         ...(options.uiCopy ? { uiCopy: options.uiCopy } : {}),
         onStart: () => void this.start().catch((error: unknown) => this.#reportError(error)),
         onMark: () => void this.mark().catch((error: unknown) => this.#reportError(error)),
@@ -1088,6 +1094,10 @@ class Highlite implements HighliteController {
     for (const [path, blob] of Object.entries(bundle.files)) zip.file(path, blob);
     for (const [name, blob] of extras) zip.file(name, blob);
     return zip.generateAsync({ type: 'blob', compression });
+  }
+
+  setLauncherFeedback(feedback: LauncherFeedback): void {
+    this.#toolbar?.setLauncherFeedback(feedback);
   }
 
   async destroy(): Promise<void> {

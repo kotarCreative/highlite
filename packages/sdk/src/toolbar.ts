@@ -33,14 +33,19 @@ export type PermissionDecision = 'granted' | 'skipped';
 export interface ToolbarUiCopy {
   /** Accessible and visible label for the start control; defaults to `Start Highlite`. */
   startLabel?: string;
-  /** Visible and accessible label for the finish control; defaults to `Stop Highlite`. */
+  /** Accessible name and tooltip for the finish icon; defaults to `Stop Highlite`. */
   stopLabel?: string;
   /** Pre-start disclosure text; defaults to the generic screen/microphone notice. */
   disclosure?: string;
+  /** Optional pre-start notice displayed above the launcher, outside the start dialog. */
+  launcherDisclosure?: string;
 }
+
+export type LauncherFeedback = { kind: 'busy' | 'success'; message: string } | null;
 
 export interface ToolbarOptions {
   zIndex: number;
+  launchDialog?: boolean;
   uiCopy?: ToolbarUiCopy;
   onStart: () => void;
   onMark: () => void;
@@ -86,9 +91,26 @@ const styles = `
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 button, select { font: inherit; }
-.toolbar { position: fixed; right: 20px; bottom: 20px; width: min(340px, calc(100vw - 32px)); pointer-events: auto; }
-.launcher { margin-left: auto; display: block; border: 1px solid var(--hl-action-ink); border-radius: 999px; padding: 12px 16px; color: var(--hl-action-ink); background: var(--hl-action); box-shadow: 2px 2px 0 var(--hl-action-ink), 0 8px 28px #30232d2e; font-weight: 700; cursor: pointer; }
+.toolbar { position: fixed; right: 20px; bottom: 20px; width: min(340px, calc(100vw - 32px)); }
+.launcher, .panel { pointer-events: auto; }
+.launcher { margin-left: auto; display: grid; place-items: center; border: 1px solid var(--hl-action-ink); border-radius: 999px; padding: 12px 16px; color: var(--hl-action-ink); background: var(--hl-action); box-shadow: 2px 2px 0 var(--hl-action-ink), 0 8px 28px #30232d2e; font-weight: 700; cursor: pointer; }
 .launcher:hover { background: var(--hl-action-hover); }
+.launcher[aria-disabled='true'] { cursor: progress; }
+.launcher > span { grid-area: 1 / 1; }
+.launcher-label, .launcher-indicator { transition: opacity .2s ease, scale .2s ease; }
+.launcher-indicator { width: 16px; height: 16px; opacity: 0; scale: .8; }
+.launcher[data-feedback] .launcher-label { opacity: 0; scale: .8; }
+.launcher[data-feedback='busy'] .launcher-spinner, .launcher[data-feedback='success'] .launcher-check { opacity: 1; scale: 1; }
+.launcher-spinner { border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; }
+.launcher[data-feedback='busy'] .launcher-spinner { animation: highlite-spin .75s linear infinite; }
+.launcher-check svg { display: block; width: 100%; height: 100%; stroke-width: 2.5; }
+@keyframes highlite-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .launcher-label, .launcher-indicator { transition: none; }
+  .launcher[data-feedback='busy'] .launcher-spinner { animation: none; }
+}
+.launcher-disclosure { margin: 0 0 8px auto; width: fit-content; max-width: 100%; padding: 5px 8px; border-radius: 6px; background: var(--hl-surface); color: var(--hl-ink); text-align: right; font-size: 11px; }
+.launcher-feedback { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .launcher:focus-visible, button:focus-visible, select:focus-visible { outline: 3px solid var(--hl-primary); outline-offset: 2px; }
 .panel { margin-bottom: 10px; padding: 14px; border: 1px solid var(--hl-line); border-radius: 16px; background: var(--hl-surface); box-shadow: 0 12px 36px #30232d24; }
 .panel[hidden] { display: none; }
@@ -127,32 +149,35 @@ canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events:
 .stop:disabled:hover { background: var(--hl-danger-surface); }
 .tool[aria-pressed='true'] { background: var(--hl-highlight-yellow); color: var(--hl-action-ink); box-shadow: inset 0 1px 0 #ffffff66; }
 .tool:focus-visible, .discard:focus-visible, .mark:focus-visible, .stop:focus-visible { outline: 3px solid var(--hl-primary); outline-offset: 2px; }
-.tool::after, .discard::after { content: attr(data-tooltip); position: absolute; left: 50%; bottom: calc(100% + 9px); z-index: 2; padding: 5px 9px; border: 1px solid var(--hl-line); border-radius: 7px; background: var(--hl-tooltip-background); box-shadow: 0 6px 18px #20161c4d; color: var(--hl-tooltip-ink); font-size: 11px; font-weight: 600; line-height: 1.3; letter-spacing: 0; text-transform: none; white-space: nowrap; opacity: 0; visibility: hidden; transform: translate(-50%, 2px); transition: opacity .12s ease, transform .12s ease, visibility .12s; pointer-events: none; }
-.tool:hover::after, .tool:focus-visible::after, .discard:hover::after, .discard:focus-visible::after { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+.tool::after, .discard::after, .stop::after { content: attr(data-tooltip); position: absolute; left: 50%; bottom: calc(100% + 9px); z-index: 2; padding: 5px 9px; border: 1px solid var(--hl-line); border-radius: 7px; background: var(--hl-tooltip-background); box-shadow: 0 6px 18px #20161c4d; color: var(--hl-tooltip-ink); font-size: 11px; font-weight: 600; line-height: 1.3; letter-spacing: 0; text-transform: none; white-space: nowrap; opacity: 0; visibility: hidden; transform: translate(-50%, 2px); transition: opacity .12s ease, transform .12s ease, visibility .12s; pointer-events: none; }
+.tool:hover::after, .tool:focus-visible::after, .discard:hover::after, .discard:focus-visible::after, .stop:hover::after, .stop:focus-visible::after { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+.stop::after { left: auto; right: 0; transform: translateY(2px); }
+.stop:hover::after, .stop:focus-visible::after { transform: none; }
 .tools > .tool:first-child::after { left: 0; transform: translate(0, 2px); }
 .tools > .tool:first-child:hover::after, .tools > .tool:first-child:focus-visible::after { transform: translate(0, 0); }
 .separator { width: 1px; height: 24px; margin: 0 4px; background: var(--hl-dock-line); }
 .mark { display: inline-flex; height: 38px; align-items: center; gap: 7px; padding: 0 13px; border: 0; border-radius: 10px; background: var(--hl-highlight-orange); color: var(--hl-action-ink); font-size: 12px; font-weight: 600; cursor: pointer; }
 .mark svg { width: 16px; height: 16px; }
 .mark:hover { background: var(--hl-highlight-orange-hover); }
-.stop { display: inline-flex; height: 38px; align-items: center; gap: 8px; padding: 0 16px 0 13px; border: 0; border-radius: 10px; background: var(--hl-danger-surface); color: var(--hl-danger-ink); font-size: 13px; font-weight: 700; cursor: pointer; box-shadow: inset 0 1px 0 #ffffff2e; }
-.stop svg { width: 16px; height: 16px; }
+.stop { position: relative; display: grid; width: 38px; height: 38px; place-items: center; padding: 0; border: 0; border-radius: 10px; background: var(--hl-danger-surface); color: var(--hl-danger-ink); cursor: pointer; box-shadow: inset 0 1px 0 #ffffff2e; }
+.stop svg { width: 24px; height: 24px; }
 .stop:hover { background: var(--hl-danger-surface-hover); }
 @media (max-width: 560px) {
   .dock { bottom: 16px; }
   .dock-bar { gap: 4px; padding: 6px; }
   .rec { padding: 0 4px; }
   .rec span, .mark span { display: none; }
-  .tool, .discard, .mark { width: 32px; height: 32px; }
+  .tool, .discard, .mark, .stop { width: 32px; height: 32px; }
   .mark { justify-content: center; padding: 0; }
   .separator { margin: 0 2px; }
-  .stop { height: 32px; padding: 0 12px; }
   .dock-status { font-size: 11px; }
 }
 .backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--hl-overlay); pointer-events: auto; }
 .backdrop[hidden] { display: none; }
 .modal { position: relative; width: min(430px, 100%); padding: 20px; border: 1px solid var(--hl-line); border-radius: 16px; background: var(--hl-surface); box-shadow: 0 24px 64px #20161c55; color: var(--hl-ink); }
 .modal h2 { margin: 0 0 6px; padding-right: 30px; font-size: 18px; line-height: 1.25; }
+.launch-dialog { position: fixed; inset: 0; margin: auto; width: min(430px, calc(100% - 40px)); max-height: calc(100% - 40px); pointer-events: auto; }
+.launch-dialog::backdrop { background: var(--hl-overlay); pointer-events: auto; }
 .step { margin: 0 0 5px; padding-right: 30px; color: var(--hl-primary); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .close { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; padding: 0; background: transparent; color: var(--hl-muted); font-size: 20px; line-height: 1; cursor: pointer; }
 .close:hover { background: var(--hl-neutral-soft); color: var(--hl-ink); }
@@ -237,8 +262,10 @@ function iconSvg(body: string): string {
 export class CaptureToolbar {
   readonly #host: HTMLDivElement;
   readonly #root: ShadowRoot;
-  readonly #panel: HTMLDivElement;
+  readonly #panel: HTMLDivElement | HTMLDialogElement;
   readonly #launcher: HTMLButtonElement;
+  readonly #launcherDisclosure?: HTMLParagraphElement;
+  readonly #launcherFeedback: HTMLSpanElement;
   readonly #status: HTMLDivElement;
   readonly #dock: HTMLDivElement;
   readonly #dockStatus: HTMLDivElement;
@@ -271,6 +298,7 @@ export class CaptureToolbar {
   #fadeTimer: number | undefined;
   #fadeFrame: number | undefined;
   #statusTimer: number | undefined;
+  #launcherTimer: number | undefined;
   #drawing = false;
   #annotating = false;
   #recording = false;
@@ -300,17 +328,12 @@ export class CaptureToolbar {
     if (!context) throw new Error('Canvas is unavailable; annotations cannot be drawn.');
     this.#context = context;
 
-    this.#panel = document.createElement('div');
-    this.#panel.className = 'panel';
-    this.#panel.hidden = true;
-    this.#panel.setAttribute('role', 'region');
-    this.#panel.setAttribute('aria-label', 'Highlite session toolbar');
-
-    const heading = document.createElement('div');
-    heading.className = 'heading';
-    const title = document.createElement('strong');
+    const panel = options.launchDialog
+      ? document.createElement('dialog')
+      : document.createElement('div');
+    this.#panel = panel;
+    const title = document.createElement(options.launchDialog ? 'h2' : 'strong');
     title.textContent = 'Highlite session';
-    heading.append(title);
 
     this.#status = document.createElement('div');
     this.#status.className = 'status';
@@ -333,8 +356,31 @@ export class CaptureToolbar {
     );
     primaryRow.append(this.#recordButton);
 
-    this.#panel.id = 'highlite-capture-panel';
-    this.#panel.append(heading, this.#status, disclosure, primaryRow);
+    panel.id = 'highlite-capture-panel';
+    if (panel instanceof HTMLDialogElement) {
+      panel.className = 'modal launch-dialog';
+      title.id = 'highlite-launch-title';
+      disclosure.id = 'highlite-launch-disclosure';
+      disclosure.className = 'description';
+      panel.setAttribute('aria-labelledby', title.id);
+      panel.setAttribute('aria-describedby', disclosure.id);
+      const cancel = this.#button('Cancel', 'Cancel starting Highlite');
+      cancel.addEventListener('click', () => this.#setPanelOpen(false));
+      primaryRow.append(cancel);
+      panel.append(title, disclosure, primaryRow);
+      panel.addEventListener('close', () => {
+        this.#launcher.setAttribute('aria-expanded', String(panel.open));
+      });
+    } else {
+      panel.className = 'panel';
+      panel.hidden = true;
+      panel.setAttribute('role', 'region');
+      panel.setAttribute('aria-label', 'Highlite session toolbar');
+      const heading = document.createElement('div');
+      heading.className = 'heading';
+      heading.append(title);
+      panel.append(heading, this.#status, disclosure, primaryRow);
+    }
 
     const toolbar = document.createElement('div');
     toolbar.className = 'toolbar';
@@ -342,9 +388,26 @@ export class CaptureToolbar {
     this.#launcher.className = 'launcher';
     this.#launcher.setAttribute('aria-expanded', 'false');
     this.#launcher.setAttribute('aria-controls', 'highlite-capture-panel');
-    this.#launcher.addEventListener('click', () => this.#setPanelOpen(this.#panel.hidden));
+    if (options.launchDialog) this.#launcher.setAttribute('aria-haspopup', 'dialog');
+    this.#launcher.innerHTML = `<span class="launcher-label">Highlite</span><span class="launcher-indicator launcher-spinner" aria-hidden="true"></span><span class="launcher-indicator launcher-check" aria-hidden="true">${iconSvg('<path d="m5 12 4 4L19 6"/>')}</span>`;
+    this.#launcher.addEventListener('click', () => {
+      if (this.#launcher.getAttribute('aria-disabled') === 'true') return;
+      this.#setPanelOpen(panel instanceof HTMLDialogElement || panel.hidden);
+    });
 
-    toolbar.append(this.#panel, this.#launcher);
+    this.#launcherFeedback = document.createElement('span');
+    this.#launcherFeedback.className = 'launcher-feedback';
+    this.#launcherFeedback.setAttribute('role', 'status');
+    toolbar.append(this.#panel, this.#launcherFeedback);
+    if (options.uiCopy?.launcherDisclosure) {
+      this.#launcherDisclosure = document.createElement('p');
+      this.#launcherDisclosure.id = 'highlite-launcher-disclosure';
+      this.#launcherDisclosure.className = 'launcher-disclosure';
+      this.#launcherDisclosure.textContent = options.uiCopy.launcherDisclosure;
+      this.#launcher.setAttribute('aria-describedby', this.#launcherDisclosure.id);
+      toolbar.append(this.#launcherDisclosure);
+    }
+    toolbar.append(this.#launcher);
     this.#root.append(toolbar);
 
     this.#dock = document.createElement('div');
@@ -404,16 +467,8 @@ export class CaptureToolbar {
     this.#cancelButton.innerHTML = iconSvg(ICON_TRASH);
 
     const stopLabel = options.uiCopy?.stopLabel ?? 'Stop Highlite';
-    this.#stopButton = document.createElement('button');
-    this.#stopButton.type = 'button';
+    this.#stopButton = this.#iconButton(stopLabel, ICON_STOP, `${stopLabel} (Ctrl+S)`, 'Control+S');
     this.#stopButton.className = 'stop';
-    this.#stopButton.setAttribute('aria-label', stopLabel);
-    this.#stopButton.setAttribute('aria-keyshortcuts', 'Control+S');
-    this.#stopButton.title = `${stopLabel} (Ctrl+S)`;
-    this.#stopButton.innerHTML = iconSvg(ICON_STOP);
-    const stopText = document.createElement('span');
-    stopText.textContent = stopLabel;
-    this.#stopButton.append(stopText);
 
     dockBar.append(
       this.#dockLabel,
@@ -532,6 +587,21 @@ export class CaptureToolbar {
     this.#setDockStatus(message);
   }
 
+  setLauncherFeedback(feedback: LauncherFeedback): void {
+    if (this.#disposed) return;
+    window.clearTimeout(this.#launcherTimer);
+    this.#launcherTimer = undefined;
+    if (feedback) this.#launcher.dataset.feedback = feedback.kind;
+    else delete this.#launcher.dataset.feedback;
+    if (feedback?.kind === 'busy') this.#launcher.setAttribute('aria-disabled', 'true');
+    else this.#launcher.removeAttribute('aria-disabled');
+    this.#launcherFeedback.textContent = feedback?.message ?? '';
+    this.#syncLauncherDisclosure();
+    if (feedback?.kind === 'success') {
+      this.#launcherTimer = window.setTimeout(() => this.setLauncherFeedback(null), 1_500);
+    }
+  }
+
   #setDockStatus(message: string): void {
     if (this.#statusTimer !== undefined) {
       window.clearTimeout(this.#statusTimer);
@@ -598,6 +668,7 @@ export class CaptureToolbar {
     this.#recording = false;
     this.#setPanelOpen(false);
     this.#launcher.hidden = true;
+    this.setLauncherFeedback(null);
     this.#dock.hidden = false;
     this.#dockLabel.classList.add('is-starting');
     this.#dockLabelText.textContent = 'Starting';
@@ -615,8 +686,7 @@ export class CaptureToolbar {
     this.#dock.hidden = !recording;
     if (!recording) {
       this.#setAnnotating(false);
-      this.#setPanelOpen(true);
-      this.#launcher.hidden = false;
+      this.#restoreLauncher();
       return;
     }
     this.#setPanelOpen(false);
@@ -636,8 +706,7 @@ export class CaptureToolbar {
     this.#recording = false;
     this.#setAnnotating(false);
     this.#dock.hidden = true;
-    this.#launcher.hidden = false;
-    this.#setPanelOpen(true);
+    this.#restoreLauncher();
     this.setStatus('Finishing audio and assembling the Highlite bundle…');
   }
 
@@ -646,8 +715,7 @@ export class CaptureToolbar {
     this.#recording = false;
     this.#setAnnotating(false);
     this.#dock.hidden = true;
-    this.#launcher.hidden = false;
-    this.#setPanelOpen(true);
+    this.#restoreLauncher();
     this.setStatus('Highlite session ready.');
   }
 
@@ -657,8 +725,7 @@ export class CaptureToolbar {
     this.#dismissDiscard(false);
     this.#setAnnotating(false);
     this.#dock.hidden = true;
-    this.#launcher.hidden = false;
-    this.#setPanelOpen(true);
+    this.#restoreLauncher();
     this.setStatus('Highlite session discarded. No bundle was created.');
   }
 
@@ -680,6 +747,7 @@ export class CaptureToolbar {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#cancelFade();
+    window.clearTimeout(this.#launcherTimer);
     if (this.#statusTimer !== undefined) {
       window.clearTimeout(this.#statusTimer);
       this.#statusTimer = undefined;
@@ -719,8 +787,26 @@ export class CaptureToolbar {
   }
 
   #setPanelOpen(open: boolean): void {
-    this.#panel.hidden = !open;
+    if (this.#panel instanceof HTMLDialogElement) {
+      if (open && !this.#panel.open) this.#panel.showModal();
+      else if (!open && this.#panel.open) this.#panel.close();
+    } else {
+      this.#panel.hidden = !open;
+    }
     this.#launcher.setAttribute('aria-expanded', String(open));
+  }
+
+  #restoreLauncher(): void {
+    this.#launcher.hidden = false;
+    this.#syncLauncherDisclosure();
+    // The centered start dialog only opens in response to the launcher.
+    if (!(this.#panel instanceof HTMLDialogElement)) this.#setPanelOpen(true);
+  }
+
+  #syncLauncherDisclosure(): void {
+    if (this.#launcherDisclosure) {
+      this.#launcherDisclosure.hidden = this.#launcher.hidden || !!this.#launcher.dataset.feedback;
+    }
   }
 
   #bindControls(): void {

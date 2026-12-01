@@ -38,6 +38,8 @@ describe('EmbedSnippet', () => {
     expect(markup).toContain(`data-highlite-upload-token=&quot;${TOKEN}&quot;`);
     expect(markup).toContain('Ready to paste');
     expect(markup).toContain('Copy snippet');
+    expect(markup).toContain('Ask visitors for microphone access when they start recording');
+    expect(markup).not.toContain('data-highlite-microphone');
     expect(markup).toContain('already carries this site’s upload capability');
     expect(markup).toContain('Copy it as-is');
     expect(markup).not.toContain('REPLACE_WITH_YOUR_INGEST_TOKEN');

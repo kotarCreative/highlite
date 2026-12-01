@@ -1,5 +1,6 @@
 import type { HighliteController, HighliteOptions, Processor, RelayOptions } from '@highlite/sdk';
 import {
+  EMBED_MICROPHONE_ATTRIBUTE,
   buildEmbedConfigUrl,
   isSupportedPortalOrigin,
   isValidEmbedPublicKey,
@@ -9,7 +10,6 @@ import {
   type EmbedConfig,
 } from './embed';
 
-export const EMBED_MICROPHONE_ATTRIBUTE = 'data-highlite-microphone';
 export const EMBED_CONFIG_TIMEOUT_MS = 8_000;
 export const EMBED_CONFIG_MAX_ATTEMPTS = 3;
 
