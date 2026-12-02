@@ -45,7 +45,17 @@ to the Worker. The legacy relay is not in this path.
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
 
-## Last verified release — 2026-12-01
+## Recording origin update — 2026-12-02
+
+- **Worker:** `3d1b0464-884b-44ac-8272-bc6313b923e4` at 100%. Updated only
+  `HIGHLITE_CAPTURE_ARTIFACT_ORIGIN` to match Homebox's current Quick Tunnel. The previous
+  version is `5c34429f-4f9e-4570-80d6-605ef9586ee5`; it points at the previous tunnel and is
+  not a recording-service recovery target. No code, token, or organization pin changed.
+- `/sessions` returned 200. The tunnel reached the processor and returned the expected 404
+  for an authenticated request with a synthetic, nonexistent recording ID. An authenticated
+  portal playback was not verified.
+
+## Last verified code release — 2026-12-01
 
 - **Worker:** `5c34429f-4f9e-4570-80d6-605ef9586ee5` (`portal integrations framework db64ce1`) at 100%.
   The previous version for rollback is `d3ee6b84-4bbf-4f0e-bd02-2c34c768fc6b`. `/sessions` and
