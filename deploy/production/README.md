@@ -45,6 +45,20 @@ to the Worker. The legacy relay is not in this path.
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
 
+## Profile menu release — 2026-12-02
+
+- **Worker:** `44e87c42-a971-475a-8c9f-c62ca2de442c` at 100%, built from `2ca0c03`. The previous
+  version for rollback is `3d1b0464-884b-44ac-8272-bc6313b923e4`. This moved Integrations,
+  Admin, Team, account details, and sign out into a top-right profile menu, removed the primary
+  nav links, and made the Highlite wordmark link to `/sessions`.
+- `/sessions`, `/integrations`, and the new client chunk `/assets/workspace-app-DA8xrEyr.js`
+  returned 200; `/` redirected to `/sessions` with a 307. The live `/embed/v2.js` still matched
+  SHA-256 `e5affc64c3409813fb11f5bbd58fa9d98c3d6acd10d44fb48c6bff505230b24d`, and the verified
+  browser compiler WASM was reused rather than rebuilt.
+- The three `HIGHLITE_CAPTURE_ARTIFACT_*` reader secrets were preserved; no Worker secret,
+  binding, domain, Convex deployment, processor, or capture path changed. The signed-in profile
+  menu and sign-out were not exercised in a browser.
+
 ## Recording origin update — 2026-12-02
 
 - **Worker:** `3d1b0464-884b-44ac-8272-bc6313b923e4` at 100%. Updated only
@@ -55,7 +69,7 @@ to the Worker. The legacy relay is not in this path.
   for an authenticated request with a synthetic, nonexistent recording ID. An authenticated
   portal playback was not verified.
 
-## Last verified code release — 2026-12-01
+## Previous verified code release — 2026-12-01
 
 - **Worker:** `5c34429f-4f9e-4570-80d6-605ef9586ee5` (`portal integrations framework db64ce1`) at 100%.
   The previous version for rollback is `d3ee6b84-4bbf-4f0e-bd02-2c34c768fc6b`. `/sessions` and
