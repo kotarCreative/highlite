@@ -101,7 +101,7 @@ pnpm --filter @highlite/portal exec convex env set --prod HIGHLITE_INTEGRATION_S
 
 ## Using the portal
 
-Open **Integrations** in the portal navigation as an owner or admin:
+Open **Integrations** from the profile menu in the portal header as an owner or admin:
 
 1. Choose a provider from the catalog.
 2. Enter a connection name, optional non-secret settings, and the credential.
