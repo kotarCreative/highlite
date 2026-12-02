@@ -47,24 +47,29 @@ to the Worker. The legacy relay is not in this path.
 
 ## Last verified release — 2026-12-01
 
-- **Worker:** `d3ee6b84-4bbf-4f0e-bd02-2c34c768fc6b` (`display-permission-fix`) at 100%.
-  The previous version for rollback is `969e0566-89ca-4c47-865b-c28d7b6c2ee5`.
-  `/sessions` returned 200 and live `/embed/v2.js` matched SHA-256
-  `e5affc64c3409813fb11f5bbd58fa9d98c3d6acd10d44fb48c6bff505230b24d`. The reader bindings
-  were preserved; no Convex deploy accompanied this change.
+- **Worker:** `5c34429f-4f9e-4570-80d6-605ef9586ee5` (`portal integrations framework db64ce1`) at 100%.
+  The previous version for rollback is `d3ee6b84-4bbf-4f0e-bd02-2c34c768fc6b`. `/sessions` and
+  `/integrations` returned 200; the live `/embed/v2.js` matched SHA-256
+  `e5affc64c3409813fb11f5bbd58fa9d98c3d6acd10d44fb48c6bff505230b24d`; the new
+  `/assets/integrations-CxAfuQX2.js` asset returned 200. The three
+  `HIGHLITE_CAPTURE_ARTIFACT_*` reader secrets were preserved; no Worker secret, domain, or
+  capture path changed.
+- **Convex:** production `useful-salamander-394` deployed commit `db64ce1`. This added the
+  `integrations` and `integrationSecrets` tables and the Integrations functions. The
+  server-only `HIGHLITE_INTEGRATION_SECRET_KEY` is set on the production deployment; its value
+  is not recorded here. No capture, relay, or processor configuration changed.
 - **Browser compiler:** unchanged WASM, SHA-256
-  `bf279cd0b04111994fa50cb35edb9ddee33e3e1d9bff0160a041d9a8613cc164`. For the JS-only fix,
-  the build reused this already verified asset; do not reuse it after compiler changes.
-- **Capture processor on Homebox:** `highlite-capture-processor` SHA-256
+  `bf279cd0b04111994fa50cb35edb9ddee33e3e1d9bff0160a041d9a8613cc164`. This was a portal-only
+  build, so the verified asset was reused; do not reuse it after compiler changes.
+- **Capture processor on Homebox:** unchanged by this rollout. `highlite-capture-processor` SHA-256
   `6991d5856c741e75b5427d1e0642c04d71708f2ac40dccb61c88855d0088acae` and the canonical
   `highlite-compiler` SHA-256 `290884c075e1f35eed2938708fa1c5deed3464a318d1eca99eae59644f4e8be3`.
-  The service is active with the previous transcription-mode line removed. Parakeet CLI SHA-256
+  The service remains active with the previous transcription-mode line removed. Parakeet CLI SHA-256
   `273d9a4695edb9fa930235e219bd6b254624bbf84a8062bb8d98498a615c3a0d`; model SHA-256 above.
-  A synthetic browser-format (Opus WebM) capture transcribed correctly through the installed
-  compiler and the service's exact ASR arguments. The tunnel was not restarted. The untagged
-  rollback copy from this rollout is off-repo; use the Worker version above for a Worker rollback,
-  and `~/.local/share/highlite-capture-backups/rollout-20261201T165143/` if a processor rollback
-  is needed.
+  The tunnel was not restarted. The untagged rollback copy from the earlier rollout is off-repo; use
+  the Worker version above for a Worker rollback, and
+  `~/.local/share/highlite-capture-backups/rollout-20261201T165143/` if a processor rollback is
+  needed.
 
 For Worker releases, load the public production pair from the repo root before building,
 not from `apps/portal/.env.local` (development):
