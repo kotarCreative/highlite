@@ -13,6 +13,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAcceptInvitationRouteImport } from './routes/_app/accept-invitation'
 import { Route as AppAdminRouteImport } from './routes/_app/admin'
+import { Route as AppIntegrationsRouteImport } from './routes/_app/integrations'
 import { Route as AppResetPasswordRouteImport } from './routes/_app/reset-password'
 import { Route as AppSessionsRouteImport } from './routes/_app/sessions'
 import { Route as AppSignInRouteImport } from './routes/_app/sign-in'
@@ -47,6 +48,11 @@ const AppAcceptInvitationRoute = AppAcceptInvitationRouteImport.update({
 const AppAdminRoute = AppAdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppIntegrationsRoute = AppIntegrationsRouteImport.update({
+  id: '/integrations',
+  path: '/integrations',
   getParentRoute: () => AppRoute,
 } as any)
 const AppResetPasswordRoute = AppResetPasswordRouteImport.update({
@@ -138,6 +144,7 @@ export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/accept-invitation': typeof AppAcceptInvitationRoute
   '/admin': typeof AppAdminRoute
+  '/integrations': typeof AppIntegrationsRoute
   '/reset-password': typeof AppResetPasswordRoute
   '/sessions': typeof AppSessionsRoute
   '/sign-in': typeof AppSignInRoute
@@ -158,6 +165,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/accept-invitation': typeof AppAcceptInvitationRoute
   '/admin': typeof AppAdminRoute
+  '/integrations': typeof AppIntegrationsRoute
   '/reset-password': typeof AppResetPasswordRoute
   '/sessions': typeof AppSessionsRoute
   '/sign-in': typeof AppSignInRoute
@@ -181,6 +189,7 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/_app/accept-invitation': typeof AppAcceptInvitationRoute
   '/_app/admin': typeof AppAdminRoute
+  '/_app/integrations': typeof AppIntegrationsRoute
   '/_app/reset-password': typeof AppResetPasswordRoute
   '/_app/sessions': typeof AppSessionsRoute
   '/_app/sign-in': typeof AppSignInRoute
@@ -205,6 +214,7 @@ export interface FileRouteTypes {
     | '/'
     | '/accept-invitation'
     | '/admin'
+    | '/integrations'
     | '/reset-password'
     | '/sessions'
     | '/sign-in'
@@ -225,6 +235,7 @@ export interface FileRouteTypes {
   to:
     | '/accept-invitation'
     | '/admin'
+    | '/integrations'
     | '/reset-password'
     | '/sessions'
     | '/sign-in'
@@ -247,6 +258,7 @@ export interface FileRouteTypes {
     | '/_app'
     | '/_app/accept-invitation'
     | '/_app/admin'
+    | '/_app/integrations'
     | '/_app/reset-password'
     | '/_app/sessions'
     | '/_app/sign-in'
@@ -302,6 +314,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin'
       preLoaderRoute: typeof AppAdminRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/integrations': {
+      id: '/_app/integrations'
+      path: '/integrations'
+      fullPath: '/integrations'
+      preLoaderRoute: typeof AppIntegrationsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/reset-password': {
@@ -422,6 +441,7 @@ declare module '@tanstack/react-router' {
 interface AppRouteChildren {
   AppAcceptInvitationRoute: typeof AppAcceptInvitationRoute
   AppAdminRoute: typeof AppAdminRoute
+  AppIntegrationsRoute: typeof AppIntegrationsRoute
   AppResetPasswordRoute: typeof AppResetPasswordRoute
   AppSessionsRoute: typeof AppSessionsRoute
   AppSignInRoute: typeof AppSignInRoute
@@ -436,6 +456,7 @@ interface AppRouteChildren {
 const AppRouteChildren: AppRouteChildren = {
   AppAcceptInvitationRoute: AppAcceptInvitationRoute,
   AppAdminRoute: AppAdminRoute,
+  AppIntegrationsRoute: AppIntegrationsRoute,
   AppResetPasswordRoute: AppResetPasswordRoute,
   AppSessionsRoute: AppSessionsRoute,
   AppSignInRoute: AppSignInRoute,

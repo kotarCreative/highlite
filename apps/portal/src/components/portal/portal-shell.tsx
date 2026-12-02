@@ -19,10 +19,15 @@ const navLinkClass =
 
 function PortalNav({ hasOrganization, isAdmin }: { hasOrganization: boolean; isAdmin: boolean }) {
   return (
-    <nav aria-label="Primary" className="flex items-center gap-1">
+    <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
       {hasOrganization ? (
         <Link to="/sessions" className={navLinkClass}>
           Sessions
+        </Link>
+      ) : null}
+      {isAdmin ? (
+        <Link to="/integrations" className={navLinkClass}>
+          Integrations
         </Link>
       ) : null}
       {isAdmin ? (

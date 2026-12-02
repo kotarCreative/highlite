@@ -9,7 +9,14 @@ export type AppErrorCode =
   | 'invalid_origin'
   | 'invalid_metadata'
   | 'limit_reached'
-  | 'not_found';
+  | 'not_found'
+  | 'integration_not_configured'
+  | 'provider_unsupported'
+  | 'invalid_config'
+  | 'invalid_credential'
+  | 'already_connected'
+  | 'integration_not_found'
+  | 'integration_secret_missing';
 
 export type AppErrorData = {
   code: AppErrorCode;

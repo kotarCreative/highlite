@@ -9,7 +9,14 @@ export type PortalErrorCode =
   | 'invalid_metadata'
   | 'limit_reached'
   | 'not_found'
-  | 'workspace_changed';
+  | 'workspace_changed'
+  | 'integration_not_configured'
+  | 'provider_unsupported'
+  | 'invalid_config'
+  | 'invalid_credential'
+  | 'already_connected'
+  | 'integration_not_found'
+  | 'integration_secret_missing';
 
 export interface PortalError {
   code?: PortalErrorCode;
@@ -28,6 +35,15 @@ const COPY: Record<PortalErrorCode, string> = {
   not_found: 'That site is no longer registered.',
   workspace_changed:
     'The active workspace changed before the request finished. Nothing was written to the old workspace.',
+  integration_not_configured:
+    'Integration credential storage is not configured on this deployment. An operator must set the server-only encryption key.',
+  provider_unsupported: 'That provider is not supported.',
+  invalid_config: 'Check the provider settings and try again.',
+  invalid_credential: 'Enter a valid credential. It is never shown again after saving.',
+  already_connected: 'This provider is already connected. Manage the existing connection instead.',
+  integration_not_found: 'That connection is no longer available.',
+  integration_secret_missing:
+    'The saved credential is missing or unreadable. Rotate or reconnect this provider.',
 };
 
 const GENERIC_MESSAGE = 'Something went wrong. Try again.';

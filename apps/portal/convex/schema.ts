@@ -79,10 +79,61 @@ export const captureUploads = defineTable({
   .index('by_org_status_expires', ['orgId', 'status', 'expiresAt'])
   .index('by_expires_at', ['expiresAt']);
 
+/**
+ * One external provider connection for a workspace.
+ *
+ * `config` holds non-secret provider settings only (for example a default
+ * model name). The credential itself lives in `integrationSecrets`, encrypted
+ * at rest, and is never returned by a query or mutation. `state` is the last
+ * known connection state; it is not an authorization decision.
+ *
+ * A workspace may have at most one connection per provider in this first
+ * slice, which the `by_workspace_provider` index enforces in the mutation.
+ */
+export const integrations = defineTable({
+  workspaceId: v.id('workspaces'),
+  providerId: v.string(),
+  label: v.string(),
+  config: v.record(v.string(), v.string()),
+  state: v.union(
+    v.literal('unverified'),
+    v.literal('connected'),
+    v.literal('error'),
+    v.literal('disabled'),
+  ),
+  lastCheckedAt: v.optional(v.number()),
+  lastErrorCode: v.optional(v.string()),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+  createdBy: v.string(),
+})
+  .index('by_workspace_created', ['workspaceId', 'createdAt'])
+  .index('by_workspace_provider', ['workspaceId', 'providerId']);
+
+/**
+ * The encrypted credential for one integration connection.
+ *
+ * This is the only place third-party credentials are persisted. Ciphertext is
+ * AES-256-GCM with a random IV and AAD binding the provider and organization.
+ * Only server actions decrypt it; it is never part of a DTO, log, or error.
+ */
+export const integrationSecrets = defineTable({
+  workspaceId: v.id('workspaces'),
+  integrationId: v.id('integrations'),
+  providerId: v.string(),
+  keyVersion: v.string(),
+  iv: v.string(),
+  ciphertext: v.string(),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+}).index('by_integration', ['integrationId']);
+
 const schema = defineSchema({
   workspaces,
   embeds,
   captureUploads,
+  integrations,
+  integrationSecrets,
 });
 
 export default schema;

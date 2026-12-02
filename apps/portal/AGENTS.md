@@ -41,7 +41,8 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
   capability is automatic: owners/admins copy the snippet as-is, with no per-site,
   per-origin, or per-organization token for them to create or paste. The only deployment
   setup is one server-only signing key; the public key alone is never an upload credential.
-  Do not add a portal credential UI or a manual token field.
+  Do not add a site-upload credential UI or manual token field. Provider credentials are the
+  separate Integrations exception documented below.
 - **One portal embed path.** The current portal embed captures raw source with the standalone
   SDK after an explicit, permission-backed start. It uploads once when the user deliberately
   activates **Stop & upload**, and it has no browser compilation, no separate Send/review
@@ -313,6 +314,39 @@ tenancy rules are unchanged.
   privacy are the relay's responsibility; the portal must not proxy, list, or host them.
   Relay storage says nothing about how a ZIP was produced, and an upload is not compiler
   attestation. Treat stronger artifact-level guarantees as a separate requirement.
+
+## Integrations (explicit scope change)
+
+The portal has a workspace-scoped provider connection framework for external services
+(for example OpenAI and Anthropic). This is the **only** approved exception to the older
+"no provider credentials in the portal" rule. It is a connection layer only: it does not
+read or send capture content, trigger on recordings, publish issues, or create external
+resources yet.
+
+- **Admin-only, tenant-scoped.** Every integration query, mutation, and action uses
+  `convex/lib/tenant.ts`; `overview` returns `null` for a stale `expectedOrgId`, and every
+  write revalidates the live session and current membership. A connection is always loaded
+  through the caller's workspace, never by `_id` alone.
+- **Credentials are write-only.** The Integrations form may accept provider credentials.
+  They are never prefilled, returned, logged, or included in an error or DTO. Do not add
+  credential inputs to the embed, site configuration, team, or Sessions views.
+- **Encrypted at rest.** `convex/lib/integrationSecrets.ts` encrypts the credential map with
+  AES-256-GCM before an internal mutation stores it. AAD binds ciphertext to the provider and
+  Better Auth organization. The key is the server-only Convex deployment variable
+  `HIGHLITE_INTEGRATION_SECRET_KEY` (32 random bytes, base64 or base64url); a missing or
+  malformed key fails closed with `integration_not_configured`. Never put it in `VITE_`
+  variables, Worker config, the browser, snippets, metadata, or logs.
+- **Ciphertext only.** `integrationSecrets` stores `iv` and `ciphertext`; `integrations`
+  stores non-secret config and status. Only server actions decrypt, and only for a read-only
+  provider test. No capture content, session data, or plaintext credential enters Convex.
+- **One registry.** Providers are declared in `convex/lib/integrationProviders.ts` with
+  non-secret config fields, write-only secret fields, capabilities, and a fixed-endpoint
+  read-only test. Adding a provider is a registry entry plus its test. Do not add a
+  per-provider table, HTTP route, or credential flow. Do not let admins supply an arbitrary
+  base URL: that would turn the test into an SSRF primitive.
+- **No capture or session wiring yet.** Do not add automatic triggers, issue creation,
+  webhooks, OAuth, token refresh, or capture payloads to this layer without a new explicit
+  scope change. The legacy relay recipes remain separate and are not reused here.
 
 ## Stack and tooling
 
@@ -639,9 +673,11 @@ never carries a relay endpoint, relay token, or any upload capability.
   hidden from members. Every gateway read still rechecks membership and the pinned workspace
   server-side. The Sessions UI is read-only: no upload, send, delete, retry, share link, or
   raw relay URL, and render session metadata and comments as untrusted text.
-- Do not collect sensitive form values in the portal. Do not add inputs for API keys,
-  tokens, passwords, or relay credentials, and do not enable the SDK's form-value
-  collection. The v2 relay ingest token is supplied by the site operator in the embed
+- Do not collect sensitive form values in the portal. Except for the admin-only Integrations
+  connection form described above, do not add inputs for API keys, tokens, passwords, or relay
+  credentials, and do not enable the SDK's form-value collection. The Integrations form accepts
+  provider credentials only; they are write-only, encrypted, never prefilled, and never shown
+  after saving. The v2 relay ingest token is still supplied by the site operator in the embed
   snippet; it is never entered in, fetched from, or stored by the portal. Keep labels, focus
   states, keyboard behavior, and error text accessible.
 - **Theme is portal-owned.** Change `src/styles.css` variables and shadcn props; do not
@@ -666,6 +702,13 @@ secret; the sender must be on the operator's onboarded Cloudflare sending domain
 `pnpm --filter @highlite/portal exec convex env set` targets the currently selected dev
 deployment by default; use `--prod` or `--deployment <name|reference>` to match the
 deployment whose URLs are in `.env.local`, and never assume the default target.
+
+`HIGHLITE_INTEGRATION_SECRET_KEY` is a separate server-only Convex deployment value for the
+Integrations framework. Generate 32 random bytes (for example `openssl rand -base64 32`).
+It encrypts provider credentials before storage, never appears in a DTO, log, error, snippet,
+`VITE_` variable, or Worker configuration, and is not shared with the capture signing key,
+processor token, relay token, or Better Auth secret. A missing or malformed key makes
+Integrations fail closed.
 
 The portal build reads public `VITE_CONVEX_URL` (hosted `.convex.cloud` or local
 `http://127.0.0.1:3210`) and the distinct `VITE_CONVEX_SITE_URL` (matching `.convex.site`
@@ -912,8 +955,10 @@ or generated guidelines.
   cross-tenant fetch by `_id` alone, and no role trusted from a token claim.
 - No hand-written Better Auth organization/member/invitation/verification tables or
   lifecycle, and no hand-edited generated schema.
-- No capture content, ZIPs, compiled evidence, or secrets in Convex beyond the current
-  temporary raw-source upload (private, bounded, expiring); public metadata stays public-safe.
+- No capture content, ZIPs, compiled evidence, or plaintext secrets in Convex beyond the
+  current temporary raw-source upload (private, bounded, expiring) and the admin-only
+  Integrations credentials, which are AES-GCM ciphertext only; public metadata stays
+  public-safe. Integration credentials are never returned, logged, or stored in plaintext.
 - The **legacy/separate** Sessions view is authenticated and read-only. Every list, detail,
   frame, and bundle request revalidates the Better Auth session, current membership, and the
   pinned Better Auth organization; no upload, session storage, response caching, public/share

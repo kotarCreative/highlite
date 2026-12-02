@@ -1101,6 +1101,27 @@ Content-Security-Policy:
   wildcards are not accepted by the origin normalizer. Plain HTTP is allowed only for
   loopback development.
 
+## Integrations
+
+Owners and admins get an **Integrations** page for workspace-scoped provider connections. The
+first slice is a connection framework for AI providers (OpenAI and Anthropic); it does not read
+captures, create issues, or run automatically. See [the integrations guide](../../docs/integrations.md)
+for the architecture, provider registry, and security model.
+
+- Provider credentials are **write-only** in the portal. They are encrypted with AES-256-GCM
+  before storage and never returned, logged, or prefilled.
+- The encryption key is the server-only Convex deployment variable
+  `HIGHLITE_INTEGRATION_SECRET_KEY` (32 random bytes, base64 or base64url). Generate it with
+  `openssl rand -base64 32` and set it with
+  `pnpm --filter @highlite/portal exec convex env set HIGHLITE_INTEGRATION_SECRET_KEY`.
+  Never put it in a `VITE_` variable, Worker configuration, the browser, or metadata.
+- Connections use the same tenant helper as the rest of the portal: admin/owner-only, scoped to
+  the live Better Auth organization, and never fetched by `_id` alone.
+- Connection tests are read-only, use fixed provider endpoints, and never send capture content.
+
+Adding a provider is one entry in `convex/lib/integrationProviders.ts`; the catalog and form are
+generated from it.
+
 ## Admin area
 
 The Admin area is visible only to a current owner or admin of the active organization. It
