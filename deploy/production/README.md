@@ -46,6 +46,27 @@ to the Worker. The legacy relay is not in this path.
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
 
+## Admin MCP servers release — 2026-12-02
+
+- **Commit:** `6d7387ab`. This is the first release deployed from a committed tree; the two
+  earlier entries were built from an uncommitted working tree.
+- **Portal Worker:** `db2a7990-c480-4aea-afaf-f5ff152b7ced` at 100%. Previous version for
+  rollback: `273d0d83-c733-4156-9140-fae6999c453a`.
+- **Convex:** `useful-salamander-394` deployed from `6d7387ab`. No schema, index, cron, or
+  environment change; no new variable. The automation tables remain empty.
+- **Executor:** unchanged at `0239add9-505a-4c00-ad41-7c68d7882356`.
+- Workspace admins can now add an MCP server by HTTPS URL and bearer token (`mcp_custom`).
+  Servers default to read-only tools; enabling writes still allows at most one automatic call
+  per run, which is never retried. The operator catalog remains for pinned endpoints. Portal
+  copy was reduced to labels and short errors.
+- **Verification:** `/`, `/sessions`, `/workflows`, `/integrations`, and `/admin` returned
+  their expected status; the broker returned 401 unauthenticated and 400 for authorized
+  malformed input; the executor returned 401 unauthenticated. `/embed/v2.js` and
+  `compiler-v2.wasm` hashes are unchanged from the previous release. No automation was
+  activated and no model or tool call was made.
+- Built at HEAD with `apps/portal/.env.local` moved aside so only
+  `deploy/production/portal.env.example` supplied the Convex anchors.
+
 ## Session Automations release — 2026-12-02
 
 - **Portal Worker:** `273d0d83-c733-4156-9140-fae6999c453a` at 100%. Roll back the portal
