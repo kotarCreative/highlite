@@ -30,6 +30,12 @@ export interface EmbedUploadFlowOptions {
   endpoint: string;
   token: string;
   /**
+   * Versioned workflow disclosure marker shown before recording. The embed
+   * sends it with every attempt and retry of this capture's raw upload. It is
+   * a consent record, never permission; the server ignores unknown versions.
+   */
+  workflowDisclosureHeader?: string;
+  /**
    * Read the host's current labels. The flow calls this once at a deliberate
    * stop and freezes the encoded header for that capture's automatic attempt
    * and every manual retry.
@@ -189,6 +195,9 @@ export function createEmbedUploadFlow(
         token: options.token,
         ...(frozenMetadataHeader !== undefined
           ? { sessionMetadataHeader: frozenMetadataHeader }
+          : {}),
+        ...(options.workflowDisclosureHeader !== undefined
+          ? { workflowDisclosureHeader: options.workflowDisclosureHeader }
           : {}),
         signal: current.signal,
       })

@@ -144,6 +144,31 @@ describe('createEmbedUploadFlow', () => {
     expect(fake.calls[1]!.options.sessionMetadataHeader).toBe(firstHeader);
   });
 
+  it('forwards the versioned workflow disclosure on the upload and its retry', async () => {
+    const fake = createFakeController();
+    const flow = createEmbedUploadFlow(fake.controller, {
+      ...options,
+      workflowDisclosureHeader: '1',
+    });
+
+    fake.emit('processing-complete', { bundle: bundle(), deliberate: true });
+    expect(fake.calls[0]!.options.workflowDisclosureHeader).toBe('1');
+
+    fake.calls[0]!.reject(new Error('Capture upload failed: HTTP 503'));
+    await vi.waitFor(() => expect(flow.getState().phase).toBe('failed'));
+
+    flow.retry();
+    expect(fake.calls[1]!.options.workflowDisclosureHeader).toBe('1');
+  });
+
+  it('omits the workflow disclosure when the embed did not configure it', () => {
+    const fake = createFakeController();
+    const flow = createEmbedUploadFlow(fake.controller, options);
+    fake.emit('processing-complete', { bundle: bundle(), deliberate: true });
+
+    expect(fake.calls[0]!.options.workflowDisclosureHeader).toBeUndefined();
+  });
+
   it('ignores a duplicate completion event for the same deliberate stop', () => {
     const fake = createFakeController();
     const flow = createEmbedUploadFlow(fake.controller, options);

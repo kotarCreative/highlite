@@ -19,6 +19,7 @@ import { Route as AppSessionsRouteImport } from './routes/_app/sessions'
 import { Route as AppSignInRouteImport } from './routes/_app/sign-in'
 import { Route as AppSignUpRouteImport } from './routes/_app/sign-up'
 import { Route as AppVerifyEmailRouteImport } from './routes/_app/verify-email'
+import { Route as AppWorkflowsRouteImport } from './routes/_app/workflows'
 import { Route as AppWorkspaceRouteImport } from './routes/_app/workspace'
 import { Route as ApiEmbedConfigRouteImport } from './routes/api.embed-config'
 import { Route as ApiSessionsRouteImport } from './routes/api.sessions'
@@ -78,6 +79,11 @@ const AppSignUpRoute = AppSignUpRouteImport.update({
 const AppVerifyEmailRoute = AppVerifyEmailRouteImport.update({
   id: '/verify-email',
   path: '/verify-email',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppWorkflowsRoute = AppWorkflowsRouteImport.update({
+  id: '/workflows',
+  path: '/workflows',
   getParentRoute: () => AppRoute,
 } as any)
 const AppWorkspaceRoute = AppWorkspaceRouteImport.update({
@@ -150,6 +156,7 @@ export interface FileRoutesByFullPath {
   '/sign-in': typeof AppSignInRoute
   '/sign-up': typeof AppSignUpRoute
   '/verify-email': typeof AppVerifyEmailRoute
+  '/workflows': typeof AppWorkflowsRoute
   '/workspace': typeof AppWorkspaceRoute
   '/api/embed-config': typeof ApiEmbedConfigRoute
   '/api/sessions': typeof ApiSessionsRouteWithChildren
@@ -171,6 +178,7 @@ export interface FileRoutesByTo {
   '/sign-in': typeof AppSignInRoute
   '/sign-up': typeof AppSignUpRoute
   '/verify-email': typeof AppVerifyEmailRoute
+  '/workflows': typeof AppWorkflowsRoute
   '/workspace': typeof AppWorkspaceRoute
   '/api/embed-config': typeof ApiEmbedConfigRoute
   '/api/sessions': typeof ApiSessionsRouteWithChildren
@@ -195,6 +203,7 @@ export interface FileRoutesById {
   '/_app/sign-in': typeof AppSignInRoute
   '/_app/sign-up': typeof AppSignUpRoute
   '/_app/verify-email': typeof AppVerifyEmailRoute
+  '/_app/workflows': typeof AppWorkflowsRoute
   '/_app/workspace': typeof AppWorkspaceRoute
   '/api/embed-config': typeof ApiEmbedConfigRoute
   '/api/sessions': typeof ApiSessionsRouteWithChildren
@@ -220,6 +229,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/verify-email'
+    | '/workflows'
     | '/workspace'
     | '/api/embed-config'
     | '/api/sessions'
@@ -241,6 +251,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/verify-email'
+    | '/workflows'
     | '/workspace'
     | '/api/embed-config'
     | '/api/sessions'
@@ -264,6 +275,7 @@ export interface FileRouteTypes {
     | '/_app/sign-in'
     | '/_app/sign-up'
     | '/_app/verify-email'
+    | '/_app/workflows'
     | '/_app/workspace'
     | '/api/embed-config'
     | '/api/sessions'
@@ -358,6 +370,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppVerifyEmailRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/workflows': {
+      id: '/_app/workflows'
+      path: '/workflows'
+      fullPath: '/workflows'
+      preLoaderRoute: typeof AppWorkflowsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/workspace': {
       id: '/_app/workspace'
       path: '/workspace'
@@ -447,6 +466,7 @@ interface AppRouteChildren {
   AppSignInRoute: typeof AppSignInRoute
   AppSignUpRoute: typeof AppSignUpRoute
   AppVerifyEmailRoute: typeof AppVerifyEmailRoute
+  AppWorkflowsRoute: typeof AppWorkflowsRoute
   AppWorkspaceRoute: typeof AppWorkspaceRoute
   AppIndexRoute: typeof AppIndexRoute
   AppSessionsSessionIdRoute: typeof AppSessionsSessionIdRoute
@@ -462,6 +482,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSignInRoute: AppSignInRoute,
   AppSignUpRoute: AppSignUpRoute,
   AppVerifyEmailRoute: AppVerifyEmailRoute,
+  AppWorkflowsRoute: AppWorkflowsRoute,
   AppWorkspaceRoute: AppWorkspaceRoute,
   AppIndexRoute: AppIndexRoute,
   AppSessionsSessionIdRoute: AppSessionsSessionIdRoute,
@@ -518,3 +539,13 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
+
+import type { getRouter } from './router.tsx'
+import type { startInstance } from './start.ts'
+declare module '@tanstack/react-start' {
+  interface Register {
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
+  }
+}

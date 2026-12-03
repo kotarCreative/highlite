@@ -49,10 +49,10 @@ const STATE_COPY: Record<
 };
 
 const ERROR_COPY: Record<string, string> = {
-  credential_rejected: 'The provider rejected the saved credential.',
-  rate_limited: 'The provider is rate limiting connection tests.',
-  provider_unavailable: 'The provider could not be reached.',
-  invalid_response: 'The provider returned an unexpected response.',
+  credential_rejected: 'Credential rejected.',
+  rate_limited: 'Rate limited. Try again.',
+  provider_unavailable: 'Could not reach the server.',
+  invalid_response: 'Unexpected response.',
 };
 
 function ProviderGlyph() {
@@ -86,6 +86,7 @@ export function ConnectionCard({
     Object.fromEntries(provider.secretFields.map((field) => [field.key, ''])),
   );
 
+  const isMcp = provider.capabilities.includes('tools.mcp');
   const state = STATE_COPY[connection.state];
   const configEntries = Object.entries(connection.config).filter(([, value]) => value.length > 0);
 
@@ -102,7 +103,7 @@ export function ConnectionCard({
       const mapped = toPortalError(caught);
       setError(
         mapped.code === 'workspace_changed'
-          ? 'Your active workspace changed before the request finished. Nothing was written.'
+          ? 'Workspace changed. Nothing was written.'
           : mapped.message,
       );
     } finally {
@@ -148,11 +149,20 @@ export function ConnectionCard({
               <CardTitle className="font-serif text-lg font-semibold break-words">
                 {connection.label}
               </CardTitle>
-              <p className="text-xs text-muted-foreground">
-                {provider.name}
-                {configEntries.length > 0
-                  ? ` · ${configEntries.map(([key, value]) => `${key}: ${value}`).join(' · ')}`
-                  : ''}
+              <p className="text-xs text-muted-foreground break-words">
+                {[
+                  provider.allowCustomLabel === false ? null : provider.name,
+                  ...configEntries.map(([key, value]) => {
+                    const field = provider.configFields.find((item) => item.key === key);
+                    const display =
+                      field?.kind === 'select'
+                        ? (field.options.find((option) => option.value === value)?.label ?? value)
+                        : value;
+                    return `${field?.label ?? key}: ${display}`;
+                  }),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </p>
             </div>
           </div>
@@ -183,6 +193,12 @@ export function ConnectionCard({
             </>
           ) : null}
         </div>
+
+        {isMcp ? (
+          <p className="text-xs leading-5 text-muted-foreground">
+            Checks reachability and tool count.
+          </p>
+        ) : null}
 
         <div className="flex flex-wrap gap-2">
           <Button
@@ -269,16 +285,13 @@ export function ConnectionCard({
             noValidate
           >
             <p className="text-sm font-medium text-foreground">Replace credential</p>
-            <p className="text-xs leading-5 text-muted-foreground">
-              The new value is encrypted and replaces the saved credential. Test the connection
-              afterwards.
-            </p>
+            <p className="text-xs leading-5 text-muted-foreground">Then test the connection.</p>
             {provider.secretFields.map((field) => (
               <div key={field.key} className="space-y-2">
                 <Label htmlFor={`rotate-${connection._id}-${field.key}`}>{field.label}</Label>
                 <Input
                   id={`rotate-${connection._id}-${field.key}`}
-                  type="password"
+                  type={field.kind === 'email' ? 'email' : 'password'}
                   value={rotatedSecret[field.key] ?? ''}
                   onChange={(event) =>
                     setRotatedSecret((current) => ({
@@ -287,7 +300,7 @@ export function ConnectionCard({
                     }))
                   }
                   placeholder={field.placeholder ?? undefined}
-                  autoComplete="new-password"
+                  autoComplete={field.kind === 'email' ? 'off' : 'new-password'}
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
@@ -320,9 +333,7 @@ export function ConnectionCard({
         {confirmingRemove ? (
           <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
             <p className="text-sm font-medium text-foreground">Remove this connection?</p>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              The encrypted credential is deleted immediately. This can’t be undone.
-            </p>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">This can’t be undone.</p>
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 type="button"

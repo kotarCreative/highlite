@@ -8,6 +8,8 @@ import {
   captureUploadSource,
   captureUploadWork,
 } from './captureUploadHttp';
+import { AUTOMATION_BROKER_PATH } from './lib/automationExecutor';
+import { automationBroker } from './sessionAutomationHttp';
 
 const http = httpRouter();
 
@@ -44,5 +46,6 @@ http.route({
 });
 http.route({ path: '/api/capture-upload/work', method: 'GET', handler: captureUploadWork });
 http.route({ path: '/api/capture-upload/outcome', method: 'POST', handler: captureUploadOutcome });
+http.route({ path: AUTOMATION_BROKER_PATH, method: 'POST', handler: automationBroker });
 
 export default http;

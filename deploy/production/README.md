@@ -7,12 +7,13 @@ its placeholder names and relay configuration are not the production topology.
 
 ## Live targets
 
-| Component                 | Target                                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Portal and `/embed/v2.js` | Cloudflare Worker `highlite-portal` at `https://highlite-portal.kotarcreative.workers.dev`; no custom domain                   |
-| Convex                    | Production `useful-salamander-394`; use the paired public URLs in [`portal.env.example`](portal.env.example) for Worker builds |
-| Capture processor         | **Homebox**, user unit `highlite-capture-processor-test.service`; this is the live service despite the `-test` suffix          |
-| Processor ingress         | Homebox user unit `highlite-capture-test-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8789`                        |
+| Component                 | Target                                                                                                                                             |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Portal and `/embed/v2.js` | Cloudflare Worker `highlite-portal` at `https://highlite-portal.kotarcreative.workers.dev`; no custom domain                                       |
+| Automation executor       | Cloudflare Worker `highlite-automation-executor` at `https://highlite-automation-executor.kotarcreative.workers.dev`; server-to-server `POST /run` |
+| Convex                    | Production `useful-salamander-394`; use the paired public URLs in [`portal.env.example`](portal.env.example) for Worker builds                     |
+| Capture processor         | **Homebox**, user unit `highlite-capture-processor-test.service`; this is the live service despite the `-test` suffix                              |
+| Processor ingress         | Homebox user unit `highlite-capture-test-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8789`                                            |
 
 The browser uploads raw captures directly to Convex. Homebox polls the production queue,
 runs the canonical compiler and local Parakeet, and serves authenticated recording artifacts
@@ -44,6 +45,57 @@ to the Worker. The legacy relay is not in this path.
   the current origin in `~/.local/share/highlite-capture-test/tunnel-origin`; do not put
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
+
+## Session Automations release — 2026-12-02
+
+- **Portal Worker:** `273d0d83-c733-4156-9140-fae6999c453a` at 100%. Roll back the portal
+  to `da4ca4cc-ca82-4937-b971-71abf311726c` if needed. The Automations page keeps `/workflows`.
+- **Executor Worker:** `0239add9-505a-4c00-ad41-7c68d7882356` at 100%, tagged
+  `session-automations-20261202` like the portal release. Each run loads a credential-free
+  Dynamic Worker without direct network access. The host's broker variable points to
+  `https://useful-salamander-394.convex.site/api/session-automation/broker`; preserve it on
+  subsequent executor releases.
+- **Convex:** `useful-salamander-394` now serves the automation functions, additive schema,
+  and broker route. The artifact-reader settings were copied from Homebox, and the executor
+  key is shared only between its host and Convex. If the Quick Tunnel origin changes, update
+  both the portal Worker and Convex artifact-reader origins. To stop dispatch and broker
+  access deployment-wide without reverting the additive schema, remove only
+  `HIGHLITE_AUTOMATION_EXECUTOR_URL` from production Convex.
+- **Verification:** `/workflows`, `/sessions`, `/integrations`, and `/admin` returned 200.
+  Executor and broker rejected unauthenticated requests; a synthetic executor run with no
+  registered permit stopped without contacting a provider. No signed-in capture or real
+  model/tool call was performed. No automation is enabled, and the MCP catalog is unset.
+- The rebuilt `/embed/v2.js` SHA-256 is
+  `6cd184410b2ee7ad2ba71ee16b1358856b1438799c39d8467666a35ff39f2f53`. The browser compiler
+  WASM is unchanged. Portal artifact-reader bindings and Homebox services were not changed.
+  Built from the checked working-tree snapshot at `/tmp/opencode/highlite-automations-release`.
+
+## Workflow Builder drafts release — 2026-12-02
+
+- **Worker:** `da4ca4cc-ca82-4937-b971-71abf311726c` at 100%, built from `4e24bd8` plus the
+  working-tree Jira Cloud integration and Workflow Builder. The previous Worker version for
+  rollback is `0e70f0cf-d1bc-475a-b807-27a58e97272a`.
+- **Convex:** production `useful-salamander-394` was updated before the Worker. It adds the
+  `workflowDrafts` table and `by_workspace` index and registers `workflows:getDraft` and
+  `workflows:saveDraft`. The live read rejected an unauthenticated request as expected.
+- `/workflows`, `/sessions`, `/integrations`, and the new Workflow Builder JS and CSS assets
+  returned 200; `/workflows` returned `private, no-store, max-age=0`. `/` redirected to
+  `/sessions` with a 307. The live embed JS and compiler WASM matched the previously verified
+  hashes. No signed-in editor test was performed in production.
+- This release saves drafts and previews Jira mappings with browser-local sample data only.
+  No secrets, bindings, domains, or capture processor settings changed.
+
+## Jira Cloud integration release — 2026-12-02
+
+- **Worker:** `0e70f0cf-d1bc-475a-b807-27a58e97272a` at 100%, built from `4e24bd8` plus the
+  working-tree Jira Cloud integration. The previous version for rollback is
+  `44e87c42-a971-475a-8c9f-c62ca2de442c`.
+- **Convex:** production `useful-salamander-394` was updated before the Worker. The schema and
+  indexes are unchanged; the previous recorded Convex code release is `db64ce1`.
+- `/sessions`, `/integrations`, and the new integration and workspace client assets returned
+  200; `/` redirected to `/sessions` with a 307. The live embed JS and compiler WASM matched
+  the previously verified hashes. No signed-in flow or live Jira connection was tested.
+- No secrets, bindings, domains, or capture processor settings changed.
 
 ## Profile menu release — 2026-12-02
 

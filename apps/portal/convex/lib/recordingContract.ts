@@ -1,11 +1,15 @@
 /**
  * Wire contract for the private, workspace-pinned recording artifact reader.
  *
- * This module is framework-free and safe to import from both the browser view
- * and the portal server. It owns the artifact DTO, the capture-session/frame
- * rules, the display bounds, and the same-origin read URLs. The server gateway
- * validates processor responses with these helpers; the browser validates the
- * JSON it receives with the same rules. Do not mirror these bounds elsewhere.
+ * This module is framework-free and safe to import from the browser view, the
+ * portal server, and the Convex workflow reader. It owns the artifact DTO, the
+ * capture-session/frame rules, the display bounds, and the same-origin read
+ * URLs. The server gateway and the workflow reader validate processor
+ * responses with these helpers; the browser validates the JSON it receives
+ * with the same rules. Do not mirror these bounds elsewhere.
+ *
+ * It lives under `convex/lib` because the Convex bundler only supports modules
+ * rooted there, while every other caller imports the same file.
  *
  * The DTO deliberately excludes raw storage locations, full bundles, audio,
  * processor status, and every credential. Only selected frames and their

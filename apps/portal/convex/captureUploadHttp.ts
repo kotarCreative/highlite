@@ -18,6 +18,11 @@ import {
   SESSION_METADATA_HEADER_NAME,
   SESSION_METADATA_HEADER_NAME_LOWER,
 } from './lib/sessionMetadata';
+import {
+  parseWorkflowDisclosureHeader,
+  WORKFLOW_DISCLOSURE_HEADER_NAME,
+  WORKFLOW_DISCLOSURE_HEADER_NAME_LOWER,
+} from './lib/workflowDisclosure';
 
 /**
  * Edge adapter for the opt-in first-pilot raw-source upload.
@@ -39,8 +44,9 @@ const ALLOWED_REQUEST_HEADERS = new Set([
   'content-type',
   'x-highlite-upload-id',
   SESSION_METADATA_HEADER_NAME_LOWER,
+  WORKFLOW_DISCLOSURE_HEADER_NAME_LOWER,
 ]);
-const ALLOWED_REQUEST_HEADERS_VALUE = `Authorization, Content-Type, X-Highlite-Upload-Id, ${SESSION_METADATA_HEADER_NAME}`;
+const ALLOWED_REQUEST_HEADERS_VALUE = `Authorization, Content-Type, X-Highlite-Upload-Id, ${SESSION_METADATA_HEADER_NAME}, ${WORKFLOW_DISCLOSURE_HEADER_NAME}`;
 
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 const ZIP_CONTENT_TYPE = 'application/zip';
@@ -305,6 +311,12 @@ export const captureUploadPost = httpAction(async (ctx, request) => {
   }
   const metadata = metadataHeader.status === 'ok' ? metadataHeader.value : undefined;
 
+  // The versioned disclosure marker is a consent record, not authorization.
+  // An unknown version is treated as absent; the upload itself stays valid.
+  const workflowDisclosure = parseWorkflowDisclosureHeader(
+    request.headers.get(WORKFLOW_DISCLOSURE_HEADER_NAME_LOWER),
+  );
+
   const contentLength = parseContentLength(request.headers.get('content-length'));
   if (contentLength === 'invalid') {
     return opaqueError(400, origin);
@@ -377,6 +389,7 @@ export const captureUploadPost = httpAction(async (ctx, request) => {
       origin: site.origin,
       reservationId: reservation.reservationId,
       storageId,
+      ...(workflowDisclosure !== undefined ? { workflowDisclosure } : {}),
     });
   } catch {
     await ctx

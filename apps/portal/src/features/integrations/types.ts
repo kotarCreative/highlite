@@ -1,5 +1,11 @@
 import type { Id } from '@/features/backend/api';
 
+/**
+ * Provider id for the workspace-added MCP server. Others with the `tools.mcp`
+ * capability are deployment-operator catalog entries with a fixed endpoint.
+ */
+export const CUSTOM_MCP_PROVIDER_ID = 'mcp_custom';
+
 export type IntegrationState = 'unverified' | 'connected' | 'error' | 'disabled';
 
 export type IntegrationConnection = {
@@ -34,6 +40,7 @@ export type IntegrationConfigField = {
 export type IntegrationSecretField = {
   key: string;
   label: string;
+  kind: 'email' | 'password';
   placeholder: string | null;
   help: string | null;
 };
@@ -45,6 +52,8 @@ export type IntegrationProvider = {
   description: string;
   docsUrl: string;
   authKind: string;
+  allowCustomLabel: boolean;
+  connectable: boolean;
   capabilities: string[];
   secretFields: IntegrationSecretField[];
   configFields: IntegrationConfigField[];

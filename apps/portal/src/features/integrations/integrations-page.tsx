@@ -1,5 +1,5 @@
 import { useAction, useMutation, useQuery_experimental } from 'convex/react';
-import { ArrowRight, Check, LockKeyhole, Plug, Plus, Sparkles } from 'lucide-react';
+import { ArrowRight, Check, LockKeyhole, Plug, Plus, Sparkles, Wrench } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 
@@ -53,10 +53,72 @@ function ProviderGlyph({ category }: { category: string }) {
     <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
       {category === 'ai' ? (
         <Sparkles aria-hidden="true" className="size-5" />
+      ) : category === 'tools' ? (
+        <Wrench aria-hidden="true" className="size-5" />
       ) : (
         <Plug aria-hidden="true" className="size-5" />
       )}
     </div>
+  );
+}
+
+function ProviderCard({
+  provider,
+  connection,
+  secretStorageConfigured,
+  onSelect,
+  onManage,
+}: {
+  provider: IntegrationProvider;
+  connection: IntegrationConnection | null;
+  secretStorageConfigured: boolean;
+  onSelect: (provider: IntegrationProvider) => void;
+  onManage: (connection: IntegrationConnection) => void;
+}) {
+  const isMcp = provider.capabilities.includes('tools.mcp');
+  return (
+    <Card key={provider.id} className="gap-4">
+      <CardHeader className="gap-2">
+        <div className="flex items-start justify-between gap-2">
+          <ProviderGlyph category={provider.category} />
+          {connection ? (
+            <Badge variant="success" className="font-normal">
+              <Check aria-hidden="true" />
+              Connected
+            </Badge>
+          ) : isMcp ? (
+            <Badge variant="secondary" className="font-normal">
+              MCP
+            </Badge>
+          ) : provider.connectable ? null : (
+            <Badge variant="secondary" className="font-normal">
+              Legacy
+            </Badge>
+          )}
+        </div>
+        <CardTitle className="font-serif text-lg font-semibold">{provider.name}</CardTitle>
+        <CardDescription>{provider.description}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {connection ? (
+          <Button type="button" variant="secondary" size="sm" onClick={() => onManage(connection)}>
+            Manage connection
+          </Button>
+        ) : provider.connectable ? (
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => onSelect(provider)}
+            disabled={!secretStorageConfigured}
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            {isMcp ? 'Connect tool' : 'Connect'}
+          </Button>
+        ) : (
+          <p className="text-xs leading-5 text-muted-foreground">New connections unavailable.</p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -72,63 +134,82 @@ function ProviderCatalog({
   const byProvider = new Map(
     overview.connections.map((connection) => [connection.providerId, connection]),
   );
+  const mcpProviders = overview.providers.filter((provider) =>
+    provider.capabilities.includes('tools.mcp'),
+  );
+  const modelProviders = overview.providers.filter(
+    (provider) => provider.connectable && !provider.capabilities.includes('tools.mcp'),
+  );
+  const legacyProviders = overview.providers.filter((provider) => !provider.connectable);
+  const groups = [
+    {
+      id: 'model-providers',
+      title: 'Model providers',
+      description: 'OpenAI or Anthropic.',
+      providers: modelProviders,
+      empty: null,
+    },
+    {
+      id: 'mcp-tools',
+      title: 'MCP tools',
+      description: 'Add a server by URL and token.',
+      providers: mcpProviders,
+      empty: 'No MCP servers yet.',
+    },
+    ...(legacyProviders.length > 0
+      ? [
+          {
+            id: 'legacy-providers',
+            title: 'Legacy providers',
+            description: 'Read-only.',
+            providers: legacyProviders,
+            empty: null,
+          },
+        ]
+      : []),
+  ];
 
   return (
-    <section aria-labelledby="providers-heading" className="space-y-3">
+    <section aria-labelledby="providers-heading" className="space-y-6">
       <div>
         <h2 id="providers-heading" className="font-serif text-xl font-semibold text-foreground">
-          Provider catalog
+          Available connections
         </h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Each provider is declared as data. Adding another one does not require a new table, route,
-          or credential flow.
-        </p>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        {overview.providers.map((provider) => {
-          const connection = byProvider.get(provider.id) ?? null;
-          return (
-            <Card key={provider.id} className="gap-4">
-              <CardHeader className="gap-2">
-                <div className="flex items-start justify-between gap-2">
-                  <ProviderGlyph category={provider.category} />
-                  {connection ? (
-                    <Badge variant="success" className="font-normal">
-                      <Check aria-hidden="true" />
-                      Connected
-                    </Badge>
-                  ) : null}
-                </div>
-                <CardTitle className="font-serif text-lg font-semibold">{provider.name}</CardTitle>
-                <CardDescription>{provider.description}</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {connection ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => onManage(connection)}
-                  >
-                    Manage connection
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => onSelect(provider)}
-                    disabled={!overview.secretStorageConfigured}
-                  >
-                    <Plus aria-hidden="true" className="size-4" />
-                    Connect
-                  </Button>
-                )}
+      {groups.map((group) => (
+        <section key={group.id} aria-labelledby={`${group.id}-heading`} className="space-y-3">
+          <div>
+            <h3
+              id={`${group.id}-heading`}
+              className="font-serif text-lg font-semibold text-foreground"
+            >
+              {group.title}
+            </h3>
+            <p className="mt-1 text-sm text-muted-foreground">{group.description}</p>
+          </div>
+          {group.providers.length > 0 ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {group.providers.map((provider) => (
+                <ProviderCard
+                  key={provider.id}
+                  provider={provider}
+                  connection={byProvider.get(provider.id) ?? null}
+                  secretStorageConfigured={overview.secretStorageConfigured}
+                  onSelect={onSelect}
+                  onManage={onManage}
+                />
+              ))}
+            </div>
+          ) : group.empty !== null ? (
+            <Card className="border-dashed">
+              <CardContent className="py-4 text-sm leading-6 text-muted-foreground">
+                {group.empty}
               </CardContent>
             </Card>
-          );
-        })}
-      </div>
+          ) : null}
+        </section>
+      ))}
     </section>
   );
 }
@@ -182,6 +263,10 @@ function IntegrationsPanelBody({
   const overview = overviewResult.data;
   if (!overview) return null;
   const providers = overview.providers;
+  const firstConnectable =
+    providers.find(
+      (provider) => provider.connectable && !provider.capabilities.includes('tools.mcp'),
+    ) ?? providers.find((provider) => provider.connectable);
 
   function providerFor(connection: IntegrationConnection): IntegrationProvider | null {
     return providers.find((provider) => provider.id === connection.providerId) ?? null;
@@ -234,9 +319,8 @@ function IntegrationsPanelBody({
             <LockKeyhole aria-hidden="true" />
             <AlertTitle>Integration credential storage is not configured</AlertTitle>
             <AlertDescription>
-              An operator must set the server-only{' '}
-              <code className="font-mono text-xs">HIGHLITE_INTEGRATION_SECRET_KEY</code> Convex
-              deployment variable. Connections are disabled until then.
+              Set <code className="font-mono text-xs">HIGHLITE_INTEGRATION_SECRET_KEY</code> to
+              enable connections.
             </AlertDescription>
           </Alert>
         ) : null}
@@ -249,28 +333,24 @@ function IntegrationsPanelBody({
             >
               Connections
             </h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Credentials are encrypted at rest, never shown again after saving, and only used by
-              server-side provider calls.
-            </p>
           </div>
 
           {overview.connections.length === 0 ? (
             <EmptyState
               icon={Plug}
               titleAs="h3"
-              title="No providers connected"
-              description="Connect an AI provider to make model-backed analysis available to this workspace. More provider categories will use the same connection model."
+              title="No connections yet"
+              description="Add a model provider or an MCP server."
               action={
-                overview.providers[0] && overview.secretStorageConfigured ? (
+                firstConnectable && overview.secretStorageConfigured ? (
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setEditor({ provider: overview.providers[0], connection: null })}
+                    onClick={() => setEditor({ provider: firstConnectable, connection: null })}
                   >
                     <Plus aria-hidden="true" className="size-4" />
-                    Connect {overview.providers[0].name}
+                    Connect {firstConnectable.name}
                   </Button>
                 ) : null
               }
@@ -330,21 +410,7 @@ function IntegrationsPanelBody({
                 <Plug aria-hidden="true" className="size-5" />
               </div>
               <CardTitle className="font-serif text-xl">How connections work</CardTitle>
-              <CardDescription>
-                A connection belongs to the active workspace and is visible only to owners and
-                admins. Members never see provider settings or credentials.
-              </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-3 text-sm leading-6 text-muted-foreground">
-              <p>
-                Credentials are encrypted with a server-only deployment key before they are stored.
-                They are decrypted only for a server-side test or provider call.
-              </p>
-              <p>
-                Testing a provider is read-only. It verifies the saved credential and never sends
-                capture content.
-              </p>
-            </CardContent>
           </Card>
         )}
       </aside>
@@ -358,13 +424,13 @@ function IntegrationsAccessDenied({ workspaceName }: { workspaceName: string }) 
       <PageHeading
         eyebrow={workspaceName}
         title="Integrations"
-        description="Provider connections are limited to workspace owners and admins."
+        description="Owners and admins only."
       />
       <StatePanel
         icon={LockKeyhole}
         titleAs="h2"
         title="You have member access"
-        description="Ask an owner or admin to change your role if you need to manage provider connections."
+        description="Ask an owner or admin for access."
         action={
           <Button asChild>
             <Link to="/sessions">
@@ -392,7 +458,7 @@ export function IntegrationsPage({
       <PageHeading
         eyebrow={workspaceName}
         title="Integrations"
-        description="Connect the external providers this workspace uses. Connections are workspace-scoped, admin-only, and ready for the next capability that consumes them."
+        description="Model providers and MCP tools."
       />
       {isAdmin ? (
         <IntegrationsPanel key={expectedOrgId} expectedOrgId={expectedOrgId} />

@@ -2,7 +2,7 @@ import { ConvexError } from 'convex/values';
 import { describe, expect, it } from 'vitest';
 
 import { handleRecordingRequest, type RecordingViewerDeps } from './handler';
-import type { RecordingFetch } from './artifacts';
+import type { RecordingFetch } from '../../../../convex/lib/recordingArtifacts';
 
 const PORTAL = 'https://portal.example.com';
 const ORIGIN = 'https://processor.example.com';

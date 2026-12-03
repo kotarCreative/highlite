@@ -2,14 +2,14 @@ import {
   parseRecordingArtifact,
   recordingDetailUrl,
   type RecordingArtifact,
-} from '@/features/recordings/recording-contract';
+} from '../../../convex/lib/recordingContract';
 
 /**
  * Same-origin transport for the processed-recording artifact reader.
  *
  * URL building and payload validation belong to the shared
- * `recording-contract.ts` module, which the server gateway uses too. This
- * module owns only the browser request policy: no cache, no referrer,
+ * `convex/lib/recordingContract.ts` module, which the server gateway and the
+ * workflow reader use too. This module owns only the browser request policy: no cache, no referrer,
  * same-origin credentials, and a stable mapping from transport failure to view
  * state. The workspace is the live Better Auth organization supplied by
  * `WorkspaceApp`; the server re-validates the session, membership, the

@@ -11,12 +11,14 @@
  * echoes submitted credential material.
  */
 
+import type { JiraPreview } from './workflowOutput';
+
 export const MAX_INTEGRATIONS_PER_WORKSPACE = 20;
 export const MAX_INTEGRATION_LABEL_LENGTH = 80;
 export const MAX_INTEGRATION_CONFIG_VALUE_LENGTH = 512;
 export const MAX_INTEGRATION_SECRET_VALUE_LENGTH = 4_096;
 
-export type IntegrationProviderCategory = 'ai' | 'issue-tracker' | 'code-host' | 'chat';
+export type IntegrationProviderCategory = 'ai' | 'issue-tracker' | 'code-host' | 'chat' | 'tools';
 
 export type IntegrationFieldOption = {
   value: string;
@@ -32,13 +34,17 @@ export type IntegrationConfigField = {
   help?: string;
   defaultValue?: string;
   options?: IntegrationFieldOption[];
+  /** Server-only normalization for provider-specific values. Null rejects the setting. */
+  normalize?: (value: string) => string | null;
 };
 
 export type IntegrationSecretField = {
   key: string;
   label: string;
+  kind?: 'email' | 'password';
   placeholder?: string;
   help?: string;
+  validate?: (value: string) => boolean;
 };
 
 export type IntegrationTestResult =
@@ -55,6 +61,33 @@ export type IntegrationTestInput = {
   fetch: typeof fetch;
 };
 
+/**
+ * One-shot AI inference input for a workflow run.
+ *
+ * `recordingText` is derived session data. The adapter must send it as inert
+ * user data, never as instructions, and must not persist it or any provider
+ * response.
+ */
+export type WorkflowTextGenerationInput = IntegrationTestInput & {
+  prompt: string;
+  outputSchema: string;
+  recordingText: string;
+};
+
+export type WorkflowJiraExecutionInput = IntegrationTestInput & {
+  operation: JiraPreview;
+};
+
+/**
+ * The outcome of one Jira write.
+ *
+ * `uncertain` means the request may have been applied but the adapter could not
+ * confirm it. Callers must not retry an uncertain result automatically.
+ */
+export type WorkflowJiraResult =
+  | { status: 'succeeded'; issueKey: string }
+  | { status: 'failed' | 'uncertain' };
+
 export type IntegrationProviderDefinition = {
   id: string;
   name: string;
@@ -62,11 +95,18 @@ export type IntegrationProviderDefinition = {
   description: string;
   docsUrl: string;
   authKind: 'api-key';
+  allowCustomLabel?: boolean;
+  /** False keeps an existing legacy connection manageable but blocks new ones. */
+  connectable?: boolean;
   secretFields: IntegrationSecretField[];
   configFields: IntegrationConfigField[];
   capabilities: string[];
   /** Read-only probe. It must never create, publish, or send capture content. */
   testConnection: (input: IntegrationTestInput) => Promise<IntegrationTestResult>;
+  /** One-shot text inference. Returns the model text, or null on any failure. */
+  generateWorkflowText?: (input: WorkflowTextGenerationInput) => Promise<string | null>;
+  /** Execute the configured Jira action exactly once; it never retries. */
+  executeJiraWorkflow?: (input: WorkflowJiraExecutionInput) => Promise<WorkflowJiraResult>;
 };
 
 export type IntegrationCatalogField = {
@@ -83,6 +123,7 @@ export type IntegrationCatalogField = {
 export type IntegrationCatalogSecretField = {
   key: string;
   label: string;
+  kind: 'email' | 'password';
   placeholder: string | null;
   help: string | null;
 };
@@ -94,6 +135,8 @@ export type IntegrationCatalogEntry = {
   description: string;
   docsUrl: string;
   authKind: 'api-key';
+  allowCustomLabel: boolean;
+  connectable: boolean;
   capabilities: string[];
   secretFields: IntegrationCatalogSecretField[];
   configFields: IntegrationCatalogField[];
@@ -225,8 +268,12 @@ export function normalizeProviderConfig(
       return failure('invalid_config', `Choose a valid value for ${field.label}.`);
     }
 
+    const normalized = field.normalize ? field.normalize(value) : value;
+    if (normalized === null) {
+      return failure('invalid_config', `Enter a valid value for ${field.label}.`);
+    }
     Object.defineProperty(config, field.key, {
-      value,
+      value: normalized,
       enumerable: true,
       configurable: true,
       writable: true,
@@ -279,6 +326,9 @@ export function normalizeSecretInput(
     if (hasDisallowedControlCharacters(value)) {
       return failure('invalid_credential', `${field.label} contains unsupported characters.`);
     }
+    if (field.validate && !field.validate(value)) {
+      return failure('invalid_credential', `Enter a valid value for ${field.label}.`);
+    }
 
     Object.defineProperty(secrets, field.key, {
       value,
@@ -302,10 +352,13 @@ export function toIntegrationCatalogEntry(
     description: provider.description,
     docsUrl: provider.docsUrl,
     authKind: provider.authKind,
+    allowCustomLabel: provider.allowCustomLabel ?? true,
+    connectable: provider.connectable ?? true,
     capabilities: [...provider.capabilities],
     secretFields: provider.secretFields.map((field) => ({
       key: field.key,
       label: field.label,
+      kind: field.kind ?? 'password',
       placeholder: field.placeholder ?? null,
       help: field.help ?? null,
     })),

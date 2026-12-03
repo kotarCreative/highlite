@@ -1,6 +1,15 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
 
+import { workflowGraphValidator } from './lib/workflowValidators';
+import { workflowRunFields } from './lib/workflowRunValidators';
+import {
+  automationConnectionPin,
+  automationDraftFields,
+  automationRunStatus,
+  automationToolMode,
+} from './lib/sessionAutomationValidators';
+
 /**
  * A workspace is the Convex-side tenant for one active Better Auth Organization.
  *
@@ -70,6 +79,7 @@ export const captureUploads = defineTable({
   sizeBytes: v.number(),
   /** Bounded host labels captured once at deliberate Stop & upload. */
   metadata: v.optional(v.record(v.string(), v.string())),
+  workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2))),
   storageId: v.optional(v.id('_storage')),
   createdAt: v.number(),
   expiresAt: v.number(),
@@ -128,12 +138,90 @@ export const integrationSecrets = defineTable({
   updatedAt: v.number(),
 }).index('by_integration', ['integrationId']);
 
+/**
+ * The single draft Workflow Builder canvas for a workspace.
+ *
+ * Draft-only: a graph is a named, non-executing Session → AI → Jira pipeline
+ * plus the integration connections its steps select. Incomplete graphs are
+ * valid. `revision` is the optimistic-concurrency token: it starts at 0 for an
+ * absent draft and increases by one on every successful save. The row never
+ * stores provider credentials, capture content, or an execution result.
+ */
+export const workflowDrafts = defineTable({
+  workspaceId: v.id('workspaces'),
+  graph: workflowGraphValidator,
+  revision: v.number(),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+  updatedBy: v.string(),
+}).index('by_workspace', ['workspaceId']);
+
+// Legacy native-Jira schema retained for compatibility with existing rows.
+const workflowActivations = defineTable({
+  workspaceId: v.id('workspaces'),
+  graph: workflowGraphValidator,
+  revision: v.number(),
+  activatedAt: v.number(),
+  aiUpdatedAt: v.number(),
+  jiraUpdatedAt: v.number(),
+}).index('by_workspace', ['workspaceId']);
+
+const workflowRuns = defineTable({
+  workspaceId: v.id('workspaces'),
+  activationId: v.id('workflowActivations'),
+  captureId: v.id('captureUploads'),
+  ...workflowRunFields,
+})
+  .index('by_capture', ['captureId'])
+  .index('by_activation_status_expires', ['activationId', 'status', 'expiresAt'])
+  .index('by_workspace_created', ['workspaceId', 'createdAt'])
+  .index('by_expires', ['expiresAt']);
+
+const sessionAutomations = defineTable({
+  workspaceId: v.id('workspaces'),
+  ...automationDraftFields,
+}).index('by_workspace', ['workspaceId']);
+
+const sessionAutomationActivations = defineTable({
+  workspaceId: v.id('workspaces'),
+  revision: v.number(),
+  prompt: v.string(),
+  model: automationConnectionPin,
+  tools: v.array(automationConnectionPin),
+  enabledAt: v.number(),
+}).index('by_workspace', ['workspaceId']);
+
+const sessionAutomationRuns = defineTable({
+  workspaceId: v.id('workspaces'),
+  activationId: v.id('sessionAutomationActivations'),
+  captureId: v.id('captureUploads'),
+  sessionId: v.string(),
+  status: automationRunStatus,
+  permitHash: v.optional(v.string()),
+  allowedTools: v.optional(v.array(v.string())),
+  modelCalls: v.number(),
+  toolCalls: v.number(),
+  pendingTool: v.optional(automationToolMode),
+  automaticAttempted: v.boolean(),
+  createdAt: v.number(),
+  expiresAt: v.number(),
+})
+  .index('by_capture', ['captureId'])
+  .index('by_workspace_created', ['workspaceId', 'createdAt'])
+  .index('by_expires', ['expiresAt']);
+
 const schema = defineSchema({
   workspaces,
   embeds,
   captureUploads,
   integrations,
   integrationSecrets,
+  workflowDrafts,
+  workflowActivations,
+  workflowRuns,
+  sessionAutomations,
+  sessionAutomationActivations,
+  sessionAutomationRuns,
 });
 
 export default schema;

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { RecordingFrames } from '@/features/recordings/recording-frames';
-import type { RecordingArtifact } from '@/features/recordings/recording-contract';
+import type { RecordingArtifact } from '../../../convex/lib/recordingContract';
 
 const ORG = 'org_1';
 const CAP_ID = `cap_${'a'.repeat(24)}`;

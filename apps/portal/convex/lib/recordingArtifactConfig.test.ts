@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseArtifactOrigin, parseRecordingArtifactConfig } from './config';
+import { parseArtifactOrigin, parseRecordingArtifactConfig } from './recordingArtifactConfig';
 
 const ENV = {
   HIGHLITE_CAPTURE_ARTIFACT_ORIGIN: 'https://processor.example.com',

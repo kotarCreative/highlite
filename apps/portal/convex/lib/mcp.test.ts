@@ -1,0 +1,648 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+
+import {
+  MCP_CUSTOM_PROVIDER_ID,
+  MCP_LIMITS,
+  MCP_SERVERS_ENV,
+  getMcpServer,
+  listMcpServers,
+  mcpTargetFor,
+  openMcpForAutomation,
+  testMcpServer,
+} from './mcp';
+
+const TOKEN = 'reviewed-bearer-token';
+const ENDPOINT = 'https://mcp.example.test/mcp';
+const SESSION = 'session-reviewed';
+
+const SERVER = {
+  id: 'reviewed',
+  label: 'Reviewed tools',
+  url: ENDPOINT,
+  tools: [
+    { name: 'lookup', mode: 'read' },
+    { name: 'create_note', mode: 'automatic' },
+  ],
+};
+
+function setAllowlist(servers: unknown = [SERVER]) {
+  process.env[MCP_SERVERS_ENV] = JSON.stringify(servers);
+}
+
+function jsonResponse(payload: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { 'content-type': 'application/json', ...headers },
+  });
+}
+
+function rpcResult(id: unknown, result: unknown, headers: Record<string, string> = {}): Response {
+  return jsonResponse({ jsonrpc: '2.0', id, result }, headers);
+}
+
+function initializeResponse(id: unknown, protocolVersion = '2025-06-18'): Response {
+  return rpcResult(
+    id,
+    {
+      protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: 'reviewed', version: '1.0.0' },
+    },
+    { 'mcp-session-id': SESSION },
+  );
+}
+
+function rpcBody(init: RequestInit | undefined): { id?: unknown; method?: string } {
+  return typeof init?.body === 'string'
+    ? (JSON.parse(init.body) as { id?: unknown; method?: string })
+    : {};
+}
+
+function methods(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): string[] {
+  return fetchMock.mock.calls.map(([, init]) =>
+    typeof init?.body === 'string'
+      ? ((JSON.parse(init.body) as { method?: string }).method ?? init?.method)
+      : init?.method,
+  ) as string[];
+}
+
+function happyTransport(
+  tools: unknown[] = [
+    {
+      name: 'lookup',
+      description: 'Look something up',
+      inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+    },
+    {
+      name: 'create_note',
+      description: 'Create a note',
+      inputSchema: { type: 'object' },
+    },
+    {
+      name: 'not_reviewed',
+      description: 'Not exposed',
+      inputSchema: { type: 'object' },
+    },
+  ],
+) {
+  return vi.fn<typeof fetch>(async (_input, init) => {
+    const body = rpcBody(init);
+    if (body.method === 'initialize') return initializeResponse(body.id);
+    if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    if (body.method === 'tools/list') return rpcResult(body.id, { tools });
+    if (body.method === 'tools/call') {
+      return rpcResult(body.id, {
+        content: [
+          { type: 'text', text: 'first' },
+          { type: 'text', text: 'second' },
+        ],
+      });
+    }
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    throw new Error(`Unexpected MCP request ${String(body.method)}`);
+  });
+}
+
+afterEach(() => {
+  delete process.env[MCP_SERVERS_ENV];
+});
+
+describe('MCP operator allowlist', () => {
+  test('parses only the exact reviewed shape and resolves stable provider ids', () => {
+    setAllowlist();
+    expect(listMcpServers()).toEqual([
+      {
+        id: 'reviewed',
+        label: 'Reviewed tools',
+        url: ENDPOINT,
+        tools: [
+          { name: 'lookup', mode: 'read' },
+          { name: 'create_note', mode: 'automatic' },
+        ],
+      },
+    ]);
+    expect(getMcpServer('mcp_reviewed')).not.toBeNull();
+    expect(getMcpServer('reviewed')).toBeNull();
+    expect(getMcpServer('mcp_missing')).toBeNull();
+    expect(getMcpServer('mcp_')).toBeNull();
+  });
+
+  test.each([
+    ['not json', 'not json'],
+    ['not an array', { id: 'reviewed' }],
+    ['duplicate ids', [SERVER, SERVER]],
+    ['plain HTTP', [{ ...SERVER, url: 'http://mcp.example.test/mcp' }]],
+    ['loopback IPv4', [{ ...SERVER, url: 'https://127.0.0.1/mcp' }]],
+    ['private IPv4', [{ ...SERVER, url: 'https://10.0.0.8/mcp' }]],
+    ['loopback IPv6', [{ ...SERVER, url: 'https://[::1]/mcp' }]],
+    ['localhost', [{ ...SERVER, url: 'https://localhost/mcp' }]],
+    ['internal host', [{ ...SERVER, url: 'https://mcp.internal/mcp' }]],
+    ['single-label host', [{ ...SERVER, url: 'https://mcp/mcp' }]],
+    ['credentials', [{ ...SERVER, url: 'https://user:pass@mcp.example.test/mcp' }]],
+    ['query', [{ ...SERVER, url: 'https://mcp.example.test/mcp?debug=1' }]],
+    ['fragment', [{ ...SERVER, url: 'https://mcp.example.test/mcp#fragment' }]],
+    ['non-default port', [{ ...SERVER, url: 'https://mcp.example.test:8443/mcp' }]],
+    ['extra server key', [{ ...SERVER, extra: true }]],
+    ['missing tools', [{ id: 'reviewed', label: 'Reviewed', url: ENDPOINT }]],
+    ['unknown tool mode', [{ ...SERVER, tools: [{ name: 'lookup', mode: 'write' }] }]],
+    [
+      'duplicate tool names',
+      [
+        {
+          ...SERVER,
+          tools: [
+            { name: 'lookup', mode: 'read' },
+            { name: 'lookup', mode: 'automatic' },
+          ],
+        },
+      ],
+    ],
+    ['invalid tool name', [{ ...SERVER, tools: [{ name: 'look up', mode: 'read' }] }]],
+  ])('fails the whole allowlist closed for %s', (_label, input) => {
+    if (typeof input === 'string') {
+      process.env[MCP_SERVERS_ENV] = input;
+    } else {
+      setAllowlist(input);
+    }
+    expect(listMcpServers()).toEqual([]);
+  });
+
+  test('fails closed when one entry in a multi-server list is invalid', () => {
+    setAllowlist([SERVER, { ...SERVER, id: 'other', url: 'https://127.0.0.1/mcp' }]);
+    expect(listMcpServers()).toEqual([]);
+  });
+});
+
+describe('MCP Streamable HTTP automation', () => {
+  test('negotiates, filters to pinned allowlisted tools, and calls once without retry', async () => {
+    setAllowlist();
+    const fetchMock = happyTransport();
+
+    const session = await openMcpForAutomation({
+      providerId: 'mcp_reviewed',
+      config: {},
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+
+    expect(session).not.toBeNull();
+    expect(session?.tools).toEqual([
+      {
+        name: 'lookup',
+        description: 'Look something up',
+        inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+        mode: 'read',
+      },
+      {
+        name: 'create_note',
+        description: 'Create a note',
+        inputSchema: { type: 'object' },
+        mode: 'automatic',
+      },
+    ]);
+    expect(session?.tools.map((tool) => tool.name)).not.toContain('not_reviewed');
+
+    expect(await session!.call('lookup', { q: 'test' })).toEqual({
+      ok: true,
+      text: 'first\nsecond',
+    });
+    expect(methods(fetchMock)).toEqual([
+      'initialize',
+      'notifications/initialized',
+      'tools/list',
+      'tools/call',
+    ]);
+
+    const listInit = fetchMock.mock.calls[2]![1] as RequestInit;
+    const headers = listInit.headers as Record<string, string>;
+    expect(listInit.method).toBe('POST');
+    expect(listInit.redirect).toBe('error');
+    expect(headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(headers['mcp-session-id']).toBe(SESSION);
+    expect(headers['mcp-protocol-version']).toBe('2025-06-18');
+
+    expect(await session!.call('not_reviewed', {})).toEqual({ ok: false, uncertain: false });
+    expect(methods(fetchMock)).toHaveLength(4);
+  });
+
+  test('accepts a bounded SSE response for discovery and tool output', async () => {
+    setAllowlist();
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = rpcBody(init);
+      if (body.method === 'initialize') return initializeResponse(body.id);
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (body.method === 'tools/list') {
+        const payload = {
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [
+              {
+                name: 'lookup',
+                description: 'Look something up',
+                inputSchema: { type: 'object' },
+              },
+            ],
+          },
+        };
+        return new Response(`event: message\ndata: ${JSON.stringify(payload)}\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const payload = {
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { content: [{ type: 'text', text: 'streamed result' }] },
+        };
+        return new Response(`: keepalive\nevent: message\ndata: ${JSON.stringify(payload)}\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      throw new Error('Unexpected request');
+    });
+
+    const session = await openMcpForAutomation({
+      providerId: 'mcp_reviewed',
+      config: {},
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+    expect(session?.tools.map((tool) => tool.name)).toEqual(['lookup']);
+    expect(await session!.call('lookup', {})).toEqual({ ok: true, text: 'streamed result' });
+  });
+
+  test('returns null for an invalid response id, unsupported version, or changed session', async () => {
+    setAllowlist();
+
+    const badId = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = rpcBody(init);
+      if (body.method === 'initialize') return initializeResponse(99);
+      throw new Error('Unexpected request');
+    });
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: badId,
+      }),
+    ).toBeNull();
+
+    const badVersion = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = rpcBody(init);
+      if (body.method === 'initialize') return initializeResponse(body.id, '1999-01-01');
+      throw new Error('Unexpected request');
+    });
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: badVersion,
+      }),
+    ).toBeNull();
+
+    const changedSession = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = rpcBody(init);
+      if (body.method === 'initialize') return initializeResponse(body.id);
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (body.method === 'tools/list') {
+        return rpcResult(body.id, { tools: [] }, { 'mcp-session-id': 'different-session' });
+      }
+      throw new Error('Unexpected request');
+    });
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: changedSession,
+      }),
+    ).toBeNull();
+  });
+
+  test('returns null for a rejected credential, network failure, or oversized discovery', async () => {
+    setAllowlist();
+    const rejected = vi.fn<typeof fetch>(async () => new Response('denied', { status: 401 }));
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: rejected,
+      }),
+    ).toBeNull();
+
+    const network = vi.fn<typeof fetch>(async () => {
+      throw new Error('network');
+    });
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: network,
+      }),
+    ).toBeNull();
+
+    const oversized = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = rpcBody(init);
+      if (body.method === 'initialize') return initializeResponse(body.id);
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (body.method === 'tools/list') {
+        return new Response('x'.repeat(524_289), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error('Unexpected request');
+    });
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: oversized,
+      }),
+    ).toBeNull();
+  });
+
+  test('classifies tool-call failures without retrying', async () => {
+    setAllowlist();
+
+    async function runCall(responder: () => Promise<Response>) {
+      const fetchMock = happyTransport();
+      fetchMock.mockImplementation(async (_input, init) => {
+        const body = rpcBody(init);
+        if (body.method === 'initialize') return initializeResponse(body.id);
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        if (body.method === 'tools/list') {
+          return rpcResult(body.id, {
+            tools: [{ name: 'lookup', inputSchema: { type: 'object' } }],
+          });
+        }
+        if (body.method === 'tools/call') return await responder();
+        throw new Error('Unexpected request');
+      });
+      const session = await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: fetchMock,
+      });
+      const result = await session!.call('lookup', {});
+      expect(methods(fetchMock).filter((method) => method === 'tools/call')).toHaveLength(1);
+      return result;
+    }
+
+    expect(
+      await runCall(async () => {
+        throw new Error('lost response');
+      }),
+    ).toEqual({ ok: false, uncertain: true });
+    expect(await runCall(async () => new Response('denied', { status: 401 }))).toEqual({
+      ok: false,
+      uncertain: false,
+    });
+    expect(
+      await runCall(async () => {
+        const id = 3;
+        return rpcResult(id, { isError: true, content: [] });
+      }),
+    ).toEqual({ ok: false, uncertain: false });
+    expect(
+      await runCall(async () => {
+        const id = 3;
+        return jsonResponse({ jsonrpc: '2.0', id, error: { code: -32000, message: 'failed' } });
+      }),
+    ).toEqual({ ok: false, uncertain: true });
+    expect(
+      await runCall(async () => {
+        const id = 3;
+        return rpcResult(id, {
+          content: [{ type: 'text', text: 'x'.repeat(65_537) }],
+        });
+      }),
+    ).toEqual({ ok: false, uncertain: true });
+  });
+
+  test('rejects unknown tools and invalid arguments without a request', async () => {
+    setAllowlist();
+    const fetchMock = happyTransport();
+    const session = await openMcpForAutomation({
+      providerId: 'mcp_reviewed',
+      config: {},
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+
+    expect(await session!.call('not_reviewed', {})).toEqual({ ok: false, uncertain: false });
+    expect(await session!.call('lookup', [] as unknown as Record<string, unknown>)).toEqual({
+      ok: false,
+      uncertain: false,
+    });
+    expect(
+      await session!.call('lookup', { text: 'x'.repeat(MCP_LIMITS.requestBytes + 1) }),
+    ).toEqual({ ok: false, uncertain: false });
+    expect(methods(fetchMock)).toEqual(['initialize', 'notifications/initialized', 'tools/list']);
+  });
+
+  test('requires the live allowlist and a valid bearer token', async () => {
+    setAllowlist();
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_missing',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: happyTransport(),
+      }),
+    ).toBeNull();
+
+    const noToken = vi.fn<typeof fetch>();
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: {},
+        fetch: noToken,
+      }),
+    ).toBeNull();
+    expect(noToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('MCP discovery probe', () => {
+  test('counts only reviewed tools, then closes the session', async () => {
+    setAllowlist();
+    const fetchMock = happyTransport();
+
+    const result = await testMcpServer({
+      providerId: 'mcp_reviewed',
+      config: {},
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+
+    expect(result).toEqual({ ok: true, toolCount: 2 });
+    expect(methods(fetchMock)).toEqual([
+      'initialize',
+      'notifications/initialized',
+      'tools/list',
+      'DELETE',
+    ]);
+    expect(methods(fetchMock)).not.toContain('tools/call');
+  });
+
+  test('maps a rejected credential without exposing upstream text', async () => {
+    setAllowlist();
+    const result = await testMcpServer({
+      providerId: 'mcp_reviewed',
+      config: {},
+      secrets: { token: TOKEN },
+      fetch: vi.fn<typeof fetch>(async () => new Response(`denied ${TOKEN}`, { status: 403 })),
+    });
+    expect(result).toEqual({ ok: false, code: 'credential_rejected' });
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
+  });
+});
+
+describe('workspace-supplied MCP endpoint', () => {
+  const CUSTOM_URL = 'https://mcp.example.test/custom';
+
+  test('opens the exact HTTPS endpoint and exposes every listed tool read-only', async () => {
+    const fetchMock = happyTransport();
+    const session = await openMcpForAutomation({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL },
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+
+    expect(session?.tools.map(({ name, mode }) => ({ name, mode }))).toEqual([
+      { name: 'lookup', mode: 'read' },
+      { name: 'create_note', mode: 'read' },
+      { name: 'not_reviewed', mode: 'read' },
+    ]);
+    expect(await session!.call('create_note', { title: 'x' })).toEqual({
+      ok: true,
+      text: 'first\nsecond',
+    });
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(CUSTOM_URL);
+    const callInit = fetchMock.mock.calls[3]![1] as RequestInit;
+    expect(callInit.redirect).toBe('error');
+    expect((callInit.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  test('allowWrites exposes the same listed tools as automatic', async () => {
+    const session = await openMcpForAutomation({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL, allowWrites: 'true' },
+      secrets: { token: TOKEN },
+      fetch: happyTransport(),
+    });
+    expect(session?.tools.map(({ mode }) => mode)).toEqual(['automatic', 'automatic', 'automatic']);
+  });
+
+  test('resolves only the exact custom id through mcpTargetFor', () => {
+    expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, { url: CUSTOM_URL })).toEqual({
+      url: CUSTOM_URL,
+      tools: null,
+      defaultMode: 'read',
+    });
+    expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, { url: CUSTOM_URL, allowWrites: 'true' })).toEqual({
+      url: CUSTOM_URL,
+      tools: null,
+      defaultMode: 'automatic',
+    });
+    expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, {})).toBeNull();
+    expect(mcpTargetFor('mcp_missing', {})).toBeNull();
+  });
+
+  test('revalidates the custom URL and mode before every call', async () => {
+    const config: Record<string, string> = { url: CUSTOM_URL };
+    const fetchMock = happyTransport();
+    const session = await openMcpForAutomation({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config,
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+
+    config.url = 'https://mcp.example.test/other';
+    expect(await session!.call('lookup', {})).toEqual({ ok: false, uncertain: false });
+
+    config.url = CUSTOM_URL;
+    config.allowWrites = 'true';
+    expect(await session!.call('lookup', {})).toEqual({ ok: false, uncertain: false });
+    expect(methods(fetchMock)).not.toContain('tools/call');
+  });
+
+  test.each([
+    ['missing url', {}],
+    ['plain HTTP', { url: 'http://mcp.example.test/mcp' }],
+    ['private host', { url: 'https://10.0.0.8/mcp' }],
+    ['loopback host', { url: 'https://127.0.0.1/mcp' }],
+    ['query string', { url: 'https://mcp.example.test/mcp?debug=1' }],
+    ['credentials', { url: 'https://user:pass@mcp.example.test/mcp' }],
+    ['fragment', { url: 'https://mcp.example.test/mcp#fragment' }],
+  ])('fails closed for a %s', async (_label, config) => {
+    const fetchMock = vi.fn<typeof fetch>();
+    expect(
+      await openMcpForAutomation({
+        providerId: MCP_CUSTOM_PROVIDER_ID,
+        config,
+        secrets: { token: TOKEN },
+        fetch: fetchMock,
+      }),
+    ).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('caps discovery, skips duplicates and invalid names or schemas', async () => {
+    const many = Array.from({ length: 25 }, (_, index) => ({
+      name: `tool_${index}`,
+      inputSchema: { type: 'object' },
+    }));
+    const session = await openMcpForAutomation({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL },
+      secrets: { token: TOKEN },
+      fetch: happyTransport([
+        { name: 'lookup', inputSchema: { type: 'object' } },
+        { name: 'lookup', inputSchema: { type: 'object' } },
+        { name: 'bad name', inputSchema: { type: 'object' } },
+        { name: 'bad_schema', inputSchema: 'not-a-schema' },
+        ...many,
+      ]),
+    });
+    expect(session?.tools).toHaveLength(20);
+    expect(session?.tools.map(({ name }) => name).slice(0, 2)).toEqual(['lookup', 'tool_0']);
+    expect(session?.tools.map(({ name }) => name)).not.toContain('bad_schema');
+  });
+
+  test('counts discovered tools with the read-only probe', async () => {
+    const fetchMock = happyTransport();
+    const result = await testMcpServer({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL },
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+    expect(result).toEqual({ ok: true, toolCount: 3 });
+    expect(methods(fetchMock)).not.toContain('tools/call');
+  });
+
+  test('reports a typed failure for a missing endpoint', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    expect(
+      await testMcpServer({
+        providerId: MCP_CUSTOM_PROVIDER_ID,
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: fetchMock,
+      }),
+    ).toEqual({ ok: false, code: 'provider_unavailable' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

@@ -15,4 +15,10 @@ crons.interval(
   internal.captureUploads.cleanupExpired,
 );
 
+crons.interval(
+  'expire session automation history',
+  { minutes: 60 },
+  internal.sessionAutomation.cleanupExpired,
+);
+
 export default crons;

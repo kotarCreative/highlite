@@ -612,6 +612,48 @@ source.
 See [`AGENTS.md`](./AGENTS.md) for the implementation rules and the shared helper/error
 patterns.
 
+## Automations
+
+In the workspace account menu, open **Automations**. The trigger is fixed: a new portal recording
+finishes processing successfully. Choose a connected OpenAI or Anthropic model, enter a prompt,
+and optionally select the workspace MCP connections it can use. Save and enable the revision.
+For example: “Look for a duplicate of this report. If it is a new, reproducible bug, file a ticket.
+Otherwise do nothing.” The prompt cannot grant permissions or enable tools. Pause stops new
+dispatch and revokes further requests from active runs, but cannot undo a request already sent.
+Editing or retesting a connection requires re-enabling the automation.
+
+Only recordings uploaded with the current disclosure after activation qualify. Old drafts are
+not converted or replayed, and failed or legacy relay sessions do not trigger runs. The model
+receives bounded captions and narration; selected MCP tools may receive relevant details in their
+arguments. Screenshots, audio, the raw ZIP, and host labels are excluded. The run can make up to
+three tool calls, only one of which can be an automatic write. Updates to existing Jira issues
+and other actions that require approval are not exposed. An uncertain write is never retried.
+Run status expires with the recording, not with data stored on third-party sites.
+
+MCP servers are either added by a workspace admin, which is trusted at workspace level and is
+not reviewed by the deployment operator, or pinned in the optional operator catalog. Every call
+still transits Convex; the isolated executor never contacts an MCP server directly.
+
+### Isolated executor setup
+
+The [executor Worker](automation-executor/) runs the prompt loop in a fresh Dynamic Worker with
+outbound network access disabled. Its only binding is a per-run broker interface for the model
+and granted MCP tools. The sandbox does not receive model keys, MCP tokens, the executor key, or
+Convex database bindings. Convex is the credential broker and checks the live authorization for
+each request. There is no built-in web access. Production requires a Cloudflare
+[Workers Paid plan](https://developers.cloudflare.com/dynamic-workers/pricing/).
+
+On **Convex**, configure the existing processor artifact reader
+(`HIGHLITE_CAPTURE_ARTIFACT_ORIGIN`, `HIGHLITE_CAPTURE_ARTIFACT_TOKEN`, and
+`HIGHLITE_CAPTURE_ARTIFACT_ORG_ID`, matching `HIGHLITE_CAPTURE_ORG_ID`),
+`HIGHLITE_INTEGRATION_SECRET_KEY`, `HIGHLITE_AUTOMATION_EXECUTOR_URL` (exact executor `/run` URL),
+and `HIGHLITE_AUTOMATION_EXECUTOR_KEY` (a distinct high-entropy base64url secret). On the trusted
+executor host configure the same key and `HIGHLITE_AUTOMATION_BROKER_URL` (exact Convex site URL
+ending in `/api/session-automation/broker`). Never set any of these as `VITE_` variables or pass
+them to the Dynamic Worker. See [MCP servers](../../docs/integrations.md#mcp-servers) for the two
+setup paths: workspace-added servers and the optional operator catalog. Missing executor
+configuration fails closed; there is no in-process fallback.
+
 ## Embed and capture
 
 The current portal embed records after an explicit, permission-backed start and uploads a
@@ -1103,10 +1145,11 @@ Content-Security-Policy:
 
 ## Integrations
 
-Owners and admins get an **Integrations** page for workspace-scoped provider connections. The
-first slice is a connection framework for AI providers (OpenAI and Anthropic); it does not read
-captures, create issues, or run automatically. See [the integrations guide](../../docs/integrations.md)
-for the architecture, provider registry, and security model.
+Owners and admins can connect OpenAI, Anthropic, and MCP servers from the **Integrations** page.
+Credentials are used for read-only connection checks and for explicitly enabled
+[automations](#automations). Legacy native Jira connections cannot be used in automations.
+See [the integrations guide](../../docs/integrations.md) for the architecture, provider registry,
+and security model.
 
 - Provider credentials are **write-only** in the portal. They are encrypted with AES-256-GCM
   before storage and never returned, logged, or prefilled.
@@ -1117,7 +1160,18 @@ for the architecture, provider registry, and security model.
   Never put it in a `VITE_` variable, Worker configuration, the browser, or metadata.
 - Connections use the same tenant helper as the rest of the portal: admin/owner-only, scoped to
   the live Better Auth organization, and never fetched by `_id` alone.
-- Connection tests are read-only, use fixed provider endpoints, and never send capture content.
+- Connection tests are read-only and never send capture content. Model tests use fixed provider
+  API paths on approved hosts. An MCP test checks that the configured endpoint answers and counts
+  its advertised tools without listing names or invoking a tool.
+- To add an MCP server, choose **Custom MCP server**, enter the public HTTPS URL, choose
+  **Read-only** or **Allow one change per run**, and save a bearer token. Convex is the only
+  egress point; redirects, plain HTTP, and private or loopback hosts are rejected.
+- An admin-added MCP server is trusted at workspace level. This POC does not review the server
+  or its advertised tools and does not restrict egress to reviewed hosts; hardening and
+  allowlisting are a later decision.
+- The optional operator [catalog](../../docs/integrations.md#mcp-servers) pins reviewed endpoints
+  and tool modes. It remains the path for restricting egress to reviewed hosts; a workspace does
+  not need it to add its own server.
 
 Adding a provider is one entry in `convex/lib/integrationProviders.ts`; the catalog and form are
 generated from it.

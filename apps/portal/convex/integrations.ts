@@ -99,8 +99,16 @@ export const connect = action({
     if (provider === null) {
       return appError('provider_unsupported', 'That provider is not supported.');
     }
+    if (provider.connectable === false) {
+      return appError(
+        'provider_unsupported',
+        'That provider is no longer available for new connections.',
+      );
+    }
 
-    const label = normalizeIntegrationLabel(args.label);
+    const label = normalizeIntegrationLabel(
+      provider.allowCustomLabel === false ? provider.name : args.label,
+    );
     if (!label.ok) {
       return appError(label.code, label.message);
     }
@@ -163,7 +171,9 @@ export const update = mutation({
       return appError('provider_unsupported', 'That provider is not supported.');
     }
 
-    const label = normalizeIntegrationLabel(args.label);
+    const label = normalizeIntegrationLabel(
+      provider.allowCustomLabel === false ? provider.name : args.label,
+    );
     if (!label.ok) {
       return appError(label.code, label.message);
     }

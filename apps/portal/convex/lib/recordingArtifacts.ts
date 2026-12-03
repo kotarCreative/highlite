@@ -1,10 +1,14 @@
-import { parseRecordingArtifact, type RecordingArtifact } from '../recording-contract';
-import type { RecordingArtifactConfig } from './config';
+import type { RecordingArtifactConfig } from './recordingArtifactConfig';
+import { parseRecordingArtifact, type RecordingArtifact } from './recordingContract';
 
 /**
  * Server-only processor reader. It uses exactly one configured read token,
  * never forwards browser cookies or headers, never follows a redirect, bounds
  * every JSON read before parsing, and streams PNG bodies without buffering.
+ *
+ * This module lives under `convex/lib` so the portal Worker and the Convex
+ * workflow runner share one transport and one response policy; neither
+ * reimplements the read.
  */
 
 export type RecordingFetch = (input: string, init?: RequestInit) => Promise<Response>;

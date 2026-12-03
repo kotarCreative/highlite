@@ -16,6 +16,7 @@ import {
   newCaptureSessionId,
   normalizeCaptureOrigin,
 } from './lib/capturePolicy';
+import { enqueueSessionAutomation } from './lib/sessionAutomation';
 import { normalizeSessionMetadata } from './lib/sessionMetadata';
 import { requireTenantForExpectedOrg } from './lib/tenant';
 import { isValidPublicKey, tryNormalizeWebsiteOrigin } from './lib/validation';
@@ -391,6 +392,14 @@ export const finalizeUpload = internalMutation({
     origin: v.string(),
     reservationId: v.id('captureUploads'),
     storageId: v.id('_storage'),
+    /**
+     * Versioned pre-recording disclosure opt-in from the upload request. Version
+     * 1 is the legacy automatic Jira-graph marker; version 2 is the current
+     * private session-automation marker. Only the first reserved→queued
+     * transition records it; an idempotent repeat never changes an already
+     * finalized row or upgrades its marker.
+     */
+    workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2))),
   },
   returns: finalizeResultValidator,
   handler: async (ctx, args) => {
@@ -443,6 +452,9 @@ export const finalizeUpload = internalMutation({
       status: 'queued',
       storageId: args.storageId,
       expiresAt: now + CAPTURE_SOURCE_TTL_MS,
+      ...(args.workflowDisclosure !== undefined
+        ? { workflowDisclosure: args.workflowDisclosure }
+        : {}),
     });
     return { kind: 'created' as const, sessionId: row.sessionId };
   },
@@ -608,6 +620,12 @@ export const recordProcessingOutcome = internalMutation({
     if (row.status !== 'queued' || row.storageId === undefined) return false;
     await ctx.storage.delete(row.storageId);
     await ctx.db.patch(row._id, { status, storageId: undefined });
+    // Only the first terminal processed transition starts private automation,
+    // and only for the current disclosure marker. A failure outcome and an
+    // idempotent repeat returned above. `row` is the document read before this
+    // patch, so the enqueue sees the finalized upload's organization, marker,
+    // session, and expiry.
+    if (status === 'processed') await enqueueSessionAutomation(ctx, row);
     return true;
   },
 });

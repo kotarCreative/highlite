@@ -1,4 +1,7 @@
-import { parseRecordingFrameIndex, parseRecordingId } from '../recording-contract';
+import {
+  parseRecordingFrameIndex,
+  parseRecordingId,
+} from '../../../../convex/lib/recordingContract';
 import type { RecordingErrorCode } from './errors';
 
 export type RecordingResource =

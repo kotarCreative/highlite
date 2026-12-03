@@ -214,6 +214,7 @@ type UploadOptions = {
   contentLength?: string | null;
   contentEncoding?: string | null;
   metadataHeader?: string | null;
+  workflowDisclosure?: string | null;
 };
 
 async function upload(t: Test, site: TestSite, options: UploadOptions = {}) {
@@ -238,6 +239,9 @@ async function upload(t: Test, site: TestSite, options: UploadOptions = {}) {
   }
   if (options.metadataHeader !== null && options.metadataHeader !== undefined) {
     headers['X-Highlite-Session-Metadata'] = options.metadataHeader;
+  }
+  if (options.workflowDisclosure !== null && options.workflowDisclosure !== undefined) {
+    headers['X-Highlite-Workflow-Disclosure'] = options.workflowDisclosure;
   }
 
   const isStream = options.body instanceof ReadableStream;
@@ -348,7 +352,7 @@ describe('capture upload CORS preflight', () => {
         Origin: site.origin,
         'Access-Control-Request-Method': 'POST',
         'Access-Control-Request-Headers':
-          'authorization, content-type, x-highlite-upload-id, x-highlite-session-metadata',
+          'authorization, content-type, x-highlite-upload-id, x-highlite-session-metadata, x-highlite-workflow-disclosure',
       },
     });
 
@@ -356,7 +360,7 @@ describe('capture upload CORS preflight', () => {
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(site.origin);
     expect(response.headers.get('Access-Control-Allow-Methods')).toBe('POST, OPTIONS');
     expect(response.headers.get('Access-Control-Allow-Headers')).toBe(
-      'Authorization, Content-Type, X-Highlite-Upload-Id, X-Highlite-Session-Metadata',
+      'Authorization, Content-Type, X-Highlite-Upload-Id, X-Highlite-Session-Metadata, X-Highlite-Workflow-Disclosure',
     );
     expect(response.headers.get('Access-Control-Expose-Headers')).toBe(
       'X-Highlite-Upload-Id, Retry-After',
@@ -564,6 +568,73 @@ describe('capture upload POST', () => {
       }),
     ).toHaveLength(1);
     expect(legacyPayload.sessionId).toMatch(/^cap_/);
+  });
+
+  test('records only understood workflow disclosure versions and never upgrades a retry', async () => {
+    const t = newTest();
+    const { site } = await setupCapture(t, { slug: 'capture-disclosure', role: 'member' });
+
+    const legacy = await upload(t, site, {
+      uploadId: uuid(730),
+      body: zipBytes(16),
+      workflowDisclosure: '1',
+    });
+    expect(legacy.status).toBe(201);
+    const legacyPayload = await legacy.json();
+
+    // A manual retry of the same upload cannot upgrade the stored marker.
+    const upgraded = await upload(t, site, {
+      uploadId: uuid(730),
+      body: zipBytes(16),
+      workflowDisclosure: '2',
+    });
+    expect(upgraded.status).toBe(200);
+    expect(await upgraded.json()).toEqual(legacyPayload);
+
+    const current = await upload(t, site, {
+      uploadId: uuid(731),
+      body: zipBytes(16),
+      workflowDisclosure: '2',
+    });
+    expect(current.status).toBe(201);
+    const currentPayload = await current.json();
+
+    const downgraded = await upload(t, site, {
+      uploadId: uuid(731),
+      body: zipBytes(16),
+      workflowDisclosure: '1',
+    });
+    expect(downgraded.status).toBe(200);
+    expect(await downgraded.json()).toEqual(currentPayload);
+
+    const unmarked = await upload(t, site, { uploadId: uuid(732), body: zipBytes(16) });
+    expect(unmarked.status).toBe(201);
+    const unmarkedPayload = await unmarked.json();
+
+    const lateMarker = await upload(t, site, {
+      uploadId: uuid(732),
+      body: zipBytes(16),
+      workflowDisclosure: '2',
+    });
+    expect(lateMarker.status).toBe(200);
+    expect(await lateMarker.json()).toEqual(unmarkedPayload);
+
+    // A newer marker version is a consent record this deployment does not
+    // understand, so it is stored as absent rather than rejecting the upload.
+    const unknown = await upload(t, site, {
+      uploadId: uuid(733),
+      body: zipBytes(16),
+      workflowDisclosure: '3',
+    });
+    expect(unknown.status).toBe(201);
+    const unknownPayload = await unknown.json();
+
+    const rows = await t.run(async (ctx) => await ctx.db.query('captureUploads').collect());
+    const bySession = new Map(rows.map((row) => [row.sessionId, row]));
+    expect(bySession.get(legacyPayload.sessionId)?.workflowDisclosure).toBe(1);
+    expect(bySession.get(currentPayload.sessionId)?.workflowDisclosure).toBe(2);
+    expect(bySession.get(unmarkedPayload.sessionId)?.workflowDisclosure).toBeUndefined();
+    expect(bySession.get(unknownPayload.sessionId)?.workflowDisclosure).toBeUndefined();
   });
 
   test('is idempotent across retries and concurrent duplicate requests', async () => {

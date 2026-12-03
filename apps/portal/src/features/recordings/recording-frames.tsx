@@ -7,7 +7,7 @@ import {
   recordingFrameUrl,
   type RecordingArtifact,
   type RecordingFrame,
-} from '@/features/recordings/recording-contract';
+} from '../../../convex/lib/recordingContract';
 import { formatDuration } from '@/features/sessions/format';
 
 function RecordingFrameFigure({

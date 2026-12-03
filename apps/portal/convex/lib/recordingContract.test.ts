@@ -8,7 +8,7 @@ import {
   recordingDetailUrl,
   recordingFrameUrl,
   RECORDINGS_MAX_FRAMES,
-} from './recording-contract';
+} from './recordingContract';
 
 const CAP_ID = `cap_${'a'.repeat(24)}`;
 

@@ -100,6 +100,12 @@ export const insertConnection = internalMutation({
     if (provider === null) {
       return appError('provider_unsupported', 'That provider is not supported.');
     }
+    if (provider.connectable === false) {
+      return appError(
+        'provider_unsupported',
+        'That provider is no longer available for new connections.',
+      );
+    }
 
     const label = normalizeIntegrationLabel(args.label);
     if (!label.ok) {

@@ -1,12 +1,14 @@
 /**
  * Server-only configuration for the private recording artifact reader.
  *
- * The origin, read token, and workspace pin are Worker/SSR runtime settings,
- * not VITE variables and never client input. There is exactly one processor
- * and one workspace per Worker: the browser's `workspace` value is an equality
- * assertion checked by the request handler, never a selector. This is a
- * separate path from the legacy relay reader; its configuration names are not
- * shared, and neither can stand in for the other.
+ * The origin, read token, and workspace pin are runtime settings: Worker/SSR
+ * environment values for the authenticated Sessions reader and Convex
+ * deployment variables for the workflow reader. They are not VITE variables
+ * and never client input. There is exactly one processor and one workspace per
+ * deployment: the browser's `workspace` value is an equality assertion checked
+ * by the request handler, never a selector. This is a separate path from the
+ * legacy relay reader; its configuration names are not shared, and neither can
+ * stand in for the other.
  */
 
 export interface RecordingArtifactConfig {

@@ -4,7 +4,13 @@ import { ConvexError } from 'convex/values';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { api, components } from './_generated/api';
-import { INTEGRATION_SECRET_KEY_ENV } from './lib/integrationSecrets';
+import {
+  INTEGRATION_SECRET_KEY_ENV,
+  encryptIntegrationSecret,
+  integrationSecretAad,
+  loadIntegrationSecretKey,
+} from './lib/integrationSecrets';
+import { MCP_SERVERS_ENV } from './lib/mcp';
 import betterAuthSchema from './betterAuth/schema';
 import schema from './schema';
 
@@ -13,6 +19,71 @@ const authModules = import.meta.glob(['./betterAuth/**/*.ts', '!./betterAuth/**/
 
 const ISSUER = 'https://convex.test';
 const SECRET_VALUE = 'sk-test-value-that-must-never-be-returned';
+const MCP_TOKEN = 'reviewed-mcp-token-that-must-never-be-returned';
+const MCP_ALLOWLIST = [
+  {
+    id: 'reviewed',
+    label: 'Reviewed actions',
+    url: 'https://mcp.example.test/mcp',
+    tools: [
+      { name: 'create_note', mode: 'automatic' },
+      { name: 'lookup', mode: 'read' },
+    ],
+  },
+] as const;
+
+function setMcpAllowlist() {
+  process.env[MCP_SERVERS_ENV] = JSON.stringify(MCP_ALLOWLIST);
+}
+
+function mcpFetch() {
+  return vi.fn<typeof fetch>(async (_input, init) => {
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    const body =
+      typeof init?.body === 'string'
+        ? (JSON.parse(init.body) as { id?: number; method?: string })
+        : {};
+    if (body.method === 'initialize') {
+      return Response.json(
+        {
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'reviewed', version: '1.0.0' },
+          },
+        },
+        { headers: { 'mcp-session-id': 'mcp-session-test' } },
+      );
+    }
+    if (body.method === 'notifications/initialized') {
+      return new Response(null, { status: 202 });
+    }
+    if (body.method === 'tools/list') {
+      return Response.json({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          tools: [
+            { name: 'create_note', description: 'Create a note', inputSchema: { type: 'object' } },
+            { name: 'lookup', description: 'Look something up', inputSchema: { type: 'object' } },
+            { name: 'not_reviewed', description: 'Not exposed', inputSchema: { type: 'object' } },
+          ],
+        },
+      });
+    }
+    throw new Error(`Unexpected MCP request ${String(body.method)}`);
+  });
+}
+
+function mcpMethods(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): string[] {
+  return fetchMock.mock.calls.map(([, init]) =>
+    typeof init?.body === 'string'
+      ? ((JSON.parse(init.body) as { method?: string }).method ?? init?.method)
+      : init?.method,
+  ) as string[];
+}
 
 function testKey(): string {
   const bytes = new Uint8Array(32);
@@ -135,8 +206,52 @@ async function openAiRow(t: Test) {
   });
 }
 
+async function seedLegacyJira(t: Test, tenant: SeededTenant) {
+  const key = await loadIntegrationSecretKey();
+  if (key === null) throw new Error('Integration key is not configured');
+  const email = 'jira-admin@example.test';
+  const encrypted = await encryptIntegrationSecret(
+    key,
+    JSON.stringify({ email, apiKey: SECRET_VALUE }),
+    integrationSecretAad('jira', tenant.orgId),
+  );
+  await identityFor(t, tenant).mutation(api.workspaces.ensure, {
+    expectedOrgId: tenant.orgId,
+  });
+  return await t.run(async (ctx) => {
+    const workspace = await ctx.db
+      .query('workspaces')
+      .withIndex('by_org', (q) => q.eq('orgId', tenant.orgId))
+      .first();
+    if (workspace === null) throw new Error('Workspace was not created');
+    const now = Date.now();
+    const id = await ctx.db.insert('integrations', {
+      workspaceId: workspace._id,
+      providerId: 'jira',
+      label: 'Jira Cloud',
+      config: { siteUrl: 'https://team-name.atlassian.net' },
+      state: 'unverified',
+      createdAt: now,
+      updatedAt: now,
+      createdBy: 'legacy-seed',
+    });
+    await ctx.db.insert('integrationSecrets', {
+      workspaceId: workspace._id,
+      integrationId: id,
+      providerId: 'jira',
+      keyVersion: encrypted.keyVersion,
+      iv: encrypted.iv,
+      ciphertext: encrypted.ciphertext,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { id, email };
+  });
+}
+
 afterEach(() => {
   delete process.env[INTEGRATION_SECRET_KEY_ENV];
+  delete process.env[MCP_SERVERS_ENV];
   vi.unstubAllGlobals();
 });
 
@@ -190,8 +305,14 @@ describe('integration framework', () => {
     expect(overview).not.toBeNull();
     expect(overview?.connections).toEqual([]);
     expect(overview?.secretStorageConfigured).toBe(true);
-    expect(overview?.providers.map((provider) => provider.id)).toEqual(['openai', 'anthropic']);
+    expect(overview?.providers.map((provider) => provider.id)).toEqual([
+      'openai',
+      'anthropic',
+      'jira',
+      'mcp_custom',
+    ]);
     expect(overview?.providers[0]?.secretFields[0]?.key).toBe('apiKey');
+    expect(overview?.providers.find((provider) => provider.id === 'jira')?.connectable).toBe(false);
 
     await expect(
       identityFor(t, admin).query(api.integrations.overview, { expectedOrgId: 'org_other' }),
@@ -241,6 +362,73 @@ describe('integration framework', () => {
     });
     expect(overview?.connections).toHaveLength(1);
     expect(JSON.stringify(overview)).not.toContain(SECRET_VALUE);
+  });
+
+  test('blocks new Jira connections while preserving a legacy row for test and removal', async () => {
+    process.env[INTEGRATION_SECRET_KEY_ENV] = testKey();
+    const t = newTest();
+    const admin = await seedTenant(t, { slug: 'admin', role: 'admin' });
+    const caller = identityFor(t, admin);
+    const org = { expectedOrgId: admin.orgId };
+    const legacyArgs = {
+      ...org,
+      providerId: 'jira',
+      label: '',
+      config: { siteUrl: 'https://team-name.atlassian.net' },
+      secret: { email: 'jira-admin@example.test', apiKey: SECRET_VALUE },
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ accountId: 'test-account' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await errorCode(caller.action(api.integrations.connect, legacyArgs))).toBe(
+      'provider_unsupported',
+    );
+    expect((await caller.query(api.integrations.overview, org))?.connections).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const legacy = await seedLegacyJira(t, admin);
+    const overview = await caller.query(api.integrations.overview, org);
+    expect(overview?.connections).toHaveLength(1);
+    expect(overview?.connections[0]).toMatchObject({
+      providerId: 'jira',
+      label: 'Jira Cloud',
+      config: { siteUrl: 'https://team-name.atlassian.net' },
+      state: 'unverified',
+    });
+    expect(overview?.providers.find((provider) => provider.id === 'jira')).toMatchObject({
+      allowCustomLabel: false,
+      connectable: false,
+      configFields: [{ key: 'siteUrl', required: true }],
+      secretFields: [
+        { key: 'email', kind: 'email' },
+        { key: 'apiKey', kind: 'password' },
+      ],
+    });
+
+    const result = await caller.action(api.integrations.test, {
+      ...org,
+      id: legacy.id,
+    });
+    expect(result).toEqual({ ok: true, message: 'Credential accepted.', code: null });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://team-name.atlassian.net/rest/api/3/myself',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          authorization: `Basic ${btoa(`jira-admin@example.test:${SECRET_VALUE}`)}`,
+        }),
+      }),
+    );
+
+    await caller.mutation(api.integrations.disconnect, { ...org, id: legacy.id });
+    const remaining = await t.run(async (ctx) => ({
+      integrations: await ctx.db.query('integrations').collect(),
+      secrets: await ctx.db.query('integrationSecrets').collect(),
+    }));
+    expect(remaining.integrations).toEqual([]);
+    expect(remaining.secrets).toEqual([]);
+    const serialized = JSON.stringify([overview, result, remaining]);
+    expect(serialized).not.toContain('jira-admin@example.test');
+    expect(serialized).not.toContain(SECRET_VALUE);
   });
 
   test('rejects duplicate providers, unknown providers, and invalid input', async () => {
@@ -459,6 +647,217 @@ describe('integration framework', () => {
         }),
       ),
     ).toBe('integration_secret_missing');
+  });
+
+  test('connects and discovers a reviewed MCP server without listing or invoking tools', async () => {
+    process.env[INTEGRATION_SECRET_KEY_ENV] = testKey();
+    setMcpAllowlist();
+    const t = newTest();
+    const admin = await seedTenant(t, { slug: 'admin', role: 'admin' });
+    const caller = identityFor(t, admin);
+    const org = { expectedOrgId: admin.orgId };
+
+    const before = await caller.query(api.integrations.overview, org);
+    const provider = before?.providers.find((entry) => entry.id === 'mcp_reviewed');
+    expect(provider).toMatchObject({
+      name: 'Reviewed actions',
+      category: 'tools',
+      allowCustomLabel: false,
+      connectable: true,
+      capabilities: ['tools.mcp'],
+      configFields: [],
+      secretFields: [{ key: 'token' }],
+    });
+
+    expect(
+      await errorCode(
+        caller.action(api.integrations.connect, {
+          ...org,
+          providerId: 'mcp_reviewed',
+          label: 'ignored',
+          config: {},
+          secret: {},
+        }),
+      ),
+    ).toBe('invalid_credential');
+    expect(
+      await errorCode(
+        caller.action(api.integrations.connect, {
+          ...org,
+          providerId: 'mcp_other',
+          label: 'Other',
+          config: {},
+          secret: { token: MCP_TOKEN },
+        }),
+      ),
+    ).toBe('provider_unsupported');
+    expect(
+      await errorCode(
+        caller.action(api.integrations.connect, {
+          ...org,
+          providerId: 'mcp_reviewed',
+          label: 'Reviewed actions',
+          config: { url: 'https://attacker.example.test/mcp' },
+          secret: { token: MCP_TOKEN },
+        }),
+      ),
+    ).toBe('invalid_config');
+
+    const connection = await caller.action(api.integrations.connect, {
+      ...org,
+      providerId: 'mcp_reviewed',
+      label: 'ignored',
+      config: {},
+      secret: { token: MCP_TOKEN },
+    });
+    expect(connection).toMatchObject({
+      providerId: 'mcp_reviewed',
+      label: 'Reviewed actions',
+      config: {},
+      state: 'unverified',
+      hasSecret: true,
+    });
+    expect(JSON.stringify(connection)).not.toContain(MCP_TOKEN);
+    expect(
+      await errorCode(
+        caller.action(api.integrations.connect, {
+          ...org,
+          providerId: 'mcp_reviewed',
+          label: 'Duplicate',
+          config: {},
+          secret: { token: MCP_TOKEN },
+        }),
+      ),
+    ).toBe('already_connected');
+
+    const fetchMock = mcpFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await caller.action(api.integrations.test, { ...org, id: connection._id });
+    expect(result).toEqual({
+      ok: true,
+      message: 'Credential accepted. 2 tools available.',
+      code: null,
+    });
+    expect(mcpMethods(fetchMock)).toEqual([
+      'initialize',
+      'notifications/initialized',
+      'tools/list',
+      'DELETE',
+    ]);
+    expect(mcpMethods(fetchMock)).not.toContain('tools/call');
+    expect(JSON.stringify(result)).not.toContain('create_note');
+    expect(JSON.stringify(result)).not.toContain('lookup');
+
+    const after = await caller.query(api.integrations.overview, org);
+    expect(after?.connections[0]?.state).toBe('connected');
+    const stored = await t.run(async (ctx) => ctx.db.query('integrationSecrets').first());
+    expect(stored).toMatchObject({ providerId: 'mcp_reviewed', ciphertext: expect.any(String) });
+    expect(JSON.stringify([connection, result, after, stored])).not.toContain(MCP_TOKEN);
+  });
+
+  test('connects a workspace custom MCP server with a validated URL and discovers tools', async () => {
+    process.env[INTEGRATION_SECRET_KEY_ENV] = testKey();
+    const t = newTest();
+    const admin = await seedTenant(t, { slug: 'admin', role: 'admin' });
+    const caller = identityFor(t, admin);
+    const org = { expectedOrgId: admin.orgId };
+
+    const before = await caller.query(api.integrations.overview, org);
+    expect(before?.providers.find((entry) => entry.id === 'mcp_custom')).toMatchObject({
+      name: 'Custom MCP server',
+      category: 'tools',
+      allowCustomLabel: true,
+      connectable: true,
+      capabilities: ['tools.mcp'],
+      secretFields: [{ key: 'token', kind: 'password' }],
+      configFields: [
+        { key: 'url', required: true, defaultValue: null, options: [] },
+        {
+          key: 'allowWrites',
+          defaultValue: 'false',
+          options: [
+            { value: 'false', label: 'Read-only' },
+            { value: 'true', label: 'Allow one change per run' },
+          ],
+        },
+      ],
+    });
+
+    for (const config of [
+      {},
+      { url: 'http://mcp.example.test/mcp' },
+      { url: 'https://127.0.0.1/mcp' },
+      { url: 'https://mcp.example.test/mcp?debug=1' },
+      { url: 'https://user:pass@mcp.example.test/mcp' },
+    ] as Record<string, string>[]) {
+      expect(
+        await errorCode(
+          caller.action(api.integrations.connect, {
+            ...org,
+            providerId: 'mcp_custom',
+            label: 'Custom',
+            config,
+            secret: { token: MCP_TOKEN },
+          }),
+        ),
+      ).toBe('invalid_config');
+    }
+
+    const connection = await caller.action(api.integrations.connect, {
+      ...org,
+      providerId: 'mcp_custom',
+      label: 'My MCP',
+      config: { url: 'https://custom.example.test/mcp' },
+      secret: { token: MCP_TOKEN },
+    });
+    expect(connection).toMatchObject({
+      providerId: 'mcp_custom',
+      label: 'My MCP',
+      config: { url: 'https://custom.example.test/mcp', allowWrites: 'false' },
+      state: 'unverified',
+      hasSecret: true,
+    });
+    expect(JSON.stringify(connection)).not.toContain(MCP_TOKEN);
+
+    const fetchMock = mcpFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await caller.action(api.integrations.test, { ...org, id: connection._id });
+    expect(result).toEqual({
+      ok: true,
+      message: 'Credential accepted. 3 tools available.',
+      code: null,
+    });
+    expect(mcpMethods(fetchMock)).toEqual([
+      'initialize',
+      'notifications/initialized',
+      'tools/list',
+      'DELETE',
+    ]);
+    expect(mcpMethods(fetchMock)).not.toContain('tools/call');
+
+    expect(
+      await errorCode(
+        caller.mutation(api.integrations.update, {
+          id: connection._id,
+          ...org,
+          label: 'My MCP',
+          config: { url: 'https://10.0.0.8/mcp' },
+        }),
+      ),
+    ).toBe('invalid_config');
+
+    const updated = await caller.mutation(api.integrations.update, {
+      id: connection._id,
+      ...org,
+      label: 'Writes',
+      config: { url: 'https://custom.example.test/mcp', allowWrites: 'true' },
+    });
+    expect(updated.config).toEqual({
+      url: 'https://custom.example.test/mcp',
+      allowWrites: 'true',
+    });
+    expect(updated.state).toBe('unverified');
+    expect(JSON.stringify([connection, result, updated])).not.toContain(MCP_TOKEN);
   });
 
   test('fails closed when credential storage is not configured', async () => {

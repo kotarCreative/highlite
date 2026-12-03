@@ -4,6 +4,7 @@ import {
   createHighlite,
   RAW_CAPTURE_SESSION_METADATA_HEADER,
   RAW_CAPTURE_UPLOAD_MAX_BYTES,
+  RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER,
   type ContinuousVideoProvider,
   type FrameProvider,
   type HighliteManifest,
@@ -155,6 +156,7 @@ describe('SDK raw capture upload', () => {
         endpoint: uploadEndpoint,
         token: uploadToken,
         sessionMetadataHeader,
+        workflowDisclosureHeader: '1',
       });
 
       expect(result).toEqual({ sessionId: 'queued-session', status: 'queued' });
@@ -165,6 +167,7 @@ describe('SDK raw capture upload', () => {
         'Content-Type': 'application/zip',
         Authorization: `Bearer ${uploadToken}`,
         [RAW_CAPTURE_SESSION_METADATA_HEADER]: sessionMetadataHeader,
+        [RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER]: '1',
       });
       const uploadId = (init.headers as Record<string, string>)['X-Highlite-Upload-Id'];
       expect(uploadId).toMatch(
@@ -263,6 +266,28 @@ describe('SDK raw capture upload', () => {
             sessionMetadataHeader,
           }),
         ).rejects.toThrow(/session metadata header/i);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await controller.destroy();
+    }
+  });
+
+  it('rejects an invalid workflow disclosure header before making a request', async () => {
+    stubSdkBrowser();
+    const fetchMock = vi.fn(async () => queuedResponse());
+    vi.stubGlobal('fetch', fetchMock);
+    const { controller } = await captureWithVideo();
+
+    try {
+      for (const workflowDisclosureHeader of ['', '0', 'v1', '1\n', '1'.repeat(9), ' 1']) {
+        await expect(
+          controller.uploadRaw({
+            endpoint: uploadEndpoint,
+            token: uploadToken,
+            workflowDisclosureHeader,
+          }),
+        ).rejects.toThrow(/workflow disclosure header/i);
       }
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {

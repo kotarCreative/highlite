@@ -1,4 +1,5 @@
 import { createHighlite } from '@highlite/sdk';
+import { WORKFLOW_DISCLOSURE_HEADER_VALUE } from '../convex/lib/workflowDisclosure';
 import { isSupportedPortalOrigin } from './lib/embed';
 import { mountEmbedSetupError } from './lib/embed-setup-error';
 import { readRequiredEmbedUploadConfig } from './lib/embed-upload';
@@ -23,7 +24,7 @@ const RELAY_NOT_SUPPORTED_MESSAGE =
 
 const FINISH_LABEL = 'Stop & upload';
 const UPLOAD_DISCLOSURE =
-  "Stop & upload ends the recording and sends it to this site's private storage. If processing is enabled, workspace members can view selected frames and a transcript from any recorded narration. Discard sends nothing.";
+  "Stop & upload ends the recording and sends it to this site's private storage. If processing is enabled, workspace members can view selected frames and a transcript from any recorded narration. If automation is enabled, this recording's bounded captions and narration text may be sent to this site's configured model provider, and relevant recording details may be sent in tool calls to this site's configured integrations. Screenshots, audio, and the raw ZIP are not sent. Discard sends nothing.";
 
 function failSetup(message: string): void {
   warnEmbed(message);
@@ -100,6 +101,7 @@ function start(): void {
       mountEmbedUploadUi(controller, {
         endpoint: uploadSetup.endpoint,
         token: uploadSetup.token,
+        workflowDisclosureHeader: WORKFLOW_DISCLOSURE_HEADER_VALUE,
         getSessionMetadata: sessionMetadata,
       });
     },

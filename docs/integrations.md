@@ -1,9 +1,8 @@
 # Portal integrations
 
-The portal's integration layer connects external providers to a workspace. It is currently a
-**connection framework**: admins add a provider credential, test it read-only, and manage the
-connection. It does not read capture sessions, generate issues, create external resources, or
-run automatically yet.
+The portal's integration layer connects external providers to a workspace. Admins add a
+credential, test it read-only, and manage the connection. An enabled [session automation](../apps/portal/README.md#automations)
+can use an OpenAI or Anthropic model and selected MCP tools.
 
 This is separate from the relay's legacy `jira-issue` and `opencode` recipes. Those live in
 `crates/highlite-relay`, use local relay configuration, and are not reused by the portal.
@@ -11,14 +10,75 @@ This is separate from the relay's legacy `jira-issue` and `opencode` recipes. Th
 ## What is supported
 
 - Workspace-scoped provider connections, admin/owner-only.
-- A declarative provider registry. Current providers: **OpenAI** and **Anthropic**.
+- **OpenAI** and **Anthropic** model connections, plus workspace-added MCP servers and an
+  optional operator-reviewed MCP catalog.
 - Write-only credentials, encrypted with AES-256-GCM before storage.
 - A read-only connection test per provider.
 - Enable/disable, settings updates, credential rotation, and removal.
 
-Deliberately out of scope in this first slice: OAuth, token refresh, arbitrary provider base
-URLs, webhooks, automatic triggers, issue creation, chat delivery, and any session/capture
-payload.
+Out of scope: OAuth, token refresh, arbitrary model provider base URLs, webhooks, chat delivery,
+and sharing captures beyond the bounded text allowed by the automation.
+
+## MCP servers
+
+There are two ways to use a remote MCP server. Both appear under **MCP tools** on the
+Integrations page and share the same connection, credential, and automation rules.
+
+### Workspace-added servers (default)
+
+A workspace admin adds a server directly: choose **Custom MCP server**, enter the exact MCP
+server URL, choose the tool permissions, and save a bearer token.
+
+- The URL must be public HTTPS. Security checks reject plain HTTP, redirects, private and
+  loopback hosts, credentials in the URL, and non-HTTP schemes before a connection is tested.
+- The token is write-only and encrypted with `HIGHLITE_INTEGRATION_SECRET_KEY`; it is never
+  returned, logged, or sent to the browser.
+- Convex remains the only egress point. The browser never contacts the MCP server directly, and
+  each test or tool call is made server-side by Convex.
+- Tool permissions default to **Read-only**. **Allow one change per run** permits at most one
+  automatic write in an automation run; it never enables a retry after an uncertain write.
+- An admin-supplied server is trusted at workspace level. This POC does not review the server,
+  its advertised tools, or where its hostname resolves, and it does not restrict egress to a
+  reviewed host list. Treat the token as least-privilege and the server as an admin-chosen
+  dependency. Hardening and allowlisting are a later decision. Do not claim SSRF-proof behavior
+  or reviewed-tool guarantees for these connections.
+
+Keep the same write rule as the catalog: an `automatic` action must create only a new resource.
+It must not update, transition, close, or delete an existing issue, and it must never be retried
+after an uncertain outcome. If a server exposes those capabilities, do not select
+**Allow one change per run** for it.
+
+### Optional operator catalog
+
+Set `HIGHLITE_MCP_SERVERS` in the **Convex deployment**, not in the browser or executor, to pin
+known endpoints and their tool modes. For example:
+
+```json
+[
+  {
+    "id": "triage",
+    "label": "Issue triage",
+    "url": "https://mcp.example.com/tools",
+    "tools": [
+      { "name": "find_issue", "mode": "read" },
+      { "name": "create_triage_ticket", "mode": "automatic" }
+    ]
+  }
+]
+```
+
+Use a trusted Streamable HTTP MCP server and its exact HTTPS endpoint. Workspace admins select a
+catalog entry and save a write-only bearer token; the URL and tool modes are fixed by the
+operator. The catalog is a security control, not a tool hint: review the actual server
+implementation, keep credentials least-privilege, and use tools that enforce project/destination
+constraints on the server. Never list unrestricted fetch, shell, destructive tools, or updates
+to existing issues. Names, endpoint, and modes are pinned to the enabled revision. Tool
+discovery is not authorization, and metadata advertised by the server cannot add tools. The
+connection test never calls a tool.
+
+The catalog remains the path for restricting egress to reviewed hosts. Use it when a workspace
+must be limited to operator-approved endpoints rather than any public HTTPS server an admin
+chooses.
 
 ## Architecture
 
@@ -44,10 +104,15 @@ internal mutation  integrationStore
 - non-secret `configFields` (text or select, validation bounds, defaults);
 - write-only `secretFields`;
 - `capabilities`;
-- `testConnection`, a fixed-endpoint read-only probe.
+- `testConnection`, a read-only probe with a fixed API path and a restricted HTTPS destination
+  (the custom MCP entry instead probes its validated admin-supplied HTTPS endpoint);
+- workflow operations where supported, also with fixed API paths and restricted destinations, or
+  the validated MCP endpoint for the custom entry.
 
 The catalog returned to the portal is derived from this registry, so the UI never hardcodes a
-provider list.
+provider list. Model providers keep their API paths and hosts fixed in code. `mcp_custom` is the
+one entry that accepts an admin-supplied URL; that URL is validated as a public HTTPS MCP
+endpoint with no redirects before any call, and it is never used as a model provider endpoint.
 
 ### Data model
 
@@ -55,7 +120,8 @@ provider list.
 last test time/error code, and timestamps. It never stores a credential.
 
 `integrationSecrets` stores `workspaceId`, `integrationId`, `providerId`, `keyVersion`, `iv`,
-and `ciphertext`. It is only read by internal functions called from a server action.
+and `ciphertext`. Browser-facing functions only check that a matching credential exists;
+only server actions receive and decrypt ciphertext.
 
 One workspace can have at most one connection per provider in this slice. The mutation checks
 this under Convex's serializable transaction.
@@ -89,6 +155,9 @@ The command prompts for the value, so it does not enter shell history. Use the d
 matches the portal's `VITE_CONVEX_URL` / `VITE_CONVEX_SITE_URL`. Never reuse the capture signing
 key, processor token, relay token, Better Auth secret, or an email credential.
 
+`HIGHLITE_MCP_SERVERS` is separate and optional. Set it only to pin reviewed MCP endpoints;
+workspaces can add their own public HTTPS server without it.
+
 Set it on the intended deployment:
 
 ```sh
@@ -103,26 +172,37 @@ pnpm --filter @highlite/portal exec convex env set --prod HIGHLITE_INTEGRATION_S
 
 Open **Integrations** from the profile menu in the portal header as an owner or admin:
 
-1. Choose a provider from the catalog.
-2. Enter a connection name, optional non-secret settings, and the credential.
+1. Choose a provider. For an MCP server, either choose **Custom MCP server** and enter its URL,
+   or select an operator catalog entry.
+2. Fill in the provider's settings and credential fields.
 3. Save. The credential is encrypted before the connection row is written.
-4. Select **Test connection**. This calls only the provider's read-only metadata endpoint.
+4. Select **Test connection**. This makes a read-only probe; for MCP it checks the configured
+   endpoint and counts its tools without invoking one.
 5. Use **Rotate key** to replace the credential, **Edit** for non-secret settings, or
    **Remove** to delete the connection and its ciphertext.
 
-Members do not see the page, the provider catalog, or any connection data. Direct-link access
+Members do not see the page, the provider list, or any connection data. Direct-link access
 renders an access-denied state, and every backend function rechecks the live Better Auth
 membership.
+
+### Legacy Jira Cloud connections
+
+Existing native Jira Cloud credentials are retained but cannot be used in automations. Add a
+reviewed Jira MCP server to the catalog, or a workspace-added MCP server you trust, to use Jira
+tools. Legacy credentials are not forwarded to MCP servers or migrated automatically.
 
 ## Adding a provider
 
 1. Add one entry to `convex/lib/integrationProviders.ts`.
-2. Declare only the non-secret config fields the provider needs. Do not add a user-supplied
-   base URL; keep the endpoint fixed in code so the connection test cannot be used for SSRF.
+2. Declare only the non-secret config fields the provider needs. Keep model provider API paths
+   and allowed hosts fixed in code; do not accept arbitrary model base URLs. The custom MCP
+   entry is the deliberate exception: its URL is validated as public HTTPS, rejects redirects
+   and private/loopback hosts, and is used only for MCP transport. Jira Cloud validates a single
+   site label under `atlassian.net` on save and before each test.
 3. Declare the write-only secret fields.
 4. Implement `testConnection` using the injected `fetch`. Use a timeout, bounded response
-   reads, fixed HTTPS endpoints, and opaque error messages. Never put an upstream body,
-   credential, or response header into a returned message.
+   reads, fixed or validated HTTPS endpoints, and opaque error messages. Never put an upstream
+   body, credential, or response header into a returned message.
 5. Add coverage in `integrationProviders.test.ts`.
 6. Run:
 
@@ -145,9 +225,17 @@ from the registry entry.
   timestamps only.
 - **Read-only tests.** A test may call a provider's models/metadata endpoint. It must not create
   resources, publish content, or send capture/session data.
+- **Endpoint policy.** Model providers use fixed code-owned API paths and hosts. An
+  admin-supplied MCP URL is validated as public HTTPS and is contacted only by Convex, with
+  redirects rejected and private/loopback hosts refused. The browser never receives the URL
+  handling or the token.
+- **POC trust boundary.** An admin-supplied MCP server is trusted at workspace level and is not
+  reviewed by the deployment operator. The optional `HIGHLITE_MCP_SERVERS` catalog is the
+  reviewed, pinned path and the way to restrict egress to reviewed hosts. Do not describe an
+  admin-added server as SSRF-proof, allowlisted, or tool-reviewed.
 - **Bounded I/O.** Tests use a 10-second timeout, reject redirects, and read at most 64 KiB.
-- **No capture interaction.** This layer has no access to recording frames, transcripts, or
-  bundles. A future capability that consumes them needs a separate scope decision.
+- **No capture interaction in tests.** Only the enabled workflow operation receives bounded
+  processor text. Neither connection tests nor live operations receive images, audio, or bundles.
 
 ## Testing
 

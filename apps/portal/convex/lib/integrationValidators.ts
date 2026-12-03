@@ -64,6 +64,7 @@ export const catalogConfigFieldValidator = v.object({
 export const catalogSecretFieldValidator = v.object({
   key: v.string(),
   label: v.string(),
+  kind: v.union(v.literal('email'), v.literal('password')),
   placeholder: v.union(v.string(), v.null()),
   help: v.union(v.string(), v.null()),
 });
@@ -75,6 +76,8 @@ export const providerValidator = v.object({
   description: v.string(),
   docsUrl: v.string(),
   authKind: v.string(),
+  allowCustomLabel: v.boolean(),
+  connectable: v.boolean(),
   capabilities: v.array(v.string()),
   secretFields: v.array(catalogSecretFieldValidator),
   configFields: v.array(catalogConfigFieldValidator),

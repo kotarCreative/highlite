@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Building2, LoaderCircle, LogOut, Plug, Settings2, Users } from 'lucide-react';
+import { Building2, LoaderCircle, LogOut, Plug, Settings2, Sparkles, Users } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -155,6 +155,14 @@ function AccountMenu({ hasOrganization, isAdmin }: { hasOrganization: boolean; i
 
         {hasMenuLinks ? <DropdownMenuSeparator /> : null}
 
+        {isAdmin ? (
+          <DropdownMenuItem asChild>
+            <Link to="/workflows">
+              <Sparkles aria-hidden="true" />
+              Automations
+            </Link>
+          </DropdownMenuItem>
+        ) : null}
         {isAdmin ? (
           <DropdownMenuItem asChild>
             <Link to="/integrations">

@@ -16,7 +16,11 @@ export type PortalErrorCode =
   | 'invalid_credential'
   | 'already_connected'
   | 'integration_not_found'
-  | 'integration_secret_missing';
+  | 'integration_secret_missing'
+  | 'invalid_workflow'
+  | 'workflow_conflict'
+  | 'workflow_not_configured'
+  | 'workflow_connections_required';
 
 export interface PortalError {
   code?: PortalErrorCode;
@@ -35,15 +39,19 @@ const COPY: Record<PortalErrorCode, string> = {
   not_found: 'That site is no longer registered.',
   workspace_changed:
     'The active workspace changed before the request finished. Nothing was written to the old workspace.',
-  integration_not_configured:
-    'Integration credential storage is not configured on this deployment. An operator must set the server-only encryption key.',
+  integration_not_configured: 'Integration storage is not configured.',
   provider_unsupported: 'That provider is not supported.',
   invalid_config: 'Check the provider settings and try again.',
-  invalid_credential: 'Enter a valid credential. It is never shown again after saving.',
+  invalid_credential: 'Invalid credential.',
   already_connected: 'This provider is already connected. Manage the existing connection instead.',
   integration_not_found: 'That connection is no longer available.',
   integration_secret_missing:
     'The saved credential is missing or unreadable. Rotate or reconnect this provider.',
+  invalid_workflow: 'Check the workflow name, steps, and connections before saving.',
+  workflow_conflict:
+    'Another editor saved this workflow first. Reload the saved draft to continue.',
+  workflow_not_configured: 'An operator must configure live workflows for this workspace.',
+  workflow_connections_required: 'Test both selected connections before enabling this workflow.',
 };
 
 const GENERIC_MESSAGE = 'Something went wrong. Try again.';

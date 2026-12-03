@@ -69,7 +69,7 @@ function ConfigField({
           className="h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground shadow-xs transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60"
           aria-describedby={field.help ? descriptionId : undefined}
         >
-          <option value="">Choose…</option>
+          {value === '' ? <option value="">Choose…</option> : null}
           {field.options.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
@@ -129,6 +129,7 @@ export function ConnectionForm({
   onCancel,
 }: ConnectionFormProps) {
   const isEdit = connection !== null;
+  const isMcp = provider.capabilities.includes('tools.mcp');
   const [label, setLabel] = useState(connection?.label ?? provider.name);
   const [config, setConfig] = useState(() => initialConfig(provider, connection));
   const [secret, setSecret] = useState<Record<string, string>>(() =>
@@ -153,7 +154,7 @@ export function ConnectionForm({
     if (pending) return;
 
     const nextErrors: Record<string, string> = {};
-    if (!label.trim()) {
+    if (provider.allowCustomLabel !== false && !label.trim()) {
       nextErrors.label = 'Enter a name for this connection.';
     }
     for (const field of provider.configFields) {
@@ -191,7 +192,7 @@ export function ConnectionForm({
       const mapped = toPortalError(caught);
       setError(
         mapped.code === 'workspace_changed'
-          ? 'Your active workspace changed before the connection was saved. Nothing was written.'
+          ? 'Workspace changed. Nothing was saved.'
           : mapped.message,
       );
       setPending(false);
@@ -221,33 +222,31 @@ export function ConnectionForm({
 
       <CardContent>
         <form className="space-y-5" onSubmit={handleSubmit} noValidate>
-          <div className="space-y-2">
-            <Label htmlFor="integration-label">
-              Connection name<span className="text-destructive"> *</span>
-            </Label>
-            <Input
-              id="integration-label"
-              value={label}
-              onChange={(event) => {
-                setLabel(event.target.value);
-                setError(null);
-              }}
-              placeholder={provider.name}
-              autoComplete="off"
-              disabled={pending}
-              aria-invalid={fieldErrors.label ? true : undefined}
-              aria-describedby={fieldErrors.label ? 'integration-label-error' : undefined}
-            />
-            {fieldErrors.label ? (
-              <p id="integration-label-error" className="text-xs text-destructive">
-                {fieldErrors.label}
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                A name your team will recognize in this workspace.
-              </p>
-            )}
-          </div>
+          {provider.allowCustomLabel !== false ? (
+            <div className="space-y-2">
+              <Label htmlFor="integration-label">
+                Connection name<span className="text-destructive"> *</span>
+              </Label>
+              <Input
+                id="integration-label"
+                value={label}
+                onChange={(event) => {
+                  setLabel(event.target.value);
+                  setError(null);
+                }}
+                placeholder={provider.name}
+                autoComplete="off"
+                disabled={pending}
+                aria-invalid={fieldErrors.label ? true : undefined}
+                aria-describedby={fieldErrors.label ? 'integration-label-error' : undefined}
+              />
+              {fieldErrors.label ? (
+                <p id="integration-label-error" className="text-xs text-destructive">
+                  {fieldErrors.label}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           {provider.configFields.map((field) => (
             <div key={field.key} className="space-y-1">
@@ -267,17 +266,13 @@ export function ConnectionForm({
             <div className="rounded-lg border border-border bg-muted/30 p-3">
               <p className="text-sm font-medium text-foreground">Credential</p>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                The saved credential is unchanged. Use{' '}
-                <span className="font-medium">Rotate key</span> on the connection to replace it.
+                Use <span className="font-medium">Rotate key</span> to replace it.
               </p>
             </div>
           ) : (
             <div className="space-y-4 rounded-lg border border-border bg-muted/30 p-3">
               <div>
                 <p className="text-sm font-medium text-foreground">Credential</p>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  Stored encrypted on the server. You will not be able to view it after saving.
-                </p>
               </div>
 
               {provider.secretFields.map((field) => (
@@ -288,11 +283,11 @@ export function ConnectionForm({
                   </Label>
                   <Input
                     id={`integration-secret-${field.key}`}
-                    type="password"
+                    type={field.kind === 'email' ? 'email' : 'password'}
                     value={secret[field.key] ?? ''}
                     onChange={(event) => updateSecret(field.key, event.target.value)}
                     placeholder={field.placeholder ?? undefined}
-                    autoComplete="new-password"
+                    autoComplete={field.kind === 'email' ? 'off' : 'new-password'}
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
@@ -330,9 +325,7 @@ export function ConnectionForm({
             <Alert variant="destructive">
               <AlertTitle>Credential storage is not configured</AlertTitle>
               <AlertDescription>
-                An operator must set the server-only{' '}
-                <code className="font-mono text-xs">HIGHLITE_INTEGRATION_SECRET_KEY</code>{' '}
-                deployment variable before a provider can be connected.
+                Set <code className="font-mono text-xs">HIGHLITE_INTEGRATION_SECRET_KEY</code>.
               </AlertDescription>
             </Alert>
           ) : null}
@@ -355,7 +348,13 @@ export function ConnectionForm({
               ) : (
                 <Save aria-hidden="true" className="size-4" />
               )}
-              {pending ? 'Saving…' : isEdit ? 'Save settings' : 'Connect provider'}
+              {pending
+                ? 'Saving…'
+                : isEdit
+                  ? 'Save settings'
+                  : isMcp
+                    ? 'Connect tool'
+                    : 'Connect provider'}
             </Button>
             <Button type="button" variant="ghost" onClick={onCancel} disabled={pending}>
               Cancel

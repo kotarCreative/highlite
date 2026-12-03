@@ -1,0 +1,29 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "highlite-automation-executor",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-25",
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "invocation_logs": false,
+    },
+  },
+  // The sandbox bundle is generated from sandbox/entry.ts by build.mjs. The
+  // command runs on dev/deploy/dry-run so the checked-in artifact never drifts
+  // from the reviewed source and the canonical automation model module.
+  "build": {
+    "command": "node build.mjs",
+  },
+  "worker_loaders": [
+    {
+      "binding": "LOADER",
+    },
+  ],
+  // Runtime configuration is supplied by the operator, never committed:
+  //   secret  HIGHLITE_AUTOMATION_EXECUTOR_KEY   high-entropy bearer key shared with Convex
+  //   var     HIGHLITE_AUTOMATION_BROKER_URL     exact https://<deployment>.convex.site
+  //                                              /api/session-automation/broker URL
+  "vars": {},
+}

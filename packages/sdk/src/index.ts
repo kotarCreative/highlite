@@ -124,6 +124,13 @@ export const RAW_CAPTURE_UPLOAD_TIMEOUT_MS = 120_000;
 export const RAW_CAPTURE_SESSION_METADATA_HEADER = 'X-Highlite-Session-Metadata';
 /** The pre-encoded header value must fit a narrow request header. */
 export const RAW_CAPTURE_SESSION_METADATA_MAX_LENGTH = 2_048;
+/**
+ * Versioned marker the portal embed sends after it displays the pre-recording
+ * workflow disclosure. The SDK only transports it; it grants nothing.
+ */
+export const RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER = 'X-Highlite-Workflow-Disclosure';
+/** A small decimal version literal, not free-form text. */
+export const RAW_CAPTURE_WORKFLOW_DISCLOSURE_MAX_LENGTH = 8;
 
 export interface RawCaptureUploadOptions {
   /** Exact, operator-configured `/api/capture-upload` URL. */
@@ -139,6 +146,13 @@ export interface RawCaptureUploadOptions {
    * label bounds.
    */
   sessionMetadataHeader?: string;
+  /**
+   * Versioned pre-recording workflow disclosure marker. The caller owns the
+   * wording and its display; the SDK validates only the small decimal version
+   * shape and forwards it as `X-Highlite-Workflow-Disclosure`. The marker is a
+   * consent record, never permission or a credential.
+   */
+  workflowDisclosureHeader?: string;
   /** Abort this attempt. A retry reuses the same per-capture upload identifier. */
   signal?: AbortSignal;
 }
@@ -1004,6 +1018,17 @@ class Highlite implements HighliteController {
         throw new TypeError('The raw capture session metadata header is invalid.');
       }
     }
+    const workflowDisclosureHeader = options.workflowDisclosureHeader;
+    if (workflowDisclosureHeader !== undefined) {
+      if (
+        typeof workflowDisclosureHeader !== 'string' ||
+        workflowDisclosureHeader.length === 0 ||
+        workflowDisclosureHeader.length > RAW_CAPTURE_WORKFLOW_DISCLOSURE_MAX_LENGTH ||
+        !/^[1-9][0-9]{0,7}$/.test(workflowDisclosureHeader)
+      ) {
+        throw new TypeError('The raw capture workflow disclosure header is invalid.');
+      }
+    }
     const signal = options.signal;
     if (signal !== undefined && !isAbortSignal(signal)) {
       throw new TypeError('Highlite raw upload signal must be an AbortSignal.');
@@ -1043,6 +1068,9 @@ class Highlite implements HighliteController {
           'X-Highlite-Upload-Id': uploadId,
           ...(sessionMetadataHeader !== undefined
             ? { [RAW_CAPTURE_SESSION_METADATA_HEADER]: sessionMetadataHeader }
+            : {}),
+          ...(workflowDisclosureHeader !== undefined
+            ? { [RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER]: workflowDisclosureHeader }
             : {}),
         },
         body: archive,

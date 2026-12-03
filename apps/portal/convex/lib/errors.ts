@@ -16,7 +16,11 @@ export type AppErrorCode =
   | 'invalid_credential'
   | 'already_connected'
   | 'integration_not_found'
-  | 'integration_secret_missing';
+  | 'integration_secret_missing'
+  | 'invalid_workflow'
+  | 'workflow_conflict'
+  | 'workflow_not_configured'
+  | 'workflow_connections_required';
 
 export type AppErrorData = {
   code: AppErrorCode;

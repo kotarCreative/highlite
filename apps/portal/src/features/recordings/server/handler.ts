@@ -1,12 +1,12 @@
 import { checkRecordingAccess } from './access';
 import { admitRecordingRequest } from './admission';
+import { parseRecordingArtifactConfig } from '../../../../convex/lib/recordingArtifactConfig';
 import {
   readRecordingArtifact,
   readRecordingFrame,
   type RecordingFailureKind,
   type RecordingFetch,
-} from './artifacts';
-import { parseRecordingArtifactConfig } from './config';
+} from '../../../../convex/lib/recordingArtifacts';
 import { recordingErrorResponse, recordingFrameResponse, recordingJsonResponse } from './errors';
 
 /**

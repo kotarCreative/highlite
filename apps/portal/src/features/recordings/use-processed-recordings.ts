@@ -4,7 +4,7 @@ import { useConvexAuth, useQuery_experimental } from 'convex/react';
 import { api } from '@/features/backend/api';
 import { fetchRecordingArtifact } from '@/features/recordings/api';
 import type { RecordingsFailureCode, RecordingsRequest } from '@/features/recordings/api';
-import type { RecordingArtifact } from '@/features/recordings/recording-contract';
+import type { RecordingArtifact } from '../../../convex/lib/recordingContract';
 
 /**
  * One terminal processing outcome for the active workspace. This is the

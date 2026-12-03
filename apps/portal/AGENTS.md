@@ -318,10 +318,10 @@ tenancy rules are unchanged.
 ## Integrations (explicit scope change)
 
 The portal has a workspace-scoped provider connection framework for external services
-(for example OpenAI and Anthropic). This is the **only** approved exception to the older
-"no provider credentials in the portal" rule. It is a connection layer only: it does not
-read or send capture content, trigger on recordings, publish issues, or create external
-resources yet.
+(OpenAI, Anthropic, workspace-added MCP servers, and an optional operator-reviewed MCP catalog).
+This is the **only** approved exception to the older "no provider credentials in the portal"
+rule. The connection UI tests providers read-only. Only an explicitly enabled workflow can use a
+connection for execution.
 
 - **Admin-only, tenant-scoped.** Every integration query, mutation, and action uses
   `convex/lib/tenant.ts`; `overview` returns `null` for a stale `expectedOrgId`, and every
@@ -337,16 +337,49 @@ resources yet.
   malformed key fails closed with `integration_not_configured`. Never put it in `VITE_`
   variables, Worker config, the browser, snippets, metadata, or logs.
 - **Ciphertext only.** `integrationSecrets` stores `iv` and `ciphertext`; `integrations`
-  stores non-secret config and status. Only server actions decrypt, and only for a read-only
-  provider test. No capture content, session data, or plaintext credential enters Convex.
+  stores non-secret config and status. Only server actions decrypt for provider tests or the
+  scoped workflow execution below. Never persist plaintext or workflow capture text in Convex.
 - **One registry.** Providers are declared in `convex/lib/integrationProviders.ts` with
-  non-secret config fields, write-only secret fields, capabilities, and a fixed-endpoint
-  read-only test. Adding a provider is a registry entry plus its test. Do not add a
-  per-provider table, HTTP route, or credential flow. Do not let admins supply an arbitrary
-  base URL: that would turn the test into an SSRF primitive.
-- **No capture or session wiring yet.** Do not add automatic triggers, issue creation,
-  webhooks, OAuth, token refresh, or capture payloads to this layer without a new explicit
-  scope change. The legacy relay recipes remain separate and are not reused here.
+  non-secret config fields, write-only secret fields, capabilities, and a read-only test. Adding
+  a provider is a registry entry plus its test. Do not add a per-provider table or credential
+  flow. Model providers keep fixed endpoints and must not accept an arbitrary base URL.
+- **Two MCP paths.** `mcp_custom` is the default: a workspace admin supplies a public HTTPS
+  server URL and a write-only bearer token, so the endpoint is trusted at workspace level, not
+  reviewed by the deployment operator. The optional `HIGHLITE_MCP_SERVERS` catalog pins reviewed
+  endpoints and tool modes and remains the path for restricting egress to reviewed hosts. Both
+  paths still route every call through Convex, reject redirects, refuse private and loopback
+  hosts, default to read-only tools, allow at most one automatic write per run, and never retry
+  after an uncertain write. Do not claim SSRF-proof behavior or reviewed-tool guarantees for an
+  admin-supplied server; hardening and allowlisting are a later decision. The native Jira
+  integration is legacy, and relay recipes remain separate.
+
+## Session automations
+
+Owners and admins configure one prompt with a model and selected MCP connections. Saving a draft
+stays side-effect-free. Enabling publishes a revision with tested, same-workspace connections.
+Connection changes invalidate the active grants. Never activate or replay legacy graph drafts.
+
+- Only the authenticated **processed** outcome may schedule a workflow, once per capture, for
+  uploads after activation that carry the current embed disclosure marker. The marker is not
+  authorization. Failed processing, prior uploads, and the legacy relay never trigger runs.
+- The workspace is server-derived from the processed upload and must match both processor pins
+  and a live Better Auth organization. This background action uses workspace activation as its
+  authority, not a stored user session. Activation and pausing use live Better Auth admin
+  membership through `convex/lib/tenant.ts`.
+- Only bounded captions and narration cross from the private artifact reader to the configured
+  AI provider, with updated disclosure before recording. No media, labels, raw ZIP, or frame IDs
+  reach AI. Selected MCP tools can receive relevant details; disclose this before recording.
+  Never store or log evidence, model conversation, or tool arguments/results. Store only run
+  metadata and temporary authorization state, expiring with the recording.
+- Run the prompt in a fresh Dynamic Worker with `globalOutbound: null`. Its only binding is a
+  per-run broker interface. Keep every key and database binding outside the child. Convex checks
+  each request under live tenant, capture, activation, connection, and tool grants. No in-process
+  fallback or general web access.
+- Tools are read-only by default. A connection can allow at most one automatic write per run,
+  and automatic tools must not update existing issues, transition them, or delete anything. The
+  operator catalog can pin reviewed tools and modes; an admin-supplied server exposes whatever
+  it advertises within that permission setting. Atomically claim the write and never retry after
+  uncertainty. Pause revokes future broker calls, not requests already in flight.
 
 ## Stack and tooling
 

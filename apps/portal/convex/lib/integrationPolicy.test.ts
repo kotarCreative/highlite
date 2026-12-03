@@ -152,10 +152,12 @@ describe('catalog projection', () => {
       name: 'Fake',
       category: 'ai',
       authKind: 'api-key',
+      allowCustomLabel: true,
+      connectable: true,
       capabilities: ['text.generate'],
     });
     expect(entry.secretFields).toEqual([
-      { key: 'apiKey', label: 'API key', placeholder: null, help: null },
+      { key: 'apiKey', label: 'API key', kind: 'password', placeholder: null, help: null },
     ]);
     expect(entry.configFields[0]).toMatchObject({
       key: 'model',
