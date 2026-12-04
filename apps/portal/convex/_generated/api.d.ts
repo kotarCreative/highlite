@@ -31,6 +31,7 @@ import type * as lib_integrationSecrets from "../lib/integrationSecrets.js";
 import type * as lib_integrationValidators from "../lib/integrationValidators.js";
 import type * as lib_mail from "../lib/mail.js";
 import type * as lib_mcp from "../lib/mcp.js";
+import type * as lib_mcpOAuth from "../lib/mcpOAuth.js";
 import type * as lib_recordingArtifactConfig from "../lib/recordingArtifactConfig.js";
 import type * as lib_recordingArtifacts from "../lib/recordingArtifacts.js";
 import type * as lib_recordingContract from "../lib/recordingContract.js";
@@ -82,6 +83,7 @@ declare const fullApi: ApiFromModules<{
   "lib/integrationValidators": typeof lib_integrationValidators;
   "lib/mail": typeof lib_mail;
   "lib/mcp": typeof lib_mcp;
+  "lib/mcpOAuth": typeof lib_mcpOAuth;
   "lib/recordingArtifactConfig": typeof lib_recordingArtifactConfig;
   "lib/recordingArtifacts": typeof lib_recordingArtifacts;
   "lib/recordingContract": typeof lib_recordingContract;
