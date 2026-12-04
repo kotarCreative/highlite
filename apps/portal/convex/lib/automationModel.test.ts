@@ -494,13 +494,13 @@ describe('tool registry enforcement', () => {
 });
 
 describe('call bounds', () => {
-  test('performs at most three tools and never a fourth', async () => {
-    const requestModelMock = sequentialRequestModel([
-      () => openAiToolResponse(),
-      () => openAiToolResponse(),
-      () => openAiToolResponse(),
-      () => openAiToolResponse(),
-    ]);
+  test('performs at most ten tools and never an eleventh', async () => {
+    const requestModelMock = sequentialRequestModel(
+      Array.from(
+        { length: AUTOMATION_MODEL_LIMITS.toolCalls + 1 },
+        () => () => openAiToolResponse(),
+      ),
+    );
     const callTool = vi.fn(async () => ({
       ok: true as const,
       text: 'ok',
@@ -513,11 +513,11 @@ describe('call bounds', () => {
 
     expect(result).toBe('uncertain');
     expect(callTool).toHaveBeenCalledTimes(AUTOMATION_MODEL_LIMITS.toolCalls);
-    expect(requestModelMock).toHaveBeenCalledTimes(4);
-    expect(canContinue).toHaveBeenCalledTimes(4);
+    expect(requestModelMock).toHaveBeenCalledTimes(AUTOMATION_MODEL_LIMITS.toolCalls + 1);
+    expect(canContinue).toHaveBeenCalledTimes(AUTOMATION_MODEL_LIMITS.toolCalls + 1);
   });
 
-  test('allows a final answer after the third tool', async () => {
+  test('allows a final answer after tool calls', async () => {
     const requestModelMock = sequentialRequestModel([
       () => openAiToolResponse(),
       () => openAiToolResponse(),

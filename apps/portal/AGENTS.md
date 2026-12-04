@@ -341,15 +341,25 @@ connection for execution.
   scoped workflow execution below. Never persist plaintext or workflow capture text in Convex.
 - **One registry.** Providers are declared in `convex/lib/integrationProviders.ts` with
   non-secret config fields, write-only secret fields, capabilities, and a read-only test. Adding
-  a provider is a registry entry plus its test. Do not add a per-provider table or credential
-  flow. Model providers keep fixed endpoints and must not accept an arbitrary base URL.
-- **Two MCP paths.** `mcp_custom` is the default: a workspace admin supplies a public HTTPS
-  server URL and a write-only bearer token, so the endpoint is trusted at workspace level, not
-  reviewed by the deployment operator. The optional `HIGHLITE_MCP_SERVERS` catalog pins reviewed
-  endpoints and tool modes and remains the path for restricting egress to reviewed hosts. Both
-  paths still route every call through Convex, reject redirects, refuse private and loopback
-  hosts, default to read-only tools, allow at most one automatic write per run, and never retry
-  after an uncertain write. Do not claim SSRF-proof behavior or reviewed-tool guarantees for an
+  a provider is a registry entry plus its test; use one of the shared auth transports rather than
+  a per-provider credential flow. Model providers keep fixed endpoints and must not accept an
+  arbitrary base URL.
+- **Three MCP connection paths.** `mcp_custom` uses a public HTTPS server URL and a write-only
+  bearer token. `mcp_oauth` uses OAuth client credentials with an exact token endpoint; the
+  client secret is write-only and encrypted, Convex mints a short-lived access token at run
+  start, encrypts and stores it on the run, and the sandbox only ever receives a broker binding
+  scoped by its opaque per-run permit. The Convex broker swaps that capability for the current
+  OAuth token and refreshes an expired token. The optional `HIGHLITE_MCP_SERVERS` catalog pins reviewed endpoints and tool
+  modes and remains the path for restricting egress to reviewed hosts. All paths route every
+  call through Convex, reject redirects, refuse private and loopback hosts, default to read-only
+  tools, and never retry after an uncertain write. A workspace custom connection chooses
+  **Read-only**, **Read and write**, or **Admin**; Read-only exposes only tools whose MCP
+  annotations set `readOnlyHint`, Write hides tools marked `destructiveHint`, and Admin exposes
+  both. Each custom connection also sets a per-run change limit of 1, 3, 5, or 10 successful
+  writes, with total tool calls capped at 10. The operator catalog keeps its deployment-pinned
+  tool modes and one write per run. MCP annotations are server-provided hints, not a security
+  boundary; a compromised server can mislabel a destructive tool, so use Write or Admin only for
+  trusted servers. Do not claim SSRF-proof behavior or reviewed-tool guarantees for an
   admin-supplied server; hardening and allowlisting are a later decision. The native Jira
   integration is legacy, and relay recipes remain separate.
 
@@ -375,11 +385,11 @@ Connection changes invalidate the active grants. Never activate or replay legacy
   per-run broker interface. Keep every key and database binding outside the child. Convex checks
   each request under live tenant, capture, activation, connection, and tool grants. No in-process
   fallback or general web access.
-- Tools are read-only by default. A connection can allow at most one automatic write per run,
-  and automatic tools must not update existing issues, transition them, or delete anything. The
-  operator catalog can pin reviewed tools and modes; an admin-supplied server exposes whatever
-  it advertises within that permission setting. Atomically claim the write and never retry after
-  uncertainty. Pause revokes future broker calls, not requests already in flight.
+- Tools default to Read-only. A custom MCP connection chooses Read-only, Read and write, or
+  Admin; Admin can update existing resources and destructive tools. Each custom connection has
+  a per-run change limit (1, 3, 5, or 10 successful writes), and total tool calls are capped at 10. The operator catalog pins reviewed tools and modes and remains limited to one write per
+  run. Atomically claim a write and never retry after uncertainty. Pause revokes future broker
+  calls, not requests already in flight.
 
 ## Stack and tooling
 

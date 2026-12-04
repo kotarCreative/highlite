@@ -78,6 +78,7 @@ describe('provider registry', () => {
       'anthropic',
       'jira',
       'mcp_custom',
+      'mcp_oauth',
     ]);
     expect(new Set(providers.map((provider) => provider.id)).size).toBe(providers.length);
     for (const provider of providers) {
@@ -277,14 +278,28 @@ describe('custom MCP provider', () => {
           help: 'HTTPS endpoint.',
         },
         {
-          key: 'allowWrites',
+          key: 'permission',
           label: 'Tool permissions',
           kind: 'select',
           required: false,
-          defaultValue: 'false',
+          defaultValue: 'read',
           options: [
-            { value: 'false', label: 'Read-only' },
-            { value: 'true', label: 'Allow one change per run' },
+            { value: 'read', label: 'Read-only' },
+            { value: 'write', label: 'Read and write' },
+            { value: 'admin', label: 'Admin · allows destructive tools' },
+          ],
+        },
+        {
+          key: 'maxWrites',
+          label: 'Change limit',
+          kind: 'select',
+          required: false,
+          defaultValue: '1',
+          options: [
+            { value: '1', label: '1 change' },
+            { value: '3', label: '3 changes' },
+            { value: '5', label: '5 changes' },
+            { value: '10', label: '10 changes' },
           ],
         },
       ],
@@ -297,7 +312,7 @@ describe('custom MCP provider', () => {
     const fetchMock = mcpDiscoveryFetch();
 
     const result = await provider.testConnection({
-      config: { url: CUSTOM_URL, allowWrites: 'false' },
+      config: { url: CUSTOM_URL, permission: 'admin', maxWrites: '1' },
       secrets: { token: SECRET },
       fetch: fetchMock,
     });
@@ -348,6 +363,79 @@ describe('custom MCP provider', () => {
     const providers = listIntegrationProviders();
     expect(providers.filter((provider) => provider.id === 'mcp_custom')).toHaveLength(1);
     expect(getIntegrationProvider('mcp_custom')?.name).toBe('Operator custom');
+  });
+});
+
+describe('OAuth MCP provider', () => {
+  const MCP_URL = 'https://mcp.example.test/oauth';
+  const TOKEN_URL = 'https://auth.example.test/oauth/token';
+
+  test('is available with client-credentials fields', () => {
+    const provider = getIntegrationProvider('mcp_oauth');
+    expect(provider).toMatchObject({
+      id: 'mcp_oauth',
+      name: 'OAuth MCP server',
+      category: 'tools',
+      allowCustomLabel: true,
+      connectable: true,
+      allowMultiple: true,
+      capabilities: ['tools.mcp'],
+      secretFields: [{ key: 'clientSecret', kind: 'password' }],
+      configFields: [
+        { key: 'url', required: true },
+        { key: 'tokenUrl', required: true },
+        { key: 'clientId', required: true },
+        { key: 'clientAuthMethod', defaultValue: 'basic' },
+        { key: 'scope' },
+        { key: 'resource' },
+        { key: 'permission', defaultValue: 'read' },
+        { key: 'maxWrites', defaultValue: '1' },
+      ],
+    });
+  });
+
+  test('mints a token before discovery and sends it to the MCP endpoint', async () => {
+    const provider = getIntegrationProvider('mcp_oauth')!;
+    const mcp = mcpDiscoveryFetch();
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input) === TOKEN_URL) {
+        return jsonResponse({
+          access_token: 'oauth-access-token',
+          token_type: 'Bearer',
+          expires_in: 300,
+        });
+      }
+      return mcp(input, init);
+    });
+
+    const result = await provider.testConnection({
+      config: {
+        url: MCP_URL,
+        tokenUrl: TOKEN_URL,
+        clientId: 'highlite-client',
+        clientAuthMethod: 'basic',
+        scope: 'mcp:tools',
+        resource: MCP_URL,
+        permission: 'admin',
+        maxWrites: '1',
+      },
+      secrets: { clientSecret: 'oauth-client-secret' },
+      fetch: fetchMock,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      message: 'Credential accepted. 3 tools available.',
+    });
+    const initialize = mcp.mock.calls.find(([, init]) => {
+      if (typeof init?.body !== 'string') return false;
+      return (JSON.parse(init.body) as { method?: string }).method === 'initialize';
+    });
+    expect((initialize?.[1]?.headers as Record<string, string> | undefined)?.authorization).toBe(
+      'Bearer oauth-access-token',
+    );
+    expect(JSON.stringify(result)).not.toContain('oauth-access-token');
+    expect(JSON.stringify(result)).not.toContain('oauth-client-secret');
   });
 });
 

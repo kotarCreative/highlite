@@ -13,7 +13,7 @@ import {
   integrationSecretAad,
   loadIntegrationSecretKey,
 } from './lib/integrationSecrets';
-import { MCP_CUSTOM_PROVIDER_ID, MCP_SERVERS_ENV } from './lib/mcp';
+import { MCP_CUSTOM_PROVIDER_ID, MCP_OAUTH_PROVIDER_ID, MCP_SERVERS_ENV } from './lib/mcp';
 
 const modules = import.meta.glob(['./**/*.ts', '!./**/*.test.ts', '!./betterAuth/**']);
 const authModules = import.meta.glob(['./betterAuth/**/*.ts', '!./betterAuth/**/*.test.ts']);
@@ -28,6 +28,9 @@ const ARTIFACT_TOKEN = 'artifact_token_0123456789abcdefghijklmnopqrstuvwxyz';
 const PROCESSOR_TOKEN = 'processor_token_0123456789abcdefghijklmnopqrstuv';
 const SIGNING_SECRET = 'capture_signing_secret_0123456789abcdefghijklmnopqrstuvwxyz';
 const MCP_URL = 'https://mcp.example.test/mcp';
+const OAUTH_TOKEN_URL = 'https://auth.example.test/oauth/token';
+const OAUTH_ACCESS_TOKEN = 'oauth-access-token-that-must-never-leak';
+const OAUTH_CLIENT_SECRET = 'oauth-client-secret-that-must-never-leak';
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
 const PROMPT = 'File a ticket only if the recording shows a reproducible bug.';
 const RECORDING_CAPTION = 'The user changed a setting and the value reverted.';
@@ -255,7 +258,7 @@ async function setupAutomation(t: Test, slug = 'alpha'): Promise<Fixture> {
 /** Save and enable a revision whose tool connection is a workspace-supplied MCP server. */
 async function setupCustomAutomation(
   t: Test,
-  options: { allowWrites: 'false' | 'true'; slug: string },
+  options: { permission: 'read' | 'write' | 'admin'; maxWrites: string; slug: string },
 ): Promise<Fixture> {
   const seed = await seedTenant(t, { slug: options.slug });
   stubAutomationEnv(seed.orgId);
@@ -271,8 +274,70 @@ async function setupCustomAutomation(
     workspaceId,
     orgId: seed.orgId,
     providerId: MCP_CUSTOM_PROVIDER_ID,
-    config: { url: MCP_URL, allowWrites: options.allowWrites },
+    config: {
+      url: MCP_URL,
+      permission: options.permission,
+      maxWrites: options.maxWrites,
+    },
     secret: { token: MCP_TOKEN },
+  });
+  const caller = identityFor(t, seed);
+  await caller.mutation(api.sessionAutomation.save, {
+    expectedOrgId: seed.orgId,
+    revision: 0,
+    prompt: PROMPT,
+    modelId,
+    toolIds: [toolId],
+  });
+  await caller.mutation(api.sessionAutomation.enable, {
+    expectedOrgId: seed.orgId,
+    revision: 1,
+    expectedActiveRevision: null,
+  });
+  const activation = await t.run(async (ctx) =>
+    ctx.db
+      .query('sessionAutomationActivations')
+      .withIndex('by_workspace', (q) => q.eq('workspaceId', workspaceId))
+      .unique(),
+  );
+  if (activation === null) throw new Error('Activation was not created');
+  return {
+    seed,
+    workspaceId,
+    activationId: activation._id,
+    modelId,
+    toolId,
+    caller,
+  };
+}
+
+async function setupOAuthAutomation(
+  t: Test,
+  options: { permission: 'read' | 'write' | 'admin'; maxWrites: string; slug: string },
+): Promise<Fixture> {
+  const seed = await seedTenant(t, { slug: options.slug });
+  stubAutomationEnv(seed.orgId);
+  const workspaceId = await seedWorkspace(t, seed.orgId);
+  const modelId = await seedConnection(t, {
+    workspaceId,
+    orgId: seed.orgId,
+    providerId: 'openai',
+    config: { defaultModel: 'gpt-test' },
+    secret: { apiKey: MODEL_KEY },
+  });
+  const toolId = await seedConnection(t, {
+    workspaceId,
+    orgId: seed.orgId,
+    providerId: MCP_OAUTH_PROVIDER_ID,
+    config: {
+      url: MCP_URL,
+      tokenUrl: OAUTH_TOKEN_URL,
+      clientId: 'highlite-client',
+      clientAuthMethod: 'basic',
+      permission: options.permission,
+      maxWrites: options.maxWrites,
+    },
+    secret: { clientSecret: OAUTH_CLIENT_SECRET },
   });
   const caller = identityFor(t, seed);
   await caller.mutation(api.sessionAutomation.save, {
@@ -412,12 +477,24 @@ async function startRun(t: Test, fixture: Fixture, capture: Capture): Promise<Ru
   return { runId, permit, permitHash };
 }
 
-async function grant(t: Test, run: Run, tools: string[]) {
+function defaultToolMode(name: string): 'read' | 'write' | 'destructive' {
+  return name.includes('create_note') ? 'write' : 'read';
+}
+
+async function grant(
+  t: Test,
+  run: Run,
+  tools: string[],
+  modes: Record<string, 'read' | 'write' | 'destructive'> = Object.fromEntries(
+    tools.map((name) => [name, defaultToolMode(name)]),
+  ),
+) {
   expect(
     await t.mutation(internal.sessionAutomation.grant, {
       runId: run.runId,
       permitHash: run.permitHash,
       tools,
+      modes,
     }),
   ).toBe(true);
 }
@@ -483,6 +560,13 @@ function automationFetch(options: FetchOptions = {}) {
             choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
           });
     }
+    if (url === OAUTH_TOKEN_URL) {
+      return Response.json({
+        access_token: OAUTH_ACCESS_TOKEN,
+        token_type: 'Bearer',
+        expires_in: 300,
+      });
+    }
     if (url === MCP_URL) {
       if (init?.method === 'DELETE') return new Response(null, { status: 204 });
       const body =
@@ -514,12 +598,19 @@ function automationFetch(options: FetchOptions = {}) {
                 name: 'create_note',
                 description: 'Create a note',
                 inputSchema: { type: 'object' },
+                annotations: { readOnlyHint: false, destructiveHint: false },
               },
-              { name: 'lookup', description: 'Look up a note', inputSchema: { type: 'object' } },
+              {
+                name: 'lookup',
+                description: 'Look up a note',
+                inputSchema: { type: 'object' },
+                annotations: { readOnlyHint: true },
+              },
               {
                 name: 'not_reviewed',
                 description: 'Not exposed',
                 inputSchema: { type: 'object' },
+                annotations: { destructiveHint: true },
               },
             ],
           },
@@ -555,7 +646,14 @@ function header(call: FetchCall | undefined, name: string): string | undefined {
   const headers = call?.init?.headers;
   if (headers === undefined) return undefined;
   if (headers instanceof Headers) return headers.get(name) ?? undefined;
-  return (headers as Record<string, string>)[name];
+  const wanted = name.toLowerCase();
+  const entries = Array.isArray(headers)
+    ? headers
+    : Object.entries(headers as Record<string, string>);
+  for (const [key, value] of entries) {
+    if (key.toLowerCase() === wanted) return value;
+  }
+  return undefined;
 }
 
 beforeEach(() => {
@@ -788,7 +886,7 @@ describe('broker authorization', () => {
 });
 
 describe('broker per-run tool scope', () => {
-  test('calls only granted, reviewed per-run names and permits at most one automatic write', async () => {
+  test('calls only granted, reviewed per-run names and permits one catalog write', async () => {
     const t = newTest();
     const fixture = await setupAutomation(t);
     const capture = await seedProcessedCapture(t, {
@@ -828,15 +926,17 @@ describe('broker per-run tool scope', () => {
 
     const afterWrite = await runRow(t, run);
     expect(afterWrite).toMatchObject({
-      status: 'completed',
+      status: 'running',
       toolCalls: 1,
-      automaticAttempted: true,
+      automaticAttempted: false,
     });
-    expect(afterWrite?.permitHash).toBeUndefined();
-    expect(afterWrite?.allowedTools).toBeUndefined();
+    expect(afterWrite?.permitHash).toBeDefined();
+    expect(afterWrite?.allowedTools).toBeDefined();
+    expect(afterWrite?.writeCounts).toEqual([{ connectionId: expect.anything(), count: 1 }]);
     expect(afterWrite?.pendingTool).toBeUndefined();
 
-    // The automatic write is terminal; the same permit cannot attempt another.
+    // The operator-pinned connection still permits only one write, but the run
+    // stays live so the model can finish or perform a read.
     const second = await broker(t, run, {
       op: 'tool',
       name: CREATE_ALIAS,
@@ -847,22 +947,18 @@ describe('broker per-run tool scope', () => {
     expect(toolCalls).toEqual(['create_note']);
     expect(methods(calls).filter((method) => method === 'tools/call')).toHaveLength(1);
 
-    // A read tool is non-terminal but still bounded by the run's tool count.
-    const readRun = await startRun(t, fixture, capture);
-    await grant(t, readRun, [LOOKUP_ALIAS]);
-    for (let index = 0; index < 2; index += 1) {
-      const read = await broker(t, readRun, {
-        op: 'tool',
-        name: LOOKUP_ALIAS,
-        args: { query: `q${index}` },
-      });
-      expect(read.status).toBe(200);
-      expect(await read.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
-    }
-    const afterRead = await runRow(t, readRun);
+    // A read tool remains available after the write limit is reached.
+    const read = await broker(t, run, {
+      op: 'tool',
+      name: LOOKUP_ALIAS,
+      args: { query: 'q1' },
+    });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
+    const afterRead = await runRow(t, run);
     expect(afterRead).toMatchObject({ status: 'running', toolCalls: 2 });
     expect(afterRead?.pendingTool).toBeUndefined();
-    expect(toolCalls.filter((name) => name === 'lookup')).toHaveLength(2);
+    expect(toolCalls.filter((name) => name === 'lookup')).toHaveLength(1);
   });
 
   test('brokers only approved model fields and filters tool names from the per-run grant', async () => {
@@ -949,9 +1045,13 @@ describe('broker custom MCP scope', () => {
   const createAlias = toolAlias(0, 'create_note');
   const lookupAlias = toolAlias(0, 'lookup');
 
-  test('treats every custom tool as read-only by default', async () => {
+  test('read-only exposes and grants only tools marked read-only', async () => {
     const t = newTest();
-    const fixture = await setupCustomAutomation(t, { allowWrites: 'false', slug: 'custom-read' });
+    const fixture = await setupCustomAutomation(t, {
+      permission: 'read',
+      maxWrites: '1',
+      slug: 'custom-read',
+    });
     const capture = await seedProcessedCapture(t, {
       orgId: fixture.seed.orgId,
       createdAt: Date.now() + 1_000,
@@ -967,23 +1067,22 @@ describe('broker custom MCP scope', () => {
 
     const write = await broker(t, run, { op: 'tool', name: createAlias, args: { text: 'x' } });
     expect(write.status).toBe(200);
-    expect(await write.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
-    expect(toolCalls).toEqual(['create_note']);
+    expect(await write.json()).toEqual({ ok: false, uncertain: false });
+    expect(toolCalls).toEqual([]);
 
-    const after = await runRow(t, run);
-    expect(after).toMatchObject({ status: 'running', toolCalls: 1, automaticAttempted: false });
-    expect(after?.pendingTool).toBeUndefined();
-
-    // Read-only mode never claims the single automatic slot, so a second read
-    // is still allowed (bounded only by the run's tool count).
     const read = await broker(t, run, { op: 'tool', name: lookupAlias, args: {} });
     expect(await read.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
-    expect(methods(calls).filter((method) => method === 'tools/call')).toHaveLength(2);
+    expect(toolCalls).toEqual(['lookup']);
+    expect(methods(calls).filter((method) => method === 'tools/call')).toHaveLength(1);
   });
 
-  test('allowWrites permits exactly one automatic call and then rejects a second', async () => {
+  test('write allows multiple changes up to the connection limit', async () => {
     const t = newTest();
-    const fixture = await setupCustomAutomation(t, { allowWrites: 'true', slug: 'custom-write' });
+    const fixture = await setupCustomAutomation(t, {
+      permission: 'write',
+      maxWrites: '3',
+      slug: 'custom-write',
+    });
     const capture = await seedProcessedCapture(t, {
       orgId: fixture.seed.orgId,
       createdAt: Date.now() + 1_000,
@@ -997,26 +1096,205 @@ describe('broker custom MCP scope', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const first = await broker(t, run, { op: 'tool', name: createAlias, args: { text: 'x' } });
-    expect(first.status).toBe(200);
-    expect(await first.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
-    expect(toolCalls).toEqual(['create_note']);
-
+    for (let index = 0; index < 3; index += 1) {
+      const write = await broker(t, run, {
+        op: 'tool',
+        name: createAlias,
+        args: { text: `change-${index}` },
+      });
+      expect(write.status).toBe(200);
+      expect(await write.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
+    }
     const after = await runRow(t, run);
-    expect(after).toMatchObject({
-      status: 'completed',
-      toolCalls: 1,
-      automaticAttempted: true,
-    });
-    expect(after?.permitHash).toBeUndefined();
+    expect(after).toMatchObject({ status: 'running', toolCalls: 3, automaticAttempted: false });
+    expect(after?.writeCounts).toEqual([{ connectionId: expect.anything(), count: 3 }]);
     expect(after?.pendingTool).toBeUndefined();
 
-    const second = await broker(t, run, { op: 'tool', name: createAlias, args: { text: 'y' } });
-    expect(second.status).toBe(200);
-    expect(await second.json()).toEqual({ ok: false, uncertain: false });
+    const fourth = await broker(t, run, { op: 'tool', name: createAlias, args: { text: 'four' } });
+    expect(await fourth.json()).toEqual({ ok: false, uncertain: false });
+    expect(toolCalls).toEqual(['create_note', 'create_note', 'create_note']);
+
     const read = await broker(t, run, { op: 'tool', name: lookupAlias, args: {} });
-    expect(await read.json()).toEqual({ ok: false, uncertain: false });
-    expect(methods(calls).filter((method) => method === 'tools/call')).toHaveLength(1);
+    expect(await read.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
+    expect(methods(calls).filter((method) => method === 'tools/call')).toHaveLength(4);
+  });
+
+  test('admin allows a destructive tool within the change limit', async () => {
+    const t = newTest();
+    const fixture = await setupCustomAutomation(t, {
+      permission: 'admin',
+      maxWrites: '1',
+      slug: 'custom-admin',
+    });
+    const capture = await seedProcessedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+    });
+    const run = await startRun(t, fixture, capture);
+    const destroyAlias = toolAlias(0, 'not_reviewed');
+    await grant(t, run, [destroyAlias], { [destroyAlias]: 'destructive' });
+
+    const toolCalls: string[] = [];
+    const { fetchMock } = automationFetch({ onToolCall: (name) => toolCalls.push(name) });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const destroy = await broker(t, run, { op: 'tool', name: destroyAlias, args: {} });
+    expect(destroy.status).toBe(200);
+    expect(await destroy.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
+    expect(toolCalls).toEqual(['not_reviewed']);
+    const after = await runRow(t, run);
+    expect(after?.writeCounts).toEqual([{ connectionId: expect.anything(), count: 1 }]);
+
+    const second = await broker(t, run, { op: 'tool', name: destroyAlias, args: {} });
+    expect(await second.json()).toEqual({ ok: false, uncertain: false });
+    expect(toolCalls).toEqual(['not_reviewed']);
+  });
+});
+
+describe('OAuth client credentials MCP', () => {
+  const createAlias = toolAlias(0, 'create_note');
+
+  test('mints an access token for run discovery without sending it to the executor', async () => {
+    const t = newTest();
+    const fixture = await setupOAuthAutomation(t, {
+      permission: 'admin',
+      maxWrites: '3',
+      slug: 'oauth-action',
+    });
+    const capture = await seedQueuedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+      disclosure: 2,
+    });
+    await recordProcessed(t, fixture.seed.orgId, capture);
+    const [run] = await runsFor(t, fixture.workspaceId);
+    if (run === undefined) throw new Error('Expected a queued run');
+
+    const { fetchMock, calls } = automationFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await t.action(internal.sessionAutomationAction.run, { runId: run._id });
+
+    const tokenCall = calls.find(({ url }) => url === OAUTH_TOKEN_URL);
+    expect(tokenCall).toBeDefined();
+    expect(header(tokenCall, 'Authorization')).toMatch(/^Basic /);
+    const initialize = calls.find(
+      ({ url, init }) =>
+        url === MCP_URL &&
+        typeof init?.body === 'string' &&
+        (JSON.parse(init.body) as { method?: string }).method === 'initialize',
+    );
+    expect(header(initialize, 'Authorization')).toBe(`Bearer ${OAUTH_ACCESS_TOKEN}`);
+
+    const executorCall = calls.find(({ url }) => url === EXECUTOR_URL);
+    const executorBody = String(executorCall?.init?.body);
+    expect(executorBody).not.toContain(OAUTH_ACCESS_TOKEN);
+    expect(executorBody).not.toContain(OAUTH_CLIENT_SECRET);
+  });
+
+  test('swaps the per-run permit for a stored OAuth access token at the broker', async () => {
+    const t = newTest();
+    const fixture = await setupOAuthAutomation(t, {
+      permission: 'admin',
+      maxWrites: '3',
+      slug: 'oauth-swap',
+    });
+    const capture = await seedProcessedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+    });
+    const run = await startRun(t, fixture, capture);
+    await grant(t, run, [createAlias]);
+    const key = await loadIntegrationSecretKey();
+    if (key === null) throw new Error('Expected integration key');
+    const encrypted = await encryptIntegrationSecret(
+      key,
+      'stored-oauth-token',
+      integrationSecretAad(MCP_OAUTH_PROVIDER_ID, fixture.seed.orgId),
+    );
+    await t.mutation(internal.sessionAutomation.storeOAuthToken, {
+      runId: run.runId,
+      permitHash: run.permitHash,
+      token: {
+        connectionId: fixture.toolId,
+        keyVersion: encrypted.keyVersion,
+        iv: encrypted.iv,
+        ciphertext: encrypted.ciphertext,
+        expiresAt: Date.now() + 60_000,
+      },
+    });
+
+    const { fetchMock, calls } = automationFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await broker(t, run, {
+      op: 'tool',
+      name: createAlias,
+      args: { text: 'swap' },
+    });
+    expect(await response.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
+    expect(calls.some(({ url }) => url === OAUTH_TOKEN_URL)).toBe(false);
+    const initialize = calls.find(
+      ({ url, init }) =>
+        url === MCP_URL &&
+        typeof init?.body === 'string' &&
+        (JSON.parse(init.body) as { method?: string }).method === 'initialize',
+    );
+    expect(header(initialize, 'Authorization')).toBe('Bearer stored-oauth-token');
+  });
+
+  test('refreshes an expired OAuth token before the tool call', async () => {
+    const t = newTest();
+    const fixture = await setupOAuthAutomation(t, {
+      permission: 'admin',
+      maxWrites: '3',
+      slug: 'oauth-refresh',
+    });
+    const capture = await seedProcessedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+    });
+    const run = await startRun(t, fixture, capture);
+    await grant(t, run, [createAlias]);
+    const key = await loadIntegrationSecretKey();
+    if (key === null) throw new Error('Expected integration key');
+    const encrypted = await encryptIntegrationSecret(
+      key,
+      'expired-oauth-token',
+      integrationSecretAad(MCP_OAUTH_PROVIDER_ID, fixture.seed.orgId),
+    );
+    await t.mutation(internal.sessionAutomation.storeOAuthToken, {
+      runId: run.runId,
+      permitHash: run.permitHash,
+      token: {
+        connectionId: fixture.toolId,
+        keyVersion: encrypted.keyVersion,
+        iv: encrypted.iv,
+        ciphertext: encrypted.ciphertext,
+        expiresAt: Date.now() - 1,
+      },
+    });
+
+    const { fetchMock, calls } = automationFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await broker(t, run, {
+      op: 'tool',
+      name: createAlias,
+      args: { text: 'refresh' },
+    });
+    expect(await response.json()).toEqual({ ok: true, text: 'Created EXAMPLE-1' });
+    expect(calls.filter(({ url }) => url === OAUTH_TOKEN_URL)).toHaveLength(1);
+    const initialize = calls.find(
+      ({ url, init }) =>
+        url === MCP_URL &&
+        typeof init?.body === 'string' &&
+        (JSON.parse(init.body) as { method?: string }).method === 'initialize',
+    );
+    expect(header(initialize, 'Authorization')).toBe(`Bearer ${OAUTH_ACCESS_TOKEN}`);
+    const after = await runRow(t, run);
+    expect(after?.oauthTokens?.[0]?.ciphertext).not.toBe(encrypted.ciphertext);
+    expect(after?.oauthTokens?.[0]?.expiresAt).toBeGreaterThan(Date.now());
   });
 });
 

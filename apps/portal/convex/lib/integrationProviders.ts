@@ -11,6 +11,7 @@
  */
 
 import type {
+  IntegrationConfigField,
   IntegrationProviderDefinition,
   IntegrationTestInput,
   IntegrationTestResult,
@@ -27,12 +28,21 @@ import {
 import type { JiraPreview } from './workflowOutput';
 import {
   MCP_CUSTOM_PROVIDER_ID,
+  MCP_OAUTH_PROVIDER_ID,
+  MCP_WRITE_LIMITS,
   getMcpServer,
   listMcpServers,
   mcpProviderId,
   normalizeMcpEndpoint,
   testMcpServer,
 } from './mcp';
+import {
+  isMcpOAuthProvider,
+  mintMcpOAuthToken,
+  normalizeOAuthClientId,
+  normalizeOAuthResource,
+  normalizeOAuthScope,
+} from './mcpOAuth';
 import type { McpServer } from './mcp';
 
 const TEST_TIMEOUT_MS = 10_000;
@@ -625,25 +635,10 @@ const PROVIDERS: readonly IntegrationProviderDefinition[] = [openai, anthropic, 
  * discovered count or a stable failure code is returned; upstream text and tool
  * names never leave this function.
  */
-async function probeMcpConnection(
-  providerId: string,
-  toolNoun: string,
-  input: IntegrationTestInput,
-): Promise<IntegrationTestResult> {
-  const result = await testMcpServer({
-    providerId,
-    config: input.config,
-    secrets: input.secrets,
-    fetch: input.fetch,
-  });
-  if (result.ok) {
-    const count = result.toolCount;
-    return {
-      ok: true,
-      message: `Credential accepted. ${count} ${toolNoun}${count === 1 ? '' : 's'} available.`,
-    };
-  }
-  switch (result.code) {
+function mcpFailureResult(
+  code: 'credential_rejected' | 'rate_limited' | 'provider_unavailable' | 'invalid_response',
+): IntegrationTestResult {
+  switch (code) {
     case 'credential_rejected':
       return {
         ok: false,
@@ -669,6 +664,38 @@ async function probeMcpConnection(
         message: 'Could not reach the server.',
       };
   }
+}
+
+async function probeMcpConnection(
+  providerId: string,
+  toolNoun: string,
+  input: IntegrationTestInput,
+): Promise<IntegrationTestResult> {
+  const oauth = isMcpOAuthProvider(providerId)
+    ? await mintMcpOAuthToken({
+        config: input.config,
+        secrets: input.secrets,
+        fetch: input.fetch,
+      })
+    : null;
+  if (oauth !== null && !oauth.ok) {
+    return mcpFailureResult(oauth.code);
+  }
+  const result = await testMcpServer({
+    providerId,
+    config: input.config,
+    secrets: input.secrets,
+    fetch: input.fetch,
+    ...(oauth?.ok ? { accessToken: oauth.token } : {}),
+  });
+  if (result.ok) {
+    const count = result.toolCount;
+    return {
+      ok: true,
+      message: `Credential accepted. ${count} ${toolNoun}${count === 1 ? '' : 's'} available.`,
+    };
+  }
+  return mcpFailureResult(result.code);
 }
 
 /**
@@ -702,10 +729,41 @@ function mcpProvider(server: McpServer): IntegrationProviderDefinition {
 }
 
 /**
+ * Shared permission fields for workspace-supplied MCP servers.
+ */
+function mcpPermissionConfigFields(): IntegrationConfigField[] {
+  return [
+    {
+      key: 'permission',
+      label: 'Tool permissions',
+      kind: 'select',
+      required: false,
+      help: 'Read-only exposes tools the server marks read-only.',
+      defaultValue: 'read',
+      options: [
+        { value: 'read', label: 'Read-only' },
+        { value: 'write', label: 'Read and write' },
+        { value: 'admin', label: 'Admin · allows destructive tools' },
+      ],
+    },
+    {
+      key: 'maxWrites',
+      label: 'Change limit',
+      kind: 'select',
+      required: false,
+      help: 'Maximum changes per run for Write or Admin.',
+      defaultValue: '1',
+      options: MCP_WRITE_LIMITS.map((limit) => ({
+        value: String(limit),
+        label: limit === 1 ? '1 change' : `${limit} changes`,
+      })),
+    },
+  ];
+}
+
+/**
  * POC relaxation: a workspace admin may supply their own MCP endpoint. The URL
- * is revalidated by the shared endpoint rules on save and on every open. The
- * connection defaults to read-only; allowing writes still caps a run at one
- * automatic write that is never retried.
+ * is revalidated by the shared endpoint rules on save and on every open.
  */
 const mcpCustom: IntegrationProviderDefinition = {
   id: MCP_CUSTOM_PROVIDER_ID,
@@ -736,29 +794,111 @@ const mcpCustom: IntegrationProviderDefinition = {
       help: 'HTTPS endpoint.',
       normalize: normalizeMcpEndpoint,
     },
-    {
-      key: 'allowWrites',
-      label: 'Tool permissions',
-      kind: 'select',
-      required: false,
-      help: 'Default is read-only.',
-      defaultValue: 'false',
-      options: [
-        { value: 'false', label: 'Read-only' },
-        { value: 'true', label: 'Allow one change per run' },
-      ],
-    },
+    ...mcpPermissionConfigFields(),
   ],
   capabilities: ['tools.mcp'],
   testConnection: (input) => probeMcpConnection(MCP_CUSTOM_PROVIDER_ID, 'tool', input),
 };
 
+/**
+ * Workspace-supplied MCP server using OAuth 2.0 client credentials. Convex
+ * exchanges the client id and secret at the token endpoint and keeps the
+ * resulting access token server-side for the automation run.
+ */
+const mcpOauth: IntegrationProviderDefinition = {
+  id: MCP_OAUTH_PROVIDER_ID,
+  name: 'OAuth MCP server',
+  category: 'tools',
+  description: 'Client-credentials OAuth for a server-to-server MCP endpoint.',
+  docsUrl: 'https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization',
+  authKind: 'api-key',
+  allowCustomLabel: true,
+  connectable: true,
+  allowMultiple: true,
+  secretFields: [
+    {
+      key: 'clientSecret',
+      label: 'Client secret',
+      kind: 'password',
+      placeholder: '…',
+      help: 'Never shown again.',
+    },
+  ],
+  configFields: [
+    {
+      key: 'url',
+      label: 'MCP server URL',
+      kind: 'text',
+      required: true,
+      placeholder: 'https://mcp.example.com/mcp',
+      help: 'HTTPS endpoint.',
+      normalize: normalizeMcpEndpoint,
+    },
+    {
+      key: 'tokenUrl',
+      label: 'Token endpoint',
+      kind: 'text',
+      required: true,
+      placeholder: 'https://auth.example.com/oauth/token',
+      help: 'HTTPS client-credentials endpoint.',
+      normalize: normalizeMcpEndpoint,
+    },
+    {
+      key: 'clientId',
+      label: 'Client ID',
+      kind: 'text',
+      required: true,
+      placeholder: 'highlite',
+      help: 'OAuth client identifier.',
+      normalize: normalizeOAuthClientId,
+    },
+    {
+      key: 'clientAuthMethod',
+      label: 'Client authentication',
+      kind: 'select',
+      required: false,
+      help: 'How the client credential is sent to the token endpoint.',
+      defaultValue: 'basic',
+      options: [
+        { value: 'basic', label: 'Client secret basic' },
+        { value: 'post', label: 'Client secret post' },
+      ],
+    },
+    {
+      key: 'scope',
+      label: 'Scope',
+      kind: 'text',
+      required: false,
+      placeholder: 'mcp:tools',
+      help: 'Optional space-separated scopes.',
+      normalize: normalizeOAuthScope,
+    },
+    {
+      key: 'resource',
+      label: 'Resource / audience',
+      kind: 'text',
+      required: false,
+      placeholder: 'https://mcp.example.com/mcp',
+      help: 'Optional resource parameter for the token request.',
+      normalize: normalizeOAuthResource,
+    },
+    ...mcpPermissionConfigFields(),
+  ],
+  capabilities: ['tools.mcp'],
+  testConnection: (input) => probeMcpConnection(MCP_OAUTH_PROVIDER_ID, 'tool', input),
+};
+
 export function listIntegrationProviders(): readonly IntegrationProviderDefinition[] {
   const catalog = listMcpServers().map(mcpProvider);
   const providers = [...PROVIDERS, ...catalog];
-  // A catalog entry with the same id wins, so ids stay unique.
-  if (catalog.some((provider) => provider.id === MCP_CUSTOM_PROVIDER_ID)) return providers;
-  return [...providers, mcpCustom];
+  const extras: IntegrationProviderDefinition[] = [];
+  if (!catalog.some((provider) => provider.id === MCP_CUSTOM_PROVIDER_ID)) {
+    extras.push(mcpCustom);
+  }
+  if (!catalog.some((provider) => provider.id === MCP_OAUTH_PROVIDER_ID)) {
+    extras.push(mcpOauth);
+  }
+  return [...providers, ...extras];
 }
 
 export function getIntegrationProvider(id: string): IntegrationProviderDefinition | null {
@@ -766,5 +906,6 @@ export function getIntegrationProvider(id: string): IntegrationProviderDefinitio
   if (builtIn !== undefined) return builtIn;
   const server = getMcpServer(id);
   if (server !== null) return mcpProvider(server);
-  return id === MCP_CUSTOM_PROVIDER_ID ? mcpCustom : null;
+  if (id === MCP_CUSTOM_PROVIDER_ID) return mcpCustom;
+  return id === MCP_OAUTH_PROVIDER_ID ? mcpOauth : null;
 }

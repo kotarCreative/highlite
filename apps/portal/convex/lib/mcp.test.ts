@@ -72,16 +72,19 @@ function happyTransport(
       name: 'lookup',
       description: 'Look something up',
       inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+      annotations: { readOnlyHint: true },
     },
     {
       name: 'create_note',
       description: 'Create a note',
       inputSchema: { type: 'object' },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     {
       name: 'not_reviewed',
       description: 'Not exposed',
       inputSchema: { type: 'object' },
+      annotations: { destructiveHint: true },
     },
   ],
 ) {
@@ -197,7 +200,7 @@ describe('MCP Streamable HTTP automation', () => {
         name: 'create_note',
         description: 'Create a note',
         inputSchema: { type: 'object' },
-        mode: 'automatic',
+        mode: 'write',
       },
     ]);
     expect(session?.tools.map((tool) => tool.name)).not.toContain('not_reviewed');
@@ -510,7 +513,7 @@ describe('MCP discovery probe', () => {
 describe('workspace-supplied MCP endpoint', () => {
   const CUSTOM_URL = 'https://mcp.example.test/custom';
 
-  test('opens the exact HTTPS endpoint and exposes every listed tool read-only', async () => {
+  test('opens the exact HTTPS endpoint and exposes only tools the server marks read-only', async () => {
     const fetchMock = happyTransport();
     const session = await openMcpForAutomation({
       providerId: MCP_CUSTOM_PROVIDER_ID,
@@ -521,10 +524,8 @@ describe('workspace-supplied MCP endpoint', () => {
 
     expect(session?.tools.map(({ name, mode }) => ({ name, mode }))).toEqual([
       { name: 'lookup', mode: 'read' },
-      { name: 'create_note', mode: 'read' },
-      { name: 'not_reviewed', mode: 'read' },
     ]);
-    expect(await session!.call('create_note', { title: 'x' })).toEqual({
+    expect(await session!.call('lookup', { q: 'test' })).toEqual({
       ok: true,
       text: 'first\nsecond',
     });
@@ -534,26 +535,55 @@ describe('workspace-supplied MCP endpoint', () => {
     expect((callInit.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
   });
 
-  test('allowWrites exposes the same listed tools as automatic', async () => {
-    const session = await openMcpForAutomation({
+  test('write hides destructive tools and admin exposes them', async () => {
+    const write = await openMcpForAutomation({
       providerId: MCP_CUSTOM_PROVIDER_ID,
-      config: { url: CUSTOM_URL, allowWrites: 'true' },
+      config: { url: CUSTOM_URL, permission: 'write', maxWrites: '3' },
       secrets: { token: TOKEN },
       fetch: happyTransport(),
     });
-    expect(session?.tools.map(({ mode }) => mode)).toEqual(['automatic', 'automatic', 'automatic']);
+    expect(write?.tools.map(({ name, mode }) => ({ name, mode }))).toEqual([
+      { name: 'lookup', mode: 'read' },
+      { name: 'create_note', mode: 'write' },
+    ]);
+
+    const admin = await openMcpForAutomation({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL, permission: 'admin', maxWrites: '10' },
+      secrets: { token: TOKEN },
+      fetch: happyTransport(),
+    });
+    expect(admin?.tools.map(({ name, mode }) => ({ name, mode }))).toEqual([
+      { name: 'lookup', mode: 'read' },
+      { name: 'create_note', mode: 'write' },
+      { name: 'not_reviewed', mode: 'destructive' },
+    ]);
   });
 
   test('resolves only the exact custom id through mcpTargetFor', () => {
     expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, { url: CUSTOM_URL })).toEqual({
       url: CUSTOM_URL,
       tools: null,
-      defaultMode: 'read',
+      permission: 'read',
+      maxWrites: 1,
+    });
+    expect(
+      mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, {
+        url: CUSTOM_URL,
+        permission: 'admin',
+        maxWrites: '5',
+      }),
+    ).toEqual({
+      url: CUSTOM_URL,
+      tools: null,
+      permission: 'admin',
+      maxWrites: 5,
     });
     expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, { url: CUSTOM_URL, allowWrites: 'true' })).toEqual({
       url: CUSTOM_URL,
       tools: null,
-      defaultMode: 'automatic',
+      permission: 'write',
+      maxWrites: 1,
     });
     expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, {})).toBeNull();
     expect(mcpTargetFor('mcp_missing', {})).toBeNull();
@@ -573,7 +603,7 @@ describe('workspace-supplied MCP endpoint', () => {
     expect(await session!.call('lookup', {})).toEqual({ ok: false, uncertain: false });
 
     config.url = CUSTOM_URL;
-    config.allowWrites = 'true';
+    config.permission = 'write';
     expect(await session!.call('lookup', {})).toEqual({ ok: false, uncertain: false });
     expect(methods(fetchMock)).not.toContain('tools/call');
   });
@@ -606,7 +636,7 @@ describe('workspace-supplied MCP endpoint', () => {
     }));
     const session = await openMcpForAutomation({
       providerId: MCP_CUSTOM_PROVIDER_ID,
-      config: { url: CUSTOM_URL },
+      config: { url: CUSTOM_URL, permission: 'admin' },
       secrets: { token: TOKEN },
       fetch: happyTransport([
         { name: 'lookup', inputSchema: { type: 'object' } },
@@ -621,7 +651,7 @@ describe('workspace-supplied MCP endpoint', () => {
     expect(session?.tools.map(({ name }) => name)).not.toContain('bad_schema');
   });
 
-  test('counts discovered tools with the read-only probe', async () => {
+  test('counts only tools permitted by the read-only preset', async () => {
     const fetchMock = happyTransport();
     const result = await testMcpServer({
       providerId: MCP_CUSTOM_PROVIDER_ID,
@@ -629,7 +659,7 @@ describe('workspace-supplied MCP endpoint', () => {
       secrets: { token: TOKEN },
       fetch: fetchMock,
     });
-    expect(result).toEqual({ ok: true, toolCount: 3 });
+    expect(result).toEqual({ ok: true, toolCount: 1 });
     expect(methods(fetchMock)).not.toContain('tools/call');
   });
 

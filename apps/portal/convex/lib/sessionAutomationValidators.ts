@@ -23,7 +23,24 @@ export const automationConnection = v.object({
   secret: v.object({ keyVersion: v.string(), iv: v.string(), ciphertext: v.string() }),
 });
 
-export const automationToolMode = v.union(v.literal('read'), v.literal('automatic'));
+export const automationToolAccess = v.union(
+  v.literal('read'),
+  v.literal('write'),
+  v.literal('destructive'),
+);
+/** `automatic` is retained for runs created before permission presets. */
+export const automationPendingTool = v.union(
+  v.literal('read'),
+  v.literal('write'),
+  v.literal('automatic'),
+);
+export const automationOAuthToken = v.object({
+  connectionId: v.id('integrations'),
+  keyVersion: v.string(),
+  iv: v.string(),
+  ciphertext: v.string(),
+  expiresAt: v.number(),
+});
 export const automationRunResult = v.union(
   v.literal('completed'),
   v.literal('failed'),

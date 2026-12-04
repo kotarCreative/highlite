@@ -66,9 +66,24 @@ function mcpFetch() {
         id: body.id,
         result: {
           tools: [
-            { name: 'create_note', description: 'Create a note', inputSchema: { type: 'object' } },
-            { name: 'lookup', description: 'Look something up', inputSchema: { type: 'object' } },
-            { name: 'not_reviewed', description: 'Not exposed', inputSchema: { type: 'object' } },
+            {
+              name: 'create_note',
+              description: 'Create a note',
+              inputSchema: { type: 'object' },
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+            {
+              name: 'lookup',
+              description: 'Look something up',
+              inputSchema: { type: 'object' },
+              annotations: { readOnlyHint: true },
+            },
+            {
+              name: 'not_reviewed',
+              description: 'Not exposed',
+              inputSchema: { type: 'object' },
+              annotations: { destructiveHint: true },
+            },
           ],
         },
       });
@@ -310,6 +325,7 @@ describe('integration framework', () => {
       'anthropic',
       'jira',
       'mcp_custom',
+      'mcp_oauth',
     ]);
     expect(overview?.providers[0]?.secretFields[0]?.key).toBe('apiKey');
     expect(overview?.providers.find((provider) => provider.id === 'jira')?.connectable).toBe(false);
@@ -774,11 +790,22 @@ describe('integration framework', () => {
       configFields: [
         { key: 'url', required: true, defaultValue: null, options: [] },
         {
-          key: 'allowWrites',
-          defaultValue: 'false',
+          key: 'permission',
+          defaultValue: 'read',
           options: [
-            { value: 'false', label: 'Read-only' },
-            { value: 'true', label: 'Allow one change per run' },
+            { value: 'read', label: 'Read-only' },
+            { value: 'write', label: 'Read and write' },
+            { value: 'admin', label: 'Admin · allows destructive tools' },
+          ],
+        },
+        {
+          key: 'maxWrites',
+          defaultValue: '1',
+          options: [
+            { value: '1', label: '1 change' },
+            { value: '3', label: '3 changes' },
+            { value: '5', label: '5 changes' },
+            { value: '10', label: '10 changes' },
           ],
         },
       ],
@@ -814,7 +841,11 @@ describe('integration framework', () => {
     expect(connection).toMatchObject({
       providerId: 'mcp_custom',
       label: 'My MCP',
-      config: { url: 'https://custom.example.test/mcp', allowWrites: 'false' },
+      config: {
+        url: 'https://custom.example.test/mcp',
+        permission: 'read',
+        maxWrites: '1',
+      },
       state: 'unverified',
       hasSecret: true,
     });
@@ -825,7 +856,7 @@ describe('integration framework', () => {
     const result = await caller.action(api.integrations.test, { ...org, id: connection._id });
     expect(result).toEqual({
       ok: true,
-      message: 'Credential accepted. 3 tools available.',
+      message: 'Credential accepted. 1 tool available.',
       code: null,
     });
     expect(mcpMethods(fetchMock)).toEqual([
@@ -851,11 +882,16 @@ describe('integration framework', () => {
       id: connection._id,
       ...org,
       label: 'Writes',
-      config: { url: 'https://custom.example.test/mcp', allowWrites: 'true' },
+      config: {
+        url: 'https://custom.example.test/mcp',
+        permission: 'admin',
+        maxWrites: '5',
+      },
     });
     expect(updated.config).toEqual({
       url: 'https://custom.example.test/mcp',
-      allowWrites: 'true',
+      permission: 'admin',
+      maxWrites: '5',
     });
     expect(updated.state).toBe('unverified');
     expect(JSON.stringify([connection, result, updated])).not.toContain(MCP_TOKEN);
@@ -879,7 +915,7 @@ describe('integration framework', () => {
       ...org,
       providerId: 'mcp_custom',
       label: 'Search MCP',
-      config: { url: 'https://search.example.test/mcp', allowWrites: 'true' },
+      config: { url: 'https://search.example.test/mcp', permission: 'write', maxWrites: '3' },
       secret: { token: MCP_TOKEN },
     });
     expect(first._id).not.toBe(second._id);

@@ -32,6 +32,9 @@ export const MCP_SERVERS_ENV = 'HIGHLITE_MCP_SERVERS';
 /** Stable provider id for a workspace-supplied MCP endpoint (POC relaxation). */
 export const MCP_CUSTOM_PROVIDER_ID = 'mcp_custom';
 
+/** Stable provider id for a workspace-supplied MCP server using OAuth client credentials. */
+export const MCP_OAUTH_PROVIDER_ID = 'mcp_oauth';
+
 export type McpToolMode = 'read' | 'automatic';
 
 export type McpServerTool = {
@@ -50,20 +53,24 @@ export type McpServer = {
  * The resolved connection target for one provider id.
  *
  * `tools === null` marks a workspace-supplied endpoint whose listed tools are
- * all exposed at `defaultMode`. A non-null list is the operator allowlist with
- * pinned per-tool modes.
+ * filtered by the connection's permission preset. A non-null list is the
+ * operator allowlist with pinned per-tool modes.
  */
 export type McpConnectionTarget = {
   url: string;
   tools: readonly McpServerTool[] | null;
-  defaultMode: McpToolMode;
+  permission: McpPermission;
+  maxWrites: number;
 };
+
+export type McpPermission = 'read' | 'write' | 'admin';
+export type McpToolAccess = 'read' | 'write' | 'destructive';
 
 export type McpAutomationTool = {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  mode: McpToolMode;
+  mode: McpToolAccess;
 };
 
 export type McpCallResult = { ok: true; text: string } | { ok: false; uncertain: boolean };
@@ -99,6 +106,14 @@ export const MCP_LIMITS = {
   sessionTimeoutMs: 30_000,
   sseEvents: 64,
 } as const;
+
+/** Workspace-supplied MCP permission presets. */
+export const MCP_PERMISSIONS: readonly McpPermission[] = ['read', 'write', 'admin'];
+
+/** Allowed per-run change limits for Write and Admin connections. */
+export const MCP_WRITE_LIMITS: readonly number[] = [1, 3, 5, 10];
+
+export const MCP_DEFAULT_WRITE_LIMIT = 1;
 
 const MCP_PROTOCOL_VERSION = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
@@ -276,25 +291,53 @@ export function getMcpServer(providerId: string): McpServer | null {
  * Resolve a provider id to its live connection target.
  *
  * The workspace-supplied `mcp_custom` provider reuses the exact operator
- * endpoint rules, with its own URL and write preference. Every other id is an
- * operator-reviewed catalog entry with pinned tool modes.
+ * endpoint rules, with its own URL, permission preset, and change limit. Every
+ * other id is an operator-reviewed catalog entry with pinned tool modes.
  */
 export function mcpTargetFor(
   providerId: string,
   config: Record<string, string>,
 ): McpConnectionTarget | null {
-  if (providerId === MCP_CUSTOM_PROVIDER_ID) {
-    const url = normalizeMcpEndpoint(config.url ?? '');
-    if (url === null) return null;
-    return {
-      url,
-      tools: null,
-      defaultMode: config.allowWrites === 'true' ? 'automatic' : 'read',
-    };
-  }
   const server = getMcpServer(providerId);
-  if (server === null) return null;
-  return { url: server.url, tools: server.tools, defaultMode: 'read' };
+  if (server !== null)
+    return { url: server.url, tools: server.tools, permission: 'admin', maxWrites: 1 };
+  if (providerId !== MCP_CUSTOM_PROVIDER_ID && providerId !== MCP_OAUTH_PROVIDER_ID) return null;
+  const url = normalizeMcpEndpoint(config.url ?? '');
+  if (url === null) return null;
+  const permission = normalizeMcpPermission(config.permission, config.allowWrites);
+  return {
+    url,
+    tools: null,
+    permission,
+    maxWrites: normalizeMcpWriteLimit(config.maxWrites),
+  };
+}
+
+/** A removed or changed preset must also be reflected in old connection rows. */
+export function normalizeMcpPermission(
+  value: string | undefined,
+  legacyAllowWrites?: string,
+): McpPermission {
+  if (value === 'read' || value === 'write' || value === 'admin') return value;
+  return legacyAllowWrites === 'true' ? 'write' : 'read';
+}
+
+export function normalizeMcpWriteLimit(value: string | undefined): number {
+  const parsed = Number.parseInt(value ?? '', 10);
+  return MCP_WRITE_LIMITS.includes(parsed) ? parsed : MCP_DEFAULT_WRITE_LIMIT;
+}
+
+/** Whether one discovered tool access level is permitted by the preset. */
+export function mcpPermissionAllows(permission: McpPermission, access: McpToolAccess): boolean {
+  if (permission === 'read') return access === 'read';
+  if (permission === 'write') return access !== 'destructive';
+  return true;
+}
+
+/** Whether one live connection target still permits a granted tool access. */
+export function mcpTargetAllows(target: McpConnectionTarget, access: McpToolAccess): boolean {
+  if (target.tools === null) return mcpPermissionAllows(target.permission, access);
+  return target.tools.some((tool) => (tool.mode === 'automatic' ? 'write' : 'read') === access);
 }
 
 function readSessionHeader(
@@ -495,6 +538,27 @@ function boundedToolDescription(value: unknown): string {
   return typeof value === 'string' ? value.trim().slice(0, MCP_LIMITS.toolDescriptionLength) : '';
 }
 
+/**
+ * Classify a workspace-supplied tool from its MCP annotations.
+ *
+ * Read-only requires an explicit `readOnlyHint`. Write allows non-destructive
+ * tools; Admin also allows `destructiveHint`. Unannotated tools are treated as
+ * writes so Read-only never silently exposes them.
+ */
+export function customToolAccess(
+  entry: Record<string, unknown>,
+  permission: McpPermission,
+): McpToolAccess | null {
+  const annotations = record(entry.annotations);
+  const access: McpToolAccess =
+    annotations?.readOnlyHint === true
+      ? 'read'
+      : annotations?.destructiveHint === true
+        ? 'destructive'
+        : 'write';
+  return mcpPermissionAllows(permission, access) ? access : null;
+}
+
 function boundedInputSchema(value: unknown): Record<string, unknown> | null {
   if (value === undefined) return { type: 'object' };
   const schema = record(value);
@@ -528,12 +592,11 @@ async function openSession(input: {
   providerId: string;
   config: Record<string, string>;
   target: McpConnectionTarget;
-  secrets: Record<string, string>;
+  token: string;
   fetch: typeof fetch;
 }): Promise<OpenResult> {
   const server = input.target;
-  const token = normalizeToken(input.secrets);
-  if (token === null) return { ok: false, code: 'credential_rejected' };
+  const token = input.token;
 
   const deadline = Date.now() + MCP_LIMITS.sessionTimeoutMs;
   const initialize = await rpcRequest({
@@ -603,8 +666,10 @@ async function openSession(input: {
     const entry = record(rawTool);
     if (entry === null || typeof entry.name !== 'string') continue;
     if (allowed === null) {
-      // Workspace-supplied endpoint: expose every valid listed tool at the
-      // configured default mode, up to the per-run cap.
+      // Workspace-supplied endpoint: classify each listed tool from its MCP
+      // annotations, then apply the connection's permission preset.
+      const access = customToolAccess(entry, server.permission);
+      if (access === null) continue;
       if (tools.length >= MAX_CUSTOM_TOOLS) break;
       if (!TOOL_NAME_PATTERN.test(entry.name) || exposed.has(entry.name)) continue;
       const inputSchema = boundedInputSchema(entry.inputSchema);
@@ -614,7 +679,7 @@ async function openSession(input: {
         name: entry.name,
         description: boundedToolDescription(entry.description),
         inputSchema,
-        mode: server.defaultMode,
+        mode: access,
       });
       continue;
     }
@@ -627,7 +692,7 @@ async function openSession(input: {
       name: entry.name,
       description: boundedToolDescription(entry.description),
       inputSchema,
-      mode,
+      mode: mode === 'automatic' ? 'write' : 'read',
     });
   }
 
@@ -668,12 +733,17 @@ async function openSession(input: {
       return { ok: false, uncertain: false };
     }
     if (liveTarget.tools === null) {
-      if (liveTarget.defaultMode !== server.defaultMode || openedTool.mode !== server.defaultMode) {
+      if (
+        liveTarget.permission !== server.permission ||
+        liveTarget.maxWrites !== server.maxWrites ||
+        !mcpPermissionAllows(liveTarget.permission, openedTool.mode)
+      ) {
         return { ok: false, uncertain: false };
       }
     } else {
       const liveTool = liveTarget.tools.find((tool) => tool.name === name);
-      if (liveTool === undefined || liveTool.mode !== openedTool.mode) {
+      const liveMode = liveTool?.mode === 'automatic' ? 'write' : liveTool?.mode;
+      if (liveMode !== openedTool.mode) {
         return { ok: false, uncertain: false };
       }
     }
@@ -728,10 +798,20 @@ export async function openMcpForAutomation(input: {
   config: Record<string, string>;
   secrets: Record<string, string>;
   fetch: typeof fetch;
+  /** A token minted by the caller, such as an OAuth client-credentials token. */
+  accessToken?: string;
 }): Promise<McpAutomationSession | null> {
   const target = mcpTargetFor(input.providerId, input.config);
   if (target === null) return null;
-  const opened = await openSession({ ...input, target });
+  const token = input.accessToken ?? normalizeToken(input.secrets);
+  if (token === null) return null;
+  const opened = await openSession({
+    providerId: input.providerId,
+    config: input.config,
+    target,
+    token,
+    fetch: input.fetch,
+  });
   return opened.ok ? opened.session : null;
 }
 
@@ -744,10 +824,20 @@ export async function testMcpServer(input: {
   config: Record<string, string>;
   secrets: Record<string, string>;
   fetch: typeof fetch;
+  /** A token minted by the caller, such as an OAuth client-credentials token. */
+  accessToken?: string;
 }): Promise<McpProbeResult> {
   const target = mcpTargetFor(input.providerId, input.config);
   if (target === null) return { ok: false, code: 'provider_unavailable' };
-  const opened = await openSession({ ...input, target });
+  const token = input.accessToken ?? normalizeToken(input.secrets);
+  if (token === null) return { ok: false, code: 'credential_rejected' };
+  const opened = await openSession({
+    providerId: input.providerId,
+    config: input.config,
+    target,
+    token,
+    fetch: input.fetch,
+  });
   if (!opened.ok) return opened;
   const toolCount = opened.session.tools.length;
   await opened.session.close?.();

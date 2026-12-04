@@ -627,13 +627,16 @@ Only recordings uploaded with the current disclosure after activation qualify. O
 not converted or replayed, and failed or legacy relay sessions do not trigger runs. The model
 receives bounded captions and narration; selected MCP tools may receive relevant details in their
 arguments. Screenshots, audio, the raw ZIP, and host labels are excluded. The run can make up to
-three tool calls, only one of which can be an automatic write. Updates to existing Jira issues
-and other actions that require approval are not exposed. An uncertain write is never retried.
+ten tool calls. Custom MCP connections choose Read-only, Read and write, or Admin, with a
+per-run change limit of 1, 3, 5, or 10 successful writes; Admin can use destructive tools. The
+operator catalog keeps its pinned modes and one-write limit. An uncertain write is never retried.
 Run status expires with the recording, not with data stored on third-party sites.
 
 MCP servers are either added by a workspace admin, which is trusted at workspace level and is
-not reviewed by the deployment operator, or pinned in the optional operator catalog. Every call
-still transits Convex; the isolated executor never contacts an MCP server directly.
+not reviewed by the deployment operator, or pinned in the optional operator catalog. Workspace
+MCP connections use either a bearer token or OAuth client credentials. OAuth access tokens are
+minted at run start, stored encrypted with the run, and never sent to the isolated executor.
+Every call still transits Convex; the isolated executor never contacts an MCP server directly.
 
 ### Isolated executor setup
 

@@ -16,7 +16,7 @@
  *
  * The model may request a tool, but only the caller's `callTool` callback can
  * execute one. Tool names are checked against the caller-supplied registry, a
- * response may carry at most one tool call, and at most three tool calls are
+ * response may carry at most one tool call, and at most ten tool calls are
  * performed in total. A malformed, unknown, parallel, truncated, or
  * non-terminal response stops the session instead of guessing.
  *
@@ -35,7 +35,7 @@
 /** Single owner of every automation-model bound. */
 export const AUTOMATION_MODEL_LIMITS = {
   /** Maximum tool executions in one session. */
-  toolCalls: 3,
+  toolCalls: 10,
   /** Maximum registered tools advertised to the model. */
   tools: 20,
   /** Operator prompt characters. */
@@ -765,7 +765,7 @@ async function requestModelTurn(
  * The caller owns provider selection, the credential-free model route, the
  * prompt policy, the tool registry, the tool gate, and every tool
  * implementation. This function owns only the transient conversation, the
- * native provider body, the one-tool-per-turn rule, the three-call ceiling,
+ * native provider body, the one-tool-per-turn rule, the ten-call ceiling,
  * and the stop semantics. Model turns cross only `requestModel`.
  */
 export async function runAutomationModel(

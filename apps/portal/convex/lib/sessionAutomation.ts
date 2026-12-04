@@ -15,7 +15,7 @@ type Pin = Activation['model'];
 const AUTOMATION_DISCLOSURE = WORKFLOW_DISCLOSURE_VERSION;
 export const MAX_AUTOMATION_PROMPT = 4_000;
 export const MAX_MCP_CONNECTIONS = 5;
-export const MAX_AUTOMATION_CALLS = 3;
+export const MAX_AUTOMATION_CALLS = 10;
 export const AUTOMATION_RUN_LIMIT = 20;
 export const AUTOMATION_DEADLINE_MS = 5 * 60 * 1_000;
 const AUTOMATION_WINDOW_MS = 60 * 60 * 1_000;
@@ -51,7 +51,8 @@ function connectionScope(
     return providerId === 'openai' || providerId === 'anthropic' ? providerId : null;
   const target = mcpTargetFor(providerId, config);
   if (!target) return null;
-  if (target.tools === null) return JSON.stringify(['custom', target.url, target.defaultMode]);
+  if (target.tools === null)
+    return JSON.stringify(['custom', target.url, target.permission, target.maxWrites]);
   const tools = target.tools.map(({ name, mode }) => `${mode}:${name}`).sort();
   return JSON.stringify([target.url, tools]);
 }

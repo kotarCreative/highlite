@@ -33,7 +33,10 @@ function initialConfig(
 ): Record<string, string> {
   const config: Record<string, string> = {};
   for (const field of provider.configFields) {
-    config[field.key] = connection?.config[field.key] ?? field.defaultValue ?? '';
+    const legacyPermission =
+      field.key === 'permission' && connection?.config.allowWrites === 'true' ? 'write' : null;
+    config[field.key] =
+      connection?.config[field.key] ?? legacyPermission ?? field.defaultValue ?? '';
   }
   return config;
 }

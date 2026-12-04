@@ -2,7 +2,7 @@ import { v } from 'convex/values';
 import { internalMutation, mutation, query } from './_generated/server';
 import { appError } from './lib/errors';
 import { toolAlias } from './lib/automationExecutor';
-import { mcpTargetFor } from './lib/mcp';
+import { mcpTargetAllows, mcpTargetFor } from './lib/mcp';
 import {
   AUTOMATION_RUN_LIMIT,
   MAX_AUTOMATION_CALLS,
@@ -19,8 +19,10 @@ import {
 import {
   automationConnection,
   automationDraft,
+  automationOAuthToken,
   automationOverview,
   automationRunResult,
+  automationToolAccess,
 } from './lib/sessionAutomationValidators';
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
 import { ensureWorkspace, findWorkspaceByOrgId } from './lib/workspaces';
@@ -28,6 +30,10 @@ import { ensureWorkspace, findWorkspaceByOrgId } from './lib/workspaces';
 const empty = { revision: 0, prompt: '', modelId: null, toolIds: [] };
 const runArgs = { runId: v.id('sessionAutomationRuns') };
 const permitArgs = { ...runArgs, permitHash: v.string() };
+
+function pendingWrite(mode: string | undefined): boolean {
+  return mode === 'write' || mode === 'automatic';
+}
 const conflict = () => appError('workflow_conflict', 'Reload the saved automation and try again.');
 
 export const overview = query({
@@ -223,20 +229,46 @@ export const start = internalMutation({
 });
 
 export const grant = internalMutation({
-  args: { ...permitArgs, tools: v.array(v.string()) },
+  args: {
+    ...permitArgs,
+    tools: v.array(v.string()),
+    modes: v.record(v.string(), automationToolAccess),
+  },
   returns: v.boolean(),
-  handler: async (ctx, { runId, permitHash, tools }) => {
+  handler: async (ctx, { runId, permitHash, tools, modes }) => {
     const run = await ctx.db.get('sessionAutomationRuns', runId);
     if (
       run?.status !== 'running' ||
       run.permitHash !== permitHash ||
       run.allowedTools !== undefined ||
       tools.length > 20 ||
+      tools.some((name) => !Object.hasOwn(modes, name)) ||
+      Object.keys(modes).length !== tools.length ||
       !(await liveAutomation(ctx, run))
     )
       return false;
-    await ctx.db.patch('sessionAutomationRuns', runId, { allowedTools: tools });
+    await ctx.db.patch('sessionAutomationRuns', runId, { allowedTools: tools, toolModes: modes });
     return true;
+  },
+});
+
+export const storeOAuthToken = internalMutation({
+  args: { ...permitArgs, token: automationOAuthToken },
+  returns: v.null(),
+  handler: async (ctx, { runId, permitHash, token }) => {
+    const run = await ctx.db.get('sessionAutomationRuns', runId);
+    if (
+      run?.status !== 'running' ||
+      run.permitHash !== permitHash ||
+      !(await liveAutomation(ctx, run))
+    )
+      return null;
+    const tokens = (run.oauthTokens ?? []).filter(
+      (entry) => entry.connectionId !== token.connectionId,
+    );
+    tokens.push(token);
+    await ctx.db.patch('sessionAutomationRuns', runId, { oauthTokens: tokens });
+    return null;
   },
 });
 
@@ -252,7 +284,8 @@ export const brokerClaim = internalMutation({
       orgId: v.string(),
       connection: v.optional(automationConnection),
       name: v.optional(v.string()),
-      automatic: v.optional(v.boolean()),
+      mode: v.optional(automationToolAccess),
+      oauthToken: v.optional(automationOAuthToken),
       allowedTools: v.array(v.string()),
     }),
   ),
@@ -271,42 +304,50 @@ export const brokerClaim = internalMutation({
     const allowedTools = run.allowedTools;
     if (op === 'live') return { orgId, allowedTools };
     if (op === 'model') {
-      if (run.modelCalls >= MAX_AUTOMATION_CALLS + 1 || run.automaticAttempted) return null;
+      if (run.modelCalls >= MAX_AUTOMATION_CALLS + 1) return null;
       await ctx.db.patch('sessionAutomationRuns', runId, { modelCalls: run.modelCalls + 1 });
       return { orgId, allowedTools, connection: live.model };
     }
-    if (
-      !name ||
-      !allowedTools.includes(name) ||
-      run.toolCalls >= MAX_AUTOMATION_CALLS ||
-      run.automaticAttempted
-    )
-      return null;
+    if (!name || !allowedTools.includes(name) || run.toolCalls >= MAX_AUTOMATION_CALLS) return null;
+    const mode =
+      run.toolModes && Object.hasOwn(run.toolModes, name) ? run.toolModes[name] : undefined;
+    if (!mode) return null;
+    const write = mode !== 'read';
     for (const [index, connection] of live.tools.entries()) {
       const target = mcpTargetFor(connection.providerId, connection.config);
-      if (!target) continue;
+      if (!target || !mcpTargetAllows(target, mode)) continue;
       let toolName: string;
-      let automatic: boolean;
       if (target.tools === null) {
-        // Custom endpoint: decode the alias back to the listed tool name and
-        // apply the connection's single default mode.
+        // Custom endpoint: decode the alias back to the listed tool name.
         const prefix = `mcp_${index}_`;
         if (!name.startsWith(prefix)) continue;
         toolName = name.slice(prefix.length);
         if (!toolName) continue;
-        automatic = target.defaultMode === 'automatic';
       } else {
         const tool = target.tools.find((entry) => toolAlias(index, entry.name) === name);
         if (!tool) continue;
         toolName = tool.name;
-        automatic = tool.mode === 'automatic';
+        const toolMode = tool.mode === 'automatic' ? 'write' : 'read';
+        if (toolMode !== mode) continue;
+      }
+      if (write) {
+        const written =
+          run.writeCounts?.find((entry) => entry.connectionId === connection.id)?.count ?? 0;
+        if (written >= target.maxWrites) return null;
       }
       await ctx.db.patch('sessionAutomationRuns', runId, {
         toolCalls: run.toolCalls + 1,
-        pendingTool: automatic ? 'automatic' : 'read',
-        automaticAttempted: automatic,
+        pendingTool: write ? 'write' : 'read',
+        pendingConnectionId: write ? connection.id : undefined,
       });
-      return { orgId, allowedTools, connection, name: toolName, automatic };
+      return {
+        orgId,
+        allowedTools,
+        connection,
+        name: toolName,
+        mode,
+        oauthToken: run.oauthTokens?.find((entry) => entry.connectionId === connection.id),
+      };
     }
     return null;
   },
@@ -318,19 +359,38 @@ export const brokerToolFinished = internalMutation({
   handler: async (ctx, { runId, permitHash, uncertain, succeeded }) => {
     const run = await ctx.db.get('sessionAutomationRuns', runId);
     if (run?.status !== 'running' || run.permitHash !== permitHash || !run.pendingTool) return null;
-    const terminal = run.pendingTool === 'automatic';
-    await ctx.db.patch(
-      'sessionAutomationRuns',
-      runId,
-      terminal
-        ? {
-            status: uncertain ? 'uncertain' : succeeded ? 'completed' : 'failed',
-            permitHash: undefined,
-            allowedTools: undefined,
-            pendingTool: undefined,
-          }
-        : { pendingTool: undefined },
-    );
+    if (!pendingWrite(run.pendingTool)) {
+      await ctx.db.patch('sessionAutomationRuns', runId, {
+        pendingTool: undefined,
+        pendingConnectionId: undefined,
+      });
+      return null;
+    }
+    if (uncertain || !succeeded || !run.pendingConnectionId) {
+      await ctx.db.patch('sessionAutomationRuns', runId, {
+        status: uncertain || !run.pendingConnectionId ? 'uncertain' : 'failed',
+        permitHash: undefined,
+        allowedTools: undefined,
+        toolModes: undefined,
+        oauthTokens: undefined,
+        pendingTool: undefined,
+        pendingConnectionId: undefined,
+      });
+      return null;
+    }
+    const counts = [...(run.writeCounts ?? [])];
+    const index = counts.findIndex((entry) => entry.connectionId === run.pendingConnectionId);
+    if (index >= 0) {
+      const current = counts[index]!;
+      counts[index] = { ...current, count: current.count + 1 };
+    } else {
+      counts.push({ connectionId: run.pendingConnectionId, count: 1 });
+    }
+    await ctx.db.patch('sessionAutomationRuns', runId, {
+      writeCounts: counts,
+      pendingTool: undefined,
+      pendingConnectionId: undefined,
+    });
     return null;
   },
 });
@@ -357,10 +417,13 @@ export const finish = internalMutation({
     const run = await ctx.db.get('sessionAutomationRuns', runId);
     if (run?.status === 'running' && run.permitHash === permitHash)
       await ctx.db.patch('sessionAutomationRuns', runId, {
-        status: run.pendingTool === 'automatic' ? 'uncertain' : status,
+        status: pendingWrite(run.pendingTool) ? 'uncertain' : status,
         permitHash: undefined,
         allowedTools: undefined,
+        toolModes: undefined,
+        oauthTokens: undefined,
         pendingTool: undefined,
+        pendingConnectionId: undefined,
       });
     return null;
   },
@@ -373,10 +436,13 @@ export const interrupt = internalMutation({
     const run = await ctx.db.get('sessionAutomationRuns', runId);
     if (run?.status === 'queued' || run?.status === 'running')
       await ctx.db.patch('sessionAutomationRuns', runId, {
-        status: run.pendingTool === 'automatic' ? 'uncertain' : 'failed',
+        status: pendingWrite(run.pendingTool) ? 'uncertain' : 'failed',
         permitHash: undefined,
         allowedTools: undefined,
+        toolModes: undefined,
+        oauthTokens: undefined,
         pendingTool: undefined,
+        pendingConnectionId: undefined,
       });
     return null;
   },

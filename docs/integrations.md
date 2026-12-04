@@ -16,13 +16,15 @@ This is separate from the relay's legacy `jira-issue` and `opencode` recipes. Th
 - A read-only connection test per provider.
 - Enable/disable, settings updates, credential rotation, and removal.
 
-Out of scope: OAuth, token refresh, arbitrary model provider base URLs, webhooks, chat delivery,
-and sharing captures beyond the bounded text allowed by the automation.
+Out of scope: OAuth authorization-code or user-delegated flows, refresh-token rotation, arbitrary
+model provider base URLs, webhooks, chat delivery, and sharing captures beyond the bounded text
+allowed by the automation. Client-credentials OAuth for server-to-server MCP connections is
+supported.
 
 ## MCP servers
 
-There are two ways to use a remote MCP server. Both appear under **MCP tools** on the
-Integrations page and share the same connection, credential, and automation rules.
+There are three ways to connect a remote MCP server. All appear under **MCP tools** on the
+Integrations page and share the same tool-permission and automation rules.
 
 ### Workspace-added servers (default)
 
@@ -36,18 +38,54 @@ workspace can have multiple custom MCP connections.
   returned, logged, or sent to the browser.
 - Convex remains the only egress point. The browser never contacts the MCP server directly, and
   each test or tool call is made server-side by Convex.
-- Tool permissions default to **Read-only**. **Allow one change per run** permits at most one
-  automatic write in an automation run; it never enables a retry after an uncertain write.
-- An admin-supplied server is trusted at workspace level. This POC does not review the server,
-  its advertised tools, or where its hostname resolves, and it does not restrict egress to a
-  reviewed host list. Treat the token as least-privilege and the server as an admin-chosen
-  dependency. Hardening and allowlisting are a later decision. Do not claim SSRF-proof behavior
-  or reviewed-tool guarantees for these connections.
+- Tool permissions use three presets:
+  - **Read-only** exposes only tools whose MCP annotations set `readOnlyHint: true`.
+  - **Read and write** exposes read-only tools and non-destructive write tools.
+  - **Admin** also exposes tools marked `destructiveHint: true`. Admin can update, transition,
+    or delete existing resources, so grant it only to a server you trust with that access.
+- Unannotated tools are treated as writes. A server that does not publish MCP annotations will
+  therefore expose no tools in Read-only and its non-destructive tools in Read and write.
+- MCP annotations are server-provided hints, not a security boundary. A compromised or
+  misconfigured server can mislabel a destructive tool as read-only. Use Read-only or Write only
+  for servers you trust, and prefer the operator catalog when a deployment must restrict tools
+  and hosts.
+- **Change limit** is configured per connection: 1, 3, 5, or 10 successful writes per automation
+  run. Read tools do not consume the limit. Total tool calls per run remain bounded at 10.
+- An uncertain write is never retried. The model cannot continue past a write whose outcome is
+  unknown.
 
-Keep the same write rule as the catalog: an `automatic` action must create only a new resource.
-It must not update, transition, close, or delete an existing issue, and it must never be retried
-after an uncertain outcome. If a server exposes those capabilities, do not select
-**Allow one change per run** for it.
+An admin-supplied server is trusted at workspace level. This POC does not review the server,
+its advertised tools, or where its hostname resolves, and it does not restrict egress to a
+reviewed host list. Treat the token as least-privilege and the server as an admin-chosen
+dependency. Hardening and allowlisting are a later decision. Do not claim SSRF-proof behavior
+or reviewed-tool guarantees for these connections.
+
+The optional operator catalog keeps its deployment-pinned tool modes and still permits at most
+one write per run. The permission presets and change limit apply to workspace-added MCP
+connections.
+
+### OAuth client credentials
+
+Choose **OAuth MCP server** when the MCP server uses OAuth 2.0 client credentials for
+server-to-server access. Configure:
+
+- **MCP server URL** — the exact public HTTPS MCP endpoint.
+- **Token endpoint** — the exact public HTTPS OAuth token endpoint.
+- **Client ID** — the OAuth client identifier.
+- **Client secret** — write-only and encrypted with the other integration credentials.
+- **Client authentication** — `client_secret_basic` or `client_secret_post`.
+- **Scope** and **Resource / audience** — optional values sent with the token request.
+
+The client secret never reaches the browser or the automation sandbox. At the start of an
+automation run, Convex exchanges the client credentials for an access token, encrypts that
+token, and stores it with the run. The sandbox only receives a broker binding scoped by its
+opaque per-run permit; the Convex broker swaps that capability for the current access token
+before contacting the MCP server. An expired token is minted again on demand. Tokens and the run
+record expire together.
+
+A token-endpoint failure, a rejected client, an oversized or malformed response, or a non-Bearer
+token fails the connection test or run with an opaque error. Redirects and non-public token
+endpoints are rejected.
 
 ### Optional operator catalog
 
@@ -111,9 +149,10 @@ internal mutation  integrationStore
   the validated MCP endpoint for the custom entry.
 
 The catalog returned to the portal is derived from this registry, so the UI never hardcodes a
-provider list. Model providers keep their API paths and hosts fixed in code. `mcp_custom` is the
-one entry that accepts an admin-supplied URL; that URL is validated as a public HTTPS MCP
-endpoint with no redirects before any call, and it is never used as a model provider endpoint.
+provider list. Model providers keep their API paths and hosts fixed in code. `mcp_custom` and
+`mcp_oauth` accept admin-supplied URLs; those URLs are validated as public HTTPS MCP endpoints
+with no redirects before any call, and are never used as model provider endpoints. `mcp_oauth`
+also validates its token endpoint the same way.
 
 ### Data model
 
@@ -125,9 +164,13 @@ and `ciphertext`. Browser-facing functions only check that a matching credential
 only server actions receive and decrypt ciphertext.
 
 One workspace can have at most one connection per model or catalog provider. Custom MCP servers
-are the exception: a workspace can add multiple `mcp_custom` connections, each with its own URL,
-label, and credential. The mutation checks uniqueness unless the provider registry allows
-multiple connections.
+are the exception: a workspace can add multiple `mcp_custom` and `mcp_oauth` connections, each
+with its own URL, label, and credential. The mutation checks uniqueness unless the provider
+registry allows multiple connections.
+
+An OAuth connection's access token is stored encrypted with the automation run, alongside its
+expiry. The run record and token are removed together; the client secret remains only in
+`integrationSecrets`.
 
 ### Credential encryption
 

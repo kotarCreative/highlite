@@ -8,9 +8,11 @@ import {
   automationObject,
   toolAlias,
 } from './lib/automationExecutor';
-import { openMcpForAutomation } from './lib/mcp';
+import { MCP_OAUTH_PROVIDER_ID, openMcpForAutomation } from './lib/mcp';
+import { mintMcpOAuthToken } from './lib/mcpOAuth';
 import {
   decryptIntegrationSecret,
+  encryptIntegrationSecret,
   integrationSecretAad,
   loadIntegrationSecretKey,
   parseStoredSecret,
@@ -55,11 +57,41 @@ export const run = internalAction({
         work.tools.map(async (connection, index) => {
           const secrets = await automationSecrets(connection, work.orgId);
           if (!secrets) return null;
+          const oauth =
+            connection.providerId === MCP_OAUTH_PROVIDER_ID
+              ? await mintMcpOAuthToken({
+                  config: connection.config,
+                  secrets,
+                  fetch,
+                })
+              : null;
+          if (oauth !== null && !oauth.ok) return null;
+          if (oauth?.ok) {
+            const key = await loadIntegrationSecretKey();
+            if (!key) return null;
+            const encrypted = await encryptIntegrationSecret(
+              key,
+              oauth.token,
+              integrationSecretAad(connection.providerId, work.orgId),
+            );
+            await ctx.runMutation(internal.sessionAutomation.storeOAuthToken, {
+              runId,
+              permitHash,
+              token: {
+                connectionId: connection.id,
+                keyVersion: encrypted.keyVersion,
+                iv: encrypted.iv,
+                ciphertext: encrypted.ciphertext,
+                expiresAt: oauth.expiresAt,
+              },
+            });
+          }
           const mcp = await openMcpForAutomation({
             providerId: connection.providerId,
             config: connection.config,
             secrets,
             fetch,
+            ...(oauth?.ok ? { accessToken: oauth.token } : {}),
           });
           if (!mcp) return null;
           try {
@@ -68,21 +100,26 @@ export const run = internalAction({
               description,
               inputSchema,
             }));
+            const modes = Object.fromEntries(
+              mcp.tools.map(({ name, mode }) => [toolAlias(index, name), mode]),
+            );
             if (
               tools.some(({ name }) => name.length > 64) ||
               Object.values(secrets).some(
                 (secret) => secret && JSON.stringify(tools).includes(secret),
-              )
+              ) ||
+              (oauth?.ok && JSON.stringify(tools).includes(oauth.token))
             )
               return null;
-            return tools;
+            return { tools, modes };
           } finally {
             await mcp.close?.();
           }
         }),
       );
-      if (discovered.some((tools) => !tools)) return null;
-      const tools = discovered.flatMap((tools) => tools ?? []);
+      if (discovered.some((entry) => !entry)) return null;
+      const tools = discovered.flatMap((entry) => entry?.tools ?? []);
+      const modes = Object.assign({}, ...discovered.map((entry) => entry?.modes ?? {}));
       const body = JSON.stringify({
         runId,
         permit,
@@ -100,6 +137,7 @@ export const run = internalAction({
           runId,
           permitHash,
           tools: tools.map(({ name }) => name),
+          modes,
         }))
       ) {
         status = 'stopped';

@@ -6,8 +6,10 @@ import { workflowRunFields } from './lib/workflowRunValidators';
 import {
   automationConnectionPin,
   automationDraftFields,
+  automationOAuthToken,
+  automationPendingTool,
   automationRunStatus,
-  automationToolMode,
+  automationToolAccess,
 } from './lib/sessionAutomationValidators';
 
 /**
@@ -200,9 +202,15 @@ const sessionAutomationRuns = defineTable({
   status: automationRunStatus,
   permitHash: v.optional(v.string()),
   allowedTools: v.optional(v.array(v.string())),
+  toolModes: v.optional(v.record(v.string(), automationToolAccess)),
+  writeCounts: v.optional(
+    v.array(v.object({ connectionId: v.id('integrations'), count: v.number() })),
+  ),
+  oauthTokens: v.optional(v.array(automationOAuthToken)),
   modelCalls: v.number(),
   toolCalls: v.number(),
-  pendingTool: v.optional(automationToolMode),
+  pendingTool: v.optional(automationPendingTool),
+  pendingConnectionId: v.optional(v.id('integrations')),
   automaticAttempted: v.boolean(),
   createdAt: v.number(),
   expiresAt: v.number(),
