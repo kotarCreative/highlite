@@ -9,6 +9,7 @@ import { EmptyState, StatePanel } from '@/components/portal/state-panel';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api } from '@/features/backend/api';
 import { toPortalError } from '@/features/backend/errors';
@@ -22,10 +23,6 @@ import type {
   IntegrationsOverview,
 } from '@/features/integrations/types';
 import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
-
-function focusConnectionSettings(panel: HTMLElement | null) {
-  panel?.focus();
-}
 
 interface EditorState {
   provider: IntegrationProvider;
@@ -307,112 +304,126 @@ function IntegrationsPanelBody({
   }
 
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
-      <div className="min-w-0 space-y-8">
-        {!overview.secretStorageConfigured ? (
-          <Alert variant="destructive">
-            <LockKeyhole aria-hidden="true" />
-            <AlertTitle>Integration credential storage is not configured</AlertTitle>
-            <AlertDescription>
-              Set <code className="font-mono text-xs">HIGHLITE_INTEGRATION_SECRET_KEY</code> to
-              enable connections.
-            </AlertDescription>
-          </Alert>
-        ) : null}
+    <>
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
+        <div className="min-w-0 space-y-8">
+          {!overview.secretStorageConfigured ? (
+            <Alert variant="destructive">
+              <LockKeyhole aria-hidden="true" />
+              <AlertTitle>Integration credential storage is not configured</AlertTitle>
+              <AlertDescription>
+                Set <code className="font-mono text-xs">HIGHLITE_INTEGRATION_SECRET_KEY</code> to
+                enable connections.
+              </AlertDescription>
+            </Alert>
+          ) : null}
 
-        <section aria-labelledby="connections-heading" className="space-y-3">
-          <div>
-            <h2
-              id="connections-heading"
-              className="font-serif text-xl font-semibold text-foreground"
-            >
-              Connections
-            </h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Model providers and MCP tools connected to this workspace.
-            </p>
-          </div>
+          <section aria-labelledby="connections-heading" className="space-y-3">
+            <div>
+              <h2
+                id="connections-heading"
+                className="font-serif text-xl font-semibold text-foreground"
+              >
+                Connections
+              </h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Model providers and MCP tools connected to this workspace.
+              </p>
+            </div>
 
-          {overview.connections.length === 0 ? (
-            <EmptyState
-              icon={Plug}
-              titleAs="h3"
-              title="No connections yet"
-              description="Add a model provider or an MCP server."
-              action={
-                firstConnectable && overview.secretStorageConfigured ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setEditor({ provider: firstConnectable, connection: null })}
-                  >
-                    <Plus aria-hidden="true" className="size-4" />
-                    Connect {firstConnectable.name}
-                  </Button>
-                ) : null
-              }
-            />
-          ) : (
-            <ul className="divide-y overflow-hidden rounded-xl border bg-card">
-              {overview.connections.map((connection) => {
-                const provider = providerFor(connection);
-                if (!provider) return null;
-                return (
-                  <ConnectionRow
-                    key={connection._id}
-                    connection={connection}
-                    provider={provider}
-                    onTest={handleTest}
-                    onEdit={handleEdit}
-                    onRotateSecret={(target, secret) =>
-                      rotateSecret({ id: target._id, expectedOrgId, secret })
-                    }
-                    onSetEnabled={(target, enabled) =>
-                      setEnabled({ id: target._id, expectedOrgId, enabled })
-                    }
-                    onRemove={async (target) => {
-                      await disconnect({ id: target._id, expectedOrgId });
-                      if (editor?.connection?._id === target._id) {
-                        setEditor(null);
+            {overview.connections.length === 0 ? (
+              <EmptyState
+                icon={Plug}
+                titleAs="h3"
+                title="No connections yet"
+                description="Add a model provider or an MCP server."
+                action={
+                  firstConnectable && overview.secretStorageConfigured ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setEditor({ provider: firstConnectable, connection: null })}
+                    >
+                      <Plus aria-hidden="true" className="size-4" />
+                      Connect {firstConnectable.name}
+                    </Button>
+                  ) : null
+                }
+              />
+            ) : (
+              <ul className="divide-y overflow-hidden rounded-xl border bg-card">
+                {overview.connections.map((connection) => {
+                  const provider = providerFor(connection);
+                  if (!provider) return null;
+                  return (
+                    <ConnectionRow
+                      key={connection._id}
+                      connection={connection}
+                      provider={provider}
+                      onTest={handleTest}
+                      onEdit={handleEdit}
+                      onRotateSecret={(target, secret) =>
+                        rotateSecret({ id: target._id, expectedOrgId, secret })
                       }
-                    }}
-                  />
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      </div>
+                      onSetEnabled={(target, enabled) =>
+                        setEnabled({ id: target._id, expectedOrgId, enabled })
+                      }
+                      onRemove={async (target) => {
+                        await disconnect({ id: target._id, expectedOrgId });
+                        if (editor?.connection?._id === target._id) {
+                          setEditor(null);
+                        }
+                      }}
+                    />
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
 
-      <aside
-        className="min-w-0 lg:sticky lg:top-24"
-        aria-label={editor ? 'Connection settings' : 'Available connections'}
-      >
-        {editor ? (
-          <div
-            key={`${editor.provider.id}-${editor.connection?._id ?? 'new'}`}
-            ref={focusConnectionSettings}
-            tabIndex={-1}
-            className="scroll-mt-36 outline-none"
-          >
-            <ConnectionForm
-              provider={editor.provider}
-              connection={editor.connection}
-              secretStorageConfigured={overview.secretStorageConfigured}
-              onSave={handleSave}
-              onCancel={() => setEditor(null)}
-            />
-          </div>
-        ) : (
+        <aside className="min-w-0 lg:sticky lg:top-24" aria-label="Available connections">
           <ProviderCatalog
             overview={overview}
             onSelect={(provider) => setEditor({ provider, connection: null })}
             onManage={handleEdit}
           />
-        )}
-      </aside>
-    </div>
+        </aside>
+      </div>
+
+      <Dialog
+        open={editor !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditor(null);
+        }}
+      >
+        <DialogContent className="max-h-[min(90vh,48rem)] overflow-y-auto sm:max-w-lg">
+          {editor ? (
+            <>
+              <div className="space-y-1 pr-8">
+                <DialogTitle className="font-serif text-xl leading-tight">
+                  {editor.connection
+                    ? `Edit ${editor.provider.name}`
+                    : `Connect ${editor.provider.name}`}
+                </DialogTitle>
+                <DialogDescription className="leading-5">
+                  {editor.provider.description}
+                </DialogDescription>
+              </div>
+              <ConnectionForm
+                key={`${editor.provider.id}-${editor.connection?._id ?? 'new'}`}
+                provider={editor.provider}
+                connection={editor.connection}
+                secretStorageConfigured={overview.secretStorageConfigured}
+                onSave={handleSave}
+                onCancel={() => setEditor(null)}
+              />
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

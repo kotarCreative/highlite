@@ -1,10 +1,9 @@
-import { ExternalLink, KeyRound, LoaderCircle, Save } from 'lucide-react';
+import { LoaderCircle, Save } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { toPortalError } from '@/features/backend/errors';
@@ -200,170 +199,147 @@ export function ConnectionForm({
   }
 
   return (
-    <Card className="gap-5">
-      <CardHeader className="gap-2">
-        <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
-          <KeyRound aria-hidden="true" className="size-5" />
+    <form className="space-y-5" onSubmit={handleSubmit} noValidate>
+      {provider.allowCustomLabel !== false ? (
+        <div className="space-y-2">
+          <Label htmlFor="integration-label">
+            Connection name<span className="text-destructive"> *</span>
+          </Label>
+          <Input
+            id="integration-label"
+            value={label}
+            onChange={(event) => {
+              setLabel(event.target.value);
+              setError(null);
+            }}
+            placeholder={provider.name}
+            autoComplete="off"
+            disabled={pending}
+            aria-invalid={fieldErrors.label ? true : undefined}
+            aria-describedby={fieldErrors.label ? 'integration-label-error' : undefined}
+          />
+          {fieldErrors.label ? (
+            <p id="integration-label-error" className="text-xs text-destructive">
+              {fieldErrors.label}
+            </p>
+          ) : null}
         </div>
-        <CardTitle className="font-serif text-xl">
-          {isEdit ? `Edit ${provider.name}` : `Connect ${provider.name}`}
-        </CardTitle>
-        <CardDescription>{provider.description}</CardDescription>
-        <a
-          href={provider.docsUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-        >
-          Open provider documentation
-          <ExternalLink aria-hidden="true" className="size-3" />
-        </a>
-      </CardHeader>
+      ) : null}
 
-      <CardContent>
-        <form className="space-y-5" onSubmit={handleSubmit} noValidate>
-          {provider.allowCustomLabel !== false ? (
-            <div className="space-y-2">
-              <Label htmlFor="integration-label">
-                Connection name<span className="text-destructive"> *</span>
+      {provider.configFields.map((field) => (
+        <div key={field.key} className="space-y-1">
+          <ConfigField
+            field={field}
+            value={config[field.key] ?? ''}
+            disabled={pending}
+            onChange={(value) => updateConfig(field.key, value)}
+          />
+          {fieldErrors[field.key] ? (
+            <p className="text-xs text-destructive">{fieldErrors[field.key]}</p>
+          ) : null}
+        </div>
+      ))}
+
+      {isEdit ? (
+        <div className="rounded-lg border border-border bg-muted/30 p-3">
+          <p className="text-sm font-medium text-foreground">Credential</p>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            Use <span className="font-medium">Rotate key</span> to replace it.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4 rounded-lg border border-border bg-muted/30 p-3">
+          <div>
+            <p className="text-sm font-medium text-foreground">Credential</p>
+          </div>
+
+          {provider.secretFields.map((field) => (
+            <div key={field.key} className="space-y-2">
+              <Label htmlFor={`integration-secret-${field.key}`}>
+                {field.label}
+                <span className="text-destructive"> *</span>
               </Label>
               <Input
-                id="integration-label"
-                value={label}
-                onChange={(event) => {
-                  setLabel(event.target.value);
-                  setError(null);
-                }}
-                placeholder={provider.name}
-                autoComplete="off"
+                id={`integration-secret-${field.key}`}
+                type={field.kind === 'email' ? 'email' : 'password'}
+                value={secret[field.key] ?? ''}
+                onChange={(event) => updateSecret(field.key, event.target.value)}
+                placeholder={field.placeholder ?? undefined}
+                autoComplete={field.kind === 'email' ? 'off' : 'new-password'}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 disabled={pending}
-                aria-invalid={fieldErrors.label ? true : undefined}
-                aria-describedby={fieldErrors.label ? 'integration-label-error' : undefined}
+                aria-invalid={fieldErrors[field.key] ? true : undefined}
+                aria-describedby={
+                  fieldErrors[field.key]
+                    ? `integration-secret-${field.key}-error`
+                    : field.help
+                      ? `integration-secret-${field.key}-help`
+                      : undefined
+                }
               />
-              {fieldErrors.label ? (
-                <p id="integration-label-error" className="text-xs text-destructive">
-                  {fieldErrors.label}
+              {fieldErrors[field.key] ? (
+                <p
+                  id={`integration-secret-${field.key}-error`}
+                  className="text-xs text-destructive"
+                >
+                  {fieldErrors[field.key]}
+                </p>
+              ) : field.help ? (
+                <p
+                  id={`integration-secret-${field.key}-help`}
+                  className="text-xs leading-5 text-muted-foreground"
+                >
+                  {field.help}
                 </p>
               ) : null}
             </div>
-          ) : null}
-
-          {provider.configFields.map((field) => (
-            <div key={field.key} className="space-y-1">
-              <ConfigField
-                field={field}
-                value={config[field.key] ?? ''}
-                disabled={pending}
-                onChange={(value) => updateConfig(field.key, value)}
-              />
-              {fieldErrors[field.key] ? (
-                <p className="text-xs text-destructive">{fieldErrors[field.key]}</p>
-              ) : null}
-            </div>
           ))}
+        </div>
+      )}
 
-          {isEdit ? (
-            <div className="rounded-lg border border-border bg-muted/30 p-3">
-              <p className="text-sm font-medium text-foreground">Credential</p>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                Use <span className="font-medium">Rotate key</span> to replace it.
-              </p>
-            </div>
+      {!secretStorageConfigured ? (
+        <Alert variant="destructive">
+          <AlertTitle>Credential storage is not configured</AlertTitle>
+          <AlertDescription>
+            Set <code className="font-mono text-xs">HIGHLITE_INTEGRATION_SECRET_KEY</code>.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {error ? (
+        <Alert variant="destructive">
+          <AlertTitle>Couldn’t save the connection</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="submit"
+          variant="highlight"
+          disabled={pending || (!secretStorageConfigured && !isEdit)}
+        >
+          {pending ? (
+            <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
           ) : (
-            <div className="space-y-4 rounded-lg border border-border bg-muted/30 p-3">
-              <div>
-                <p className="text-sm font-medium text-foreground">Credential</p>
-              </div>
-
-              {provider.secretFields.map((field) => (
-                <div key={field.key} className="space-y-2">
-                  <Label htmlFor={`integration-secret-${field.key}`}>
-                    {field.label}
-                    <span className="text-destructive"> *</span>
-                  </Label>
-                  <Input
-                    id={`integration-secret-${field.key}`}
-                    type={field.kind === 'email' ? 'email' : 'password'}
-                    value={secret[field.key] ?? ''}
-                    onChange={(event) => updateSecret(field.key, event.target.value)}
-                    placeholder={field.placeholder ?? undefined}
-                    autoComplete={field.kind === 'email' ? 'off' : 'new-password'}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    disabled={pending}
-                    aria-invalid={fieldErrors[field.key] ? true : undefined}
-                    aria-describedby={
-                      fieldErrors[field.key]
-                        ? `integration-secret-${field.key}-error`
-                        : field.help
-                          ? `integration-secret-${field.key}-help`
-                          : undefined
-                    }
-                  />
-                  {fieldErrors[field.key] ? (
-                    <p
-                      id={`integration-secret-${field.key}-error`}
-                      className="text-xs text-destructive"
-                    >
-                      {fieldErrors[field.key]}
-                    </p>
-                  ) : field.help ? (
-                    <p
-                      id={`integration-secret-${field.key}-help`}
-                      className="text-xs leading-5 text-muted-foreground"
-                    >
-                      {field.help}
-                    </p>
-                  ) : null}
-                </div>
-              ))}
-            </div>
+            <Save aria-hidden="true" className="size-4" />
           )}
-
-          {!secretStorageConfigured ? (
-            <Alert variant="destructive">
-              <AlertTitle>Credential storage is not configured</AlertTitle>
-              <AlertDescription>
-                Set <code className="font-mono text-xs">HIGHLITE_INTEGRATION_SECRET_KEY</code>.
-              </AlertDescription>
-            </Alert>
-          ) : null}
-
-          {error ? (
-            <Alert variant="destructive">
-              <AlertTitle>Couldn’t save the connection</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
-
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="submit"
-              variant="highlight"
-              disabled={pending || (!secretStorageConfigured && !isEdit)}
-            >
-              {pending ? (
-                <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-              ) : (
-                <Save aria-hidden="true" className="size-4" />
-              )}
-              {pending
-                ? 'Saving…'
-                : isEdit
-                  ? 'Save settings'
-                  : provider.allowMultiple
-                    ? 'Add server'
-                    : isMcp
-                      ? 'Connect tool'
-                      : 'Connect provider'}
-            </Button>
-            <Button type="button" variant="ghost" onClick={onCancel} disabled={pending}>
-              Cancel
-            </Button>
-          </div>
-        </form>
-      </CardContent>
-    </Card>
+          {pending
+            ? 'Saving…'
+            : isEdit
+              ? 'Save settings'
+              : provider.allowMultiple
+                ? 'Add server'
+                : isMcp
+                  ? 'Connect tool'
+                  : 'Connect provider'}
+        </Button>
+        <Button type="button" variant="ghost" onClick={onCancel} disabled={pending}>
+          Cancel
+        </Button>
+      </div>
+    </form>
   );
 }
