@@ -54,6 +54,7 @@ export type IntegrationProvider = {
   authKind: string;
   allowCustomLabel: boolean;
   connectable: boolean;
+  allowMultiple: boolean;
   capabilities: string[];
   secretFields: IntegrationSecretField[];
   configFields: IntegrationConfigField[];

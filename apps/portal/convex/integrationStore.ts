@@ -118,14 +118,16 @@ export const insertConnection = internalMutation({
 
     const workspaceId = await ensureWorkspace(ctx, tenant);
 
-    const duplicate = await ctx.db
-      .query('integrations')
-      .withIndex('by_workspace_provider', (q) =>
-        q.eq('workspaceId', workspaceId).eq('providerId', provider.id),
-      )
-      .first();
-    if (duplicate !== null) {
-      return appError('already_connected', 'This provider is already connected.');
+    if (provider.allowMultiple !== true) {
+      const duplicate = await ctx.db
+        .query('integrations')
+        .withIndex('by_workspace_provider', (q) =>
+          q.eq('workspaceId', workspaceId).eq('providerId', provider.id),
+        )
+        .first();
+      if (duplicate !== null) {
+        return appError('already_connected', 'This provider is already connected.');
+      }
     }
 
     const existing = await ctx.db

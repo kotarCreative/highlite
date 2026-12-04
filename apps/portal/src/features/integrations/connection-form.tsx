@@ -352,9 +352,11 @@ export function ConnectionForm({
                 ? 'Saving…'
                 : isEdit
                   ? 'Save settings'
-                  : isMcp
-                    ? 'Connect tool'
-                    : 'Connect provider'}
+                  : provider.allowMultiple
+                    ? 'Add server'
+                    : isMcp
+                      ? 'Connect tool'
+                      : 'Connect provider'}
             </Button>
             <Button type="button" variant="ghost" onClick={onCancel} disabled={pending}>
               Cancel

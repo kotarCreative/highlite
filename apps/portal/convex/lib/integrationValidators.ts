@@ -78,6 +78,7 @@ export const providerValidator = v.object({
   authKind: v.string(),
   allowCustomLabel: v.boolean(),
   connectable: v.boolean(),
+  allowMultiple: v.boolean(),
   capabilities: v.array(v.string()),
   secretFields: v.array(catalogSecretFieldValidator),
   configFields: v.array(catalogConfigFieldValidator),

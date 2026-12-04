@@ -768,6 +768,7 @@ describe('integration framework', () => {
       category: 'tools',
       allowCustomLabel: true,
       connectable: true,
+      allowMultiple: true,
       capabilities: ['tools.mcp'],
       secretFields: [{ key: 'token', kind: 'password' }],
       configFields: [
@@ -858,6 +859,39 @@ describe('integration framework', () => {
     });
     expect(updated.state).toBe('unverified');
     expect(JSON.stringify([connection, result, updated])).not.toContain(MCP_TOKEN);
+  });
+
+  test('allows multiple custom MCP servers and lists every one', async () => {
+    process.env[INTEGRATION_SECRET_KEY_ENV] = testKey();
+    const t = newTest();
+    const admin = await seedTenant(t, { slug: 'admin', role: 'admin' });
+    const caller = identityFor(t, admin);
+    const org = { expectedOrgId: admin.orgId };
+
+    const first = await caller.action(api.integrations.connect, {
+      ...org,
+      providerId: 'mcp_custom',
+      label: 'Docs MCP',
+      config: { url: 'https://docs.example.test/mcp' },
+      secret: { token: MCP_TOKEN },
+    });
+    const second = await caller.action(api.integrations.connect, {
+      ...org,
+      providerId: 'mcp_custom',
+      label: 'Search MCP',
+      config: { url: 'https://search.example.test/mcp', allowWrites: 'true' },
+      secret: { token: MCP_TOKEN },
+    });
+    expect(first._id).not.toBe(second._id);
+
+    const overview = await caller.query(api.integrations.overview, org);
+    expect(overview?.connections).toHaveLength(2);
+    expect(overview?.connections.map((connection) => connection.label)).toEqual(
+      expect.arrayContaining(['Docs MCP', 'Search MCP']),
+    );
+    const stored = await t.run(async (ctx) => ctx.db.query('integrationSecrets').collect());
+    expect(stored).toHaveLength(2);
+    expect(JSON.stringify([overview, stored])).not.toContain(MCP_TOKEN);
   });
 
   test('fails closed when credential storage is not configured', async () => {

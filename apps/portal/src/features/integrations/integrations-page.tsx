@@ -1,5 +1,5 @@
 import { useAction, useMutation, useQuery_experimental } from 'convex/react';
-import { ArrowRight, Check, LockKeyhole, Plug, Plus, Sparkles, Wrench } from 'lucide-react';
+import { ArrowRight, LockKeyhole, Plug, Plus, Sparkles, Wrench } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 
@@ -9,13 +9,12 @@ import { EmptyState, StatePanel } from '@/components/portal/state-panel';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api } from '@/features/backend/api';
 import { toPortalError } from '@/features/backend/errors';
-import { ConnectionCard } from '@/features/integrations/connection-card';
 import { ConnectionForm } from '@/features/integrations/connection-form';
 import type { ConnectionSaveInput } from '@/features/integrations/connection-form';
+import { ConnectionRow } from '@/features/integrations/connection-row';
 import type {
   IntegrationConnection,
   IntegrationProvider,
@@ -35,38 +34,57 @@ interface EditorState {
 
 function OverviewSkeleton() {
   return (
-    <div className="space-y-4" aria-hidden="true">
-      {[0, 1].map((index) => (
-        <Card key={index} className="gap-4">
-          <CardHeader className="gap-2">
-            <Skeleton className="h-5 w-40" />
-            <Skeleton className="h-4 w-56" />
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-8 w-32" />
-          </CardContent>
-        </Card>
-      ))}
+    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
+      <ul className="divide-y overflow-hidden rounded-xl border bg-card" aria-hidden="true">
+        {[0, 1].map((index) => (
+          <li key={index} className="space-y-3 p-4 sm:p-5">
+            <div className="flex items-center gap-3">
+              <Skeleton className="size-9 rounded-lg" />
+              <div className="space-y-2">
+                <Skeleton className="h-4 w-40" />
+                <Skeleton className="h-3 w-56" />
+              </div>
+            </div>
+            <Skeleton className="h-8 w-64" />
+          </li>
+        ))}
+      </ul>
+      <div className="space-y-3" aria-hidden="true">
+        <Skeleton className="h-6 w-48" />
+        <ul className="divide-y overflow-hidden rounded-xl border bg-card">
+          {[0, 1, 2].map((index) => (
+            <li key={index} className="flex items-center gap-3 px-4 py-3.5">
+              <Skeleton className="size-9 rounded-lg" />
+              <div className="space-y-2">
+                <Skeleton className="h-4 w-28" />
+                <Skeleton className="h-3 w-44" />
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   );
 }
 
 function ProviderGlyph({ category }: { category: string }) {
   return (
-    <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
+    <span
+      aria-hidden="true"
+      className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary text-foreground"
+    >
       {category === 'ai' ? (
-        <Sparkles aria-hidden="true" className="size-5" />
+        <Sparkles className="size-4" />
       ) : category === 'tools' ? (
-        <Wrench aria-hidden="true" className="size-5" />
+        <Wrench className="size-4" />
       ) : (
-        <Plug aria-hidden="true" className="size-5" />
+        <Plug className="size-4" />
       )}
-    </div>
+    </span>
   );
 }
 
-function ProviderCard({
+function ProviderRow({
   provider,
   connection,
   secretStorageConfigured,
@@ -81,34 +99,27 @@ function ProviderCard({
 }) {
   const isMcp = provider.capabilities.includes('tools.mcp');
   return (
-    <Card key={provider.id} className="gap-4">
-      <CardHeader className="gap-2">
-        <div className="flex items-start justify-between gap-2">
-          <ProviderGlyph category={provider.category} />
-          {connection ? (
-            <Badge variant="success" className="font-normal">
-              <Check aria-hidden="true" />
-              Connected
-            </Badge>
-          ) : isMcp ? (
-            <Badge variant="secondary" className="font-normal">
-              MCP
-            </Badge>
-          ) : provider.connectable ? null : (
-            <Badge variant="secondary" className="font-normal">
-              Legacy
-            </Badge>
-          )}
+    <li className="grid gap-3 px-4 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+      <div className="flex min-w-0 items-start gap-3">
+        <ProviderGlyph category={provider.category} />
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h4 className="text-sm font-semibold text-foreground">{provider.name}</h4>
+            {isMcp ? (
+              <Badge variant="secondary" className="font-normal">
+                MCP
+              </Badge>
+            ) : null}
+          </div>
+          <p className="text-xs leading-5 text-muted-foreground">{provider.description}</p>
         </div>
-        <CardTitle className="font-serif text-lg font-semibold">{provider.name}</CardTitle>
-        <CardDescription>{provider.description}</CardDescription>
-      </CardHeader>
-      <CardContent>
+      </div>
+      <div className="flex sm:justify-end">
         {connection ? (
-          <Button type="button" variant="secondary" size="sm" onClick={() => onManage(connection)}>
-            Manage connection
+          <Button type="button" variant="ghost" size="sm" onClick={() => onManage(connection)}>
+            Manage
           </Button>
-        ) : provider.connectable ? (
+        ) : (
           <Button
             type="button"
             size="sm"
@@ -116,13 +127,11 @@ function ProviderCard({
             disabled={!secretStorageConfigured}
           >
             <Plus aria-hidden="true" className="size-4" />
-            {isMcp ? 'Connect tool' : 'Connect'}
+            {provider.allowMultiple ? 'Add server' : isMcp ? 'Connect tool' : 'Connect'}
           </Button>
-        ) : (
-          <p className="text-xs leading-5 text-muted-foreground">New connections unavailable.</p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </li>
   );
 }
 
@@ -138,39 +147,22 @@ function ProviderCatalog({
   const byProvider = new Map(
     overview.connections.map((connection) => [connection.providerId, connection]),
   );
-  const mcpProviders = overview.providers.filter((provider) =>
-    provider.capabilities.includes('tools.mcp'),
-  );
-  const modelProviders = overview.providers.filter(
-    (provider) => provider.connectable && !provider.capabilities.includes('tools.mcp'),
-  );
-  const legacyProviders = overview.providers.filter((provider) => !provider.connectable);
+  const connectable = overview.providers.filter((provider) => provider.connectable);
   const groups = [
     {
       id: 'model-providers',
       title: 'Model providers',
       description: 'Choose the AI model your automation runs on.',
-      providers: modelProviders,
+      providers: connectable.filter((provider) => !provider.capabilities.includes('tools.mcp')),
       empty: null,
     },
     {
       id: 'mcp-tools',
       title: 'MCP tools',
       description: 'Connect a server to give automations access to its tools.',
-      providers: mcpProviders,
+      providers: connectable.filter((provider) => provider.capabilities.includes('tools.mcp')),
       empty: 'No MCP servers yet.',
     },
-    ...(legacyProviders.length > 0
-      ? [
-          {
-            id: 'legacy-providers',
-            title: 'Legacy providers',
-            description: 'Read-only.',
-            providers: legacyProviders,
-            empty: null,
-          },
-        ]
-      : []),
   ];
 
   return (
@@ -179,39 +171,38 @@ function ProviderCatalog({
         <h2 id="providers-heading" className="font-serif text-xl font-semibold text-foreground">
           Available connections
         </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Add a provider or tool to this workspace.
+        </p>
       </div>
 
       {groups.map((group) => (
-        <section key={group.id} aria-labelledby={`${group.id}-heading`} className="space-y-3">
+        <section key={group.id} aria-labelledby={`${group.id}-heading`} className="space-y-2">
           <div>
             <h3
               id={`${group.id}-heading`}
-              className="font-serif text-lg font-semibold text-foreground"
+              className="font-serif text-base font-semibold text-foreground"
             >
               {group.title}
             </h3>
-            <p className="mt-1 text-sm text-muted-foreground">{group.description}</p>
+            <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{group.description}</p>
           </div>
-          {group.providers.length > 0 ? (
-            <div className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))]">
-              {group.providers.map((provider) => (
-                <ProviderCard
+          <ul className="divide-y overflow-hidden rounded-xl border bg-card">
+            {group.providers.length > 0 ? (
+              group.providers.map((provider) => (
+                <ProviderRow
                   key={provider.id}
                   provider={provider}
-                  connection={byProvider.get(provider.id) ?? null}
+                  connection={provider.allowMultiple ? null : (byProvider.get(provider.id) ?? null)}
                   secretStorageConfigured={overview.secretStorageConfigured}
                   onSelect={onSelect}
                   onManage={onManage}
                 />
-              ))}
-            </div>
-          ) : group.empty !== null ? (
-            <Card className="border-dashed">
-              <CardContent className="py-4 text-sm leading-6 text-muted-foreground">
-                {group.empty}
-              </CardContent>
-            </Card>
-          ) : null}
+              ))
+            ) : (
+              <li className="px-4 py-3 text-sm text-muted-foreground">{group.empty}</li>
+            )}
+          </ul>
         </section>
       ))}
     </section>
@@ -316,11 +307,7 @@ function IntegrationsPanelBody({
   }
 
   return (
-    <div
-      className={
-        editor ? 'grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]' : ''
-      }
-    >
+    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
       <div className="min-w-0 space-y-8">
         {!overview.secretStorageConfigured ? (
           <Alert variant="destructive">
@@ -341,6 +328,9 @@ function IntegrationsPanelBody({
             >
               Connections
             </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Model providers and MCP tools connected to this workspace.
+            </p>
           </div>
 
           {overview.connections.length === 0 ? (
@@ -364,12 +354,12 @@ function IntegrationsPanelBody({
               }
             />
           ) : (
-            <div className="grid gap-4 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))]">
+            <ul className="divide-y overflow-hidden rounded-xl border bg-card">
               {overview.connections.map((connection) => {
                 const provider = providerFor(connection);
                 if (!provider) return null;
                 return (
-                  <ConnectionCard
+                  <ConnectionRow
                     key={connection._id}
                     connection={connection}
                     provider={provider}
@@ -390,34 +380,38 @@ function IntegrationsPanelBody({
                   />
                 );
               })}
-            </div>
+            </ul>
           )}
         </section>
-
-        <ProviderCatalog
-          overview={overview}
-          onSelect={(provider) => setEditor({ provider, connection: null })}
-          onManage={handleEdit}
-        />
       </div>
 
-      {editor ? (
-        <aside
-          className="min-w-0 scroll-mt-36 lg:sticky lg:top-24"
-          aria-label="Connection settings"
-          tabIndex={-1}
-          ref={focusConnectionSettings}
-        >
-          <ConnectionForm
+      <aside
+        className="min-w-0 lg:sticky lg:top-24"
+        aria-label={editor ? 'Connection settings' : 'Available connections'}
+      >
+        {editor ? (
+          <div
             key={`${editor.provider.id}-${editor.connection?._id ?? 'new'}`}
-            provider={editor.provider}
-            connection={editor.connection}
-            secretStorageConfigured={overview.secretStorageConfigured}
-            onSave={handleSave}
-            onCancel={() => setEditor(null)}
+            ref={focusConnectionSettings}
+            tabIndex={-1}
+            className="scroll-mt-36 outline-none"
+          >
+            <ConnectionForm
+              provider={editor.provider}
+              connection={editor.connection}
+              secretStorageConfigured={overview.secretStorageConfigured}
+              onSave={handleSave}
+              onCancel={() => setEditor(null)}
+            />
+          </div>
+        ) : (
+          <ProviderCatalog
+            overview={overview}
+            onSelect={(provider) => setEditor({ provider, connection: null })}
+            onManage={handleEdit}
           />
-        </aside>
-      ) : null}
+        )}
+      </aside>
     </div>
   );
 }

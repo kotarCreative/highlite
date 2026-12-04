@@ -256,6 +256,7 @@ describe('custom MCP provider', () => {
       authKind: 'api-key',
       allowCustomLabel: true,
       connectable: true,
+      allowMultiple: true,
       capabilities: ['tools.mcp'],
       secretFields: [
         {

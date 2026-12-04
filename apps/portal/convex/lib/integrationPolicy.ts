@@ -98,6 +98,8 @@ export type IntegrationProviderDefinition = {
   allowCustomLabel?: boolean;
   /** False keeps an existing legacy connection manageable but blocks new ones. */
   connectable?: boolean;
+  /** True allows more than one connection for this provider (for example MCP servers). */
+  allowMultiple?: boolean;
   secretFields: IntegrationSecretField[];
   configFields: IntegrationConfigField[];
   capabilities: string[];
@@ -137,6 +139,7 @@ export type IntegrationCatalogEntry = {
   authKind: 'api-key';
   allowCustomLabel: boolean;
   connectable: boolean;
+  allowMultiple: boolean;
   capabilities: string[];
   secretFields: IntegrationCatalogSecretField[];
   configFields: IntegrationCatalogField[];
@@ -354,6 +357,7 @@ export function toIntegrationCatalogEntry(
     authKind: provider.authKind,
     allowCustomLabel: provider.allowCustomLabel ?? true,
     connectable: provider.connectable ?? true,
+    allowMultiple: provider.allowMultiple ?? false,
     capabilities: [...provider.capabilities],
     secretFields: provider.secretFields.map((field) => ({
       key: field.key,

@@ -154,6 +154,7 @@ describe('catalog projection', () => {
       authKind: 'api-key',
       allowCustomLabel: true,
       connectable: true,
+      allowMultiple: false,
       capabilities: ['text.generate'],
     });
     expect(entry.secretFields).toEqual([

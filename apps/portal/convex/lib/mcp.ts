@@ -10,11 +10,11 @@
  * before adding it; the allowlist is not a security boundary against a
  * compromised operator-configured server.
  *
- * POC relaxation: a workspace admin may also save one `mcp_custom` connection
- * whose URL and write preference live in the integration config. That URL is
- * validated by the same endpoint rules on save and revalidated on every open and
- * call. Convex remains the only egress point; there is still no discovery,
- * polling, retry, or redirect following.
+ * POC relaxation: a workspace admin may also save one or more `mcp_custom`
+ * connections whose URL and write preference live in the integration config.
+ * Each URL is validated by the same endpoint rules on save and revalidated on
+ * every open and call. Convex remains the only egress point; there is still no
+ * discovery, polling, retry, or redirect following.
  *
  * Tool modes are pinned here, never accepted from a caller:
  * - `read` tools must not modify anything.

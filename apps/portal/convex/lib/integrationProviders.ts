@@ -716,6 +716,7 @@ const mcpCustom: IntegrationProviderDefinition = {
   authKind: 'api-key',
   allowCustomLabel: true,
   connectable: true,
+  allowMultiple: true,
   secretFields: [
     {
       key: 'token',

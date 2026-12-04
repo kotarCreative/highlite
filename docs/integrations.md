@@ -27,7 +27,8 @@ Integrations page and share the same connection, credential, and automation rule
 ### Workspace-added servers (default)
 
 A workspace admin adds a server directly: choose **Custom MCP server**, enter the exact MCP
-server URL, choose the tool permissions, and save a bearer token.
+server URL, choose the tool permissions, and save a bearer token. Repeat for each server; a
+workspace can have multiple custom MCP connections.
 
 - The URL must be public HTTPS. Security checks reject plain HTTP, redirects, private and
   loopback hosts, credentials in the URL, and non-HTTP schemes before a connection is tested.
@@ -123,8 +124,10 @@ last test time/error code, and timestamps. It never stores a credential.
 and `ciphertext`. Browser-facing functions only check that a matching credential exists;
 only server actions receive and decrypt ciphertext.
 
-One workspace can have at most one connection per provider in this slice. The mutation checks
-this under Convex's serializable transaction.
+One workspace can have at most one connection per model or catalog provider. Custom MCP servers
+are the exception: a workspace can add multiple `mcp_custom` connections, each with its own URL,
+label, and credential. The mutation checks uniqueness unless the provider registry allows
+multiple connections.
 
 ### Credential encryption
 

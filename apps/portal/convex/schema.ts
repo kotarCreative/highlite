@@ -97,8 +97,9 @@ export const captureUploads = defineTable({
  * at rest, and is never returned by a query or mutation. `state` is the last
  * known connection state; it is not an authorization decision.
  *
- * A workspace may have at most one connection per provider in this first
- * slice, which the `by_workspace_provider` index enforces in the mutation.
+ * A workspace may have at most one connection per provider unless the registry
+ * entry allows multiple connections (custom MCP servers). The mutation checks
+ * this through the `by_workspace_provider` index.
  */
 export const integrations = defineTable({
   workspaceId: v.id('workspaces'),
