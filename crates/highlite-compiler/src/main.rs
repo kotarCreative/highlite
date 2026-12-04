@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use highlite_compiler::{
     BundleOptions, CommandTranscriber, CompileInput, CompileOptions, HighliteManifest,
     ParakeetCliTranscriber, ScrawlExportOptions, TranscribeError, Transcriber,
-    TranscriptionRequest, WhisperCliTranscriber, compile_capture, shift_transcript,
+    TranscriptionRequest, WhisperCliTranscriber, compile_capture, prepare_narration,
     to_scrawl_bundle, write_bundle,
 };
 
@@ -342,37 +342,35 @@ fn transcribe_if_needed(
     capture: &Path,
     args: &BundleArgs,
 ) -> Result<(), Box<dyn Error>> {
-    if matches!(args.transcribe, TranscribeMode::Off) || !input.manifest.transcript.is_empty() {
+    if matches!(args.transcribe, TranscribeMode::Off) {
         return Ok(());
     }
-
-    let Some(audio) = input.manifest.artifacts.audio.clone() else {
+    let Some(job) = input.manifest.narration_job() else {
         return Ok(());
     };
-    let audio_path = capture.join(&audio);
-    if !audio_path.is_file() {
-        return Err(format!(
+
+    let audio_path = job.audio_path(capture).map_err(|_| {
+        format!(
             "The manifest references missing audio at {}",
-            audio_path.display()
+            capture.join(job.audio).display()
         )
-        .into());
-    }
+    })?;
 
     let transcriber = transcriber_for(args)?;
-    let segments = transcriber.transcribe(&TranscriptionRequest {
-        audio_path: &audio_path,
-        language: args.language.as_deref(),
-    })?;
+    let segments = prepare_narration(
+        job,
+        &audio_path,
+        transcriber.as_ref(),
+        args.language.as_deref(),
+    )?;
     if segments.is_empty() {
         return Err("The transcriber returned no speech.".into());
     }
 
-    let offset = input.manifest.audio_offset_ms.unwrap_or(0);
-    let segments = shift_transcript(segments, offset, input.manifest.duration_ms);
     eprintln!(
         "Transcribed {} segment(s) (audio offset {} ms).",
         segments.len(),
-        offset
+        job.offset_ms
     );
     input.manifest.transcript = segments;
     Ok(())

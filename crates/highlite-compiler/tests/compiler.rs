@@ -16,6 +16,31 @@ fn input() -> CompileInput {
 }
 
 #[test]
+fn preserves_audio_and_video_offsets_through_compilation() {
+    let mut request = input();
+    request.manifest.audio_offset_ms = Some(250);
+    request.manifest.video_offset_ms = Some(750);
+
+    let compiled = compile_capture(&request);
+
+    assert_eq!(compiled.manifest.audio_offset_ms, Some(250));
+    assert_eq!(compiled.manifest.video_offset_ms, Some(750));
+    let manifest = serde_json::to_value(&compiled.manifest).expect("manifest JSON");
+    assert_eq!(manifest["videoOffsetMs"], 750);
+    let reparsed: HighliteManifest = serde_json::from_value(manifest).expect("manifest");
+    assert_eq!(reparsed.video_offset_ms, Some(750));
+}
+
+#[test]
+fn omits_absent_video_offsets_instead_of_guessing_zero() {
+    let compiled = compile_capture(&input());
+
+    assert_eq!(compiled.manifest.video_offset_ms, None);
+    let manifest = serde_json::to_value(&compiled.manifest).expect("manifest JSON");
+    assert!(manifest.get("videoOffsetMs").is_none());
+}
+
+#[test]
 fn budget_starts_at_six_and_caps_at_twelve() {
     assert_eq!(keyframe_budget(0), 6);
     assert_eq!(keyframe_budget(20_000), 6);

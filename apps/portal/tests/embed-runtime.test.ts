@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { HighliteController, HighliteOptions, Processor } from '@highlite/sdk';
+import type { HighliteController, HighliteOptions } from '@highlite/sdk';
 import {
   bindEmbedSession,
   bootstrapEmbed,
@@ -230,85 +230,6 @@ describe('bootstrapEmbed', () => {
     for (const [message] of warn.mock.calls) {
       expect(String(message)).not.toContain('Internal network detail');
     }
-  });
-
-  it('forwards an optional v2 processor into the SDK capture options', async () => {
-    const fake = createFakeController();
-    const createCapture = vi.fn((options: HighliteOptions) => {
-      void options;
-      return fake.controller;
-    });
-    const processor: Processor = { process: vi.fn() };
-
-    await bootstrapEmbed(script, {
-      fetchConfig: vi.fn(async () => ({ metadata: {} })),
-      createCapture,
-      processor,
-    });
-
-    expect(createCapture).toHaveBeenCalledTimes(1);
-    expect(createCapture.mock.calls[0]![0].processor).toBe(processor);
-    expect(createCapture.mock.calls[0]![0].capture?.formValues).toBe(false);
-  });
-
-  it('does not attach a processor unless one is supplied', async () => {
-    const fake = createFakeController();
-    const createCapture = vi.fn((options: HighliteOptions) => {
-      void options;
-      return fake.controller;
-    });
-
-    await bootstrapEmbed(script, {
-      fetchConfig: vi.fn(async () => ({ metadata: {} })),
-      createCapture,
-    });
-
-    expect(createCapture.mock.calls[0]![0].processor).toBeUndefined();
-  });
-
-  it('injects a validated v2 relay and always disables automatic upload', async () => {
-    const fake = createFakeController();
-    const createCapture = vi.fn((options: HighliteOptions) => {
-      void options;
-      return fake.controller;
-    });
-    const relay = {
-      endpoint: 'https://relay.example.com/v2/sessions',
-      token: 'ingest-secret',
-      autoUpload: true,
-    };
-
-    await bootstrapEmbed(
-      { src: 'https://portal.example.com/embed/v2.js', dataset: { highliteKey: KEY } },
-      {
-        fetchConfig: vi.fn(async () => ({ metadata: {} })),
-        createCapture,
-        relay,
-      },
-    );
-
-    expect(createCapture).toHaveBeenCalledTimes(1);
-    expect(createCapture.mock.calls[0]![0].relay).toEqual({
-      endpoint: 'https://relay.example.com/v2/sessions',
-      token: 'ingest-secret',
-      autoUpload: false,
-    });
-  });
-
-  it('leaves a start without a relay', async () => {
-    const fake = createFakeController();
-    const createCapture = vi.fn((options: HighliteOptions) => {
-      void options;
-      return fake.controller;
-    });
-
-    await bootstrapEmbed(script, {
-      fetchConfig: vi.fn(async () => ({ metadata: {} })),
-      createCapture,
-    });
-
-    expect(createCapture).toHaveBeenCalledTimes(1);
-    expect(createCapture.mock.calls[0]![0].relay).toBeUndefined();
   });
 
   it('honors an explicit microphone opt-in attribute', async () => {
@@ -655,26 +576,6 @@ describe('startEmbedRuntime', () => {
       startEmbedRuntime({ scope, script: startupScript, deps: second.deps }),
     ).resolves.toBeNull();
     expect(second.createCapture).not.toHaveBeenCalled();
-  });
-
-  it('passes a configured relay through the shared runtime without auto-upload', async () => {
-    const scope: EmbedRuntimeScope = {};
-    const first = createDeps({
-      relay: {
-        endpoint: 'https://relay.example.com/v2/sessions',
-        token: 'ingest-secret',
-        autoUpload: true,
-      },
-    });
-
-    await startEmbedRuntime({ scope, script: startupScript, deps: first.deps });
-
-    expect(first.createCapture).toHaveBeenCalledTimes(1);
-    expect(first.createCapture.mock.calls[0]![0].relay).toEqual({
-      endpoint: 'https://relay.example.com/v2/sessions',
-      token: 'ingest-secret',
-      autoUpload: false,
-    });
   });
 
   it('invokes the controller callback exactly once for the winning start', async () => {

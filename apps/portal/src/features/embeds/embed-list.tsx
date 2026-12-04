@@ -26,9 +26,9 @@ export function EmbedList({
     return (
       <EmptyState
         icon={Highlighter}
-        titleAs="h2"
+        titleAs="h3"
         title="No sites yet"
-        description="Register the first origin that should load the recorder. Each site gets its own publishable key and install snippet."
+        description="Add your first site to get an install snippet."
         action={
           isAdmin ? (
             <Button asChild variant="outline" size="sm">
@@ -44,7 +44,7 @@ export function EmbedList({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="grid gap-4 2xl:grid-cols-2">
       {embeds.map((embed) => (
         <EmbedCard
           key={embed._id}

@@ -1,6 +1,6 @@
 # Highlite production deployment
 
-This is the record of the live installation, not a provisioning script. Read it before
+This is the record of the live installation. Read it before
 looking for hosts, rebuilding artifacts, or planning a deployment. Update it after a
 successful rollout. The [generic runbook](../../docs/deployment.md) has staging examples;
 its placeholder names and relay configuration are not the production topology.
@@ -18,6 +18,10 @@ its placeholder names and relay configuration are not the production topology.
 The browser uploads raw captures directly to Convex. Homebox polls the production queue,
 runs the canonical compiler and local Parakeet, and serves authenticated recording artifacts
 to the Worker. The legacy relay is not in this path.
+
+The portal does not ship a v1 embed or a relay Send path. Standalone desktop and SDK clients
+still use the relay's `/v1/sessions` routes for raw capture ingest and compilation. The relay's
+v2 ingest stores already-compiled bundles; it is not a drop-in replacement for those clients.
 
 ## Homebox operator notes
 
@@ -45,6 +49,17 @@ to the Worker. The legacy relay is not in this path.
   the current origin in `~/.local/share/highlite-capture-test/tunnel-origin`; do not put
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
+
+## Portal UI refresh — 2026-12-03
+
+- **Portal Worker:** `fc515c8f-1aeb-461e-a492-aa61416c6d4c` at 100%. Previous version for
+  rollback: `db2a7990-c480-4aea-afaf-f5ff152b7ced`.
+- Built from `5908a8f` plus working-tree portal UI changes using the recorded production Convex
+  URL pair. No Worker settings, secrets, domains, Convex code, executor, or Homebox services changed.
+- The Wrangler dry run passed. `/` redirected to `/sessions`; `/sessions`, `/sign-in`, `/admin`,
+  `/workspace`, `/integrations`, `/workflows`, and the new layout assets returned 200. The live
+  embed script and compiler WASM matched the previous release byte-for-byte. Signed-in flows were
+  not exercised in production.
 
 ## Admin MCP servers release — 2026-12-02
 
@@ -168,16 +183,29 @@ to the Worker. The legacy relay is not in this path.
   `~/.local/share/highlite-capture-backups/rollout-20261201T165143/` if a processor rollback is
   needed.
 
-For Worker releases, load the public production pair from the repo root before building,
-not from `apps/portal/.env.local` (development):
+## Release the portal Worker
+
+The [release script](deploy-portal.sh) builds committed `HEAD` in a temporary directory
+using the lockfile and the tracked public production Convex pair. It does not use a local
+`.env.local` or reuse old build outputs. Use the repository's Node and pnpm versions and a
+Rust toolchain with `wasm32-unknown-unknown` to package the separate standalone compiler asset.
 
 ```sh
-set -a
-. deploy/production/portal.env.example
-set +a
+# Local packaging check; no upload. Uncommitted changes are not included.
+bash deploy/production/deploy-portal.sh
+
+# After reviewing the dry run, on a clean checkout, with Wrangler authenticated:
+CLOUDFLARE_ACCOUNT_ID=<production-account-id> bash deploy/production/deploy-portal.sh --publish
 ```
 
-Deploy the Vite-generated Worker config to `highlite-portal` through Wrangler;
-do not attach a domain or rewrite existing bindings for an embed-only change. Use the recorded
-release and checks as the baseline: verify only what changed, plus a targeted live check after a
-rollout. Recheck a target or artifact when it has changed or there is evidence of drift.
+This updates the existing `highlite-portal` Worker and preserves dashboard variables and
+secrets. It does not deploy Convex, the automation executor, the Homebox processor, or the
+relay, and does not provision resources or attach a domain. Deploy those separately if their
+code changed. Record the commit and new Worker version after publishing and run a focused live
+check for what changed. The previous Worker version remains the Worker rollback target.
+
+- **Current portal embed:** verify `/embed/v2.js` and the deliberate raw-upload flow when
+  either changes. No compiler asset request, local ZIP, or relay delivery is expected.
+- **Separate standalone compiler asset:** verify and record the `/embed/compiler-v2.wasm`
+  hash only when the asset or its packaging changes, or there is evidence of drift. The
+  historical WASM checks above do not describe a dependency of the current portal embed.

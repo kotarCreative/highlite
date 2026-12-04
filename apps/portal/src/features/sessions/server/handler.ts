@@ -1,7 +1,11 @@
 import { admitSessionRequest } from './admission';
 import { checkSessionViewerAccess } from './access';
 import { parseSessionViewerConfig } from './config';
-import { sessionBinaryResponse, sessionErrorResponse, sessionJsonResponse } from './errors';
+import {
+  readGatewayBinaryResponse,
+  readGatewayErrorResponse,
+  readGatewayJsonResponse,
+} from '../../read-gateway/server/responses';
 import {
   readRelayBundle,
   readRelayFrame,
@@ -42,8 +46,8 @@ export interface SessionViewerDeps {
 
 function relayFailure(kind: RelayFailureKind): Response {
   return kind === 'not_found'
-    ? sessionErrorResponse(404, 'not_found')
-    : sessionErrorResponse(503, 'unavailable');
+    ? readGatewayErrorResponse(404, 'not_found')
+    : readGatewayErrorResponse(503, 'unavailable');
 }
 
 export async function handleSessionRequest(
@@ -52,7 +56,7 @@ export async function handleSessionRequest(
 ): Promise<Response> {
   const admission = admitSessionRequest(request);
   if (!admission.ok) {
-    return sessionErrorResponse(admission.status, admission.error, admission.headers);
+    return readGatewayErrorResponse(admission.status, admission.error, admission.headers);
   }
 
   const configured = parseSessionViewerConfig(deps.env);
@@ -63,24 +67,24 @@ export async function handleSessionRequest(
     // current membership have just been validated through the official bridge;
     // anonymous and non-member callers get the same response as any other
     // deployment, and no relay is contacted either way.
-    if (configured.reason === 'invalid') return sessionErrorResponse(503, 'unavailable');
+    if (configured.reason === 'invalid') return readGatewayErrorResponse(503, 'unavailable');
 
     const absentAccess = await checkSessionViewerAccess(deps.checkAccess, admission.workspace);
     if (!absentAccess.ok) {
-      return sessionErrorResponse(absentAccess.status, absentAccess.error);
+      return readGatewayErrorResponse(absentAccess.status, absentAccess.error);
     }
-    return sessionErrorResponse(503, 'not_configured');
+    return readGatewayErrorResponse(503, 'not_configured');
   }
   const config = configured.config;
 
   // The browser value is an assertion against the one pinned workspace, never
   // a tenant selector. Compare before any auth or relay I/O.
   if (admission.workspace !== config.orgId) {
-    return sessionErrorResponse(403, 'forbidden');
+    return readGatewayErrorResponse(403, 'forbidden');
   }
 
   const access = await checkSessionViewerAccess(deps.checkAccess, config.orgId);
-  if (!access.ok) return sessionErrorResponse(access.status, access.error);
+  if (!access.ok) return readGatewayErrorResponse(access.status, access.error);
 
   switch (admission.resource.kind) {
     case 'list': {
@@ -90,7 +94,7 @@ export async function handleSessionRequest(
       const payload: SessionListResponse = result.value.truncated
         ? { sessions: result.value.sessions, truncated: true }
         : { sessions: result.value.sessions };
-      return sessionJsonResponse(payload);
+      return readGatewayJsonResponse(payload);
     }
     case 'detail': {
       const result = await readRelaySessionDetail(
@@ -100,7 +104,7 @@ export async function handleSessionRequest(
         deps.relayTimeoutMs,
       );
       if (!result.ok) return relayFailure(result.kind);
-      return sessionJsonResponse(result.value);
+      return readGatewayJsonResponse(result.value);
     }
     case 'frame': {
       const result = await readRelayFrame(
@@ -111,7 +115,7 @@ export async function handleSessionRequest(
         deps.relayTimeoutMs,
       );
       if (!result.ok) return relayFailure(result.kind);
-      return sessionBinaryResponse(
+      return readGatewayBinaryResponse(
         result.value.body,
         'image/png',
         `inline; filename="frame-${admission.resource.frame}.png"`,
@@ -125,7 +129,7 @@ export async function handleSessionRequest(
         deps.relayTimeoutMs,
       );
       if (!result.ok) return relayFailure(result.kind);
-      return sessionBinaryResponse(
+      return readGatewayBinaryResponse(
         result.value.body,
         'application/zip',
         `attachment; filename="highlite-${admission.resource.sessionId}.zip"`,

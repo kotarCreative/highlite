@@ -9,7 +9,7 @@ import type { RecordingsFailureCode } from '@/features/recordings/api';
 import { recordingsErrorCopy } from '@/features/recordings/error-copy';
 import { RecordingFrames } from '@/features/recordings/recording-frames';
 import { RecordingLabels } from '@/features/recordings/processed-recordings';
-import { SessionsHeading } from '@/features/sessions/sessions-heading';
+import { PageHeading } from '@/components/portal/page-heading';
 import { formatSessionDate } from '@/features/sessions/format';
 import {
   useProcessedRecordings,
@@ -64,16 +64,14 @@ function RecordingDetailSkeleton() {
 function RecordingHeading({ recording }: { recording: ProcessedRecording }) {
   return (
     <div className="space-y-3">
-      <SessionsHeading
+      <PageHeading
         title="Processed recording"
         description={
-          <>
-            <span className="block">Processed {formatSessionDate(recording.createdAt)}</span>
-            <span className="block">Available until {formatSessionDate(recording.expiresAt)}</span>
-            <span className="block font-mono text-xs break-all text-muted-foreground">
-              {recording.sessionId}
-            </span>
-          </>
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <span>Uploaded {formatSessionDate(recording.createdAt)}</span>
+            <span>Available until {formatSessionDate(recording.expiresAt)}</span>
+            <span className="font-mono text-xs break-all">{recording.sessionId}</span>
+          </div>
         }
       />
       <RecordingLabels metadata={recording.metadata} />
@@ -100,7 +98,7 @@ function ProcessedRecordingArtifact({
           Selected frames
         </h2>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          The frames the processor selected, with any narration aligned to each one.
+          Key moments from the recording, with narration where available.
         </p>
       </div>
 

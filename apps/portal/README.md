@@ -120,7 +120,9 @@ Install workspace dependencies from the repository root:
 pnpm install
 ```
 
-A working v2 browser compiler needs the Rust WebAssembly target:
+The raw-upload `/embed/v2.js` does not use WebAssembly. The portal release build still
+packages the separate [standalone compiler asset](../../docs/browser-evidence-compiler.md),
+which needs the Rust WebAssembly target:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -129,13 +131,12 @@ rustup target add wasm32-unknown-unknown
 If Rust comes from a distribution package, install the distribution's
 `wasm32-unknown-unknown` standard-library package instead. Root typechecks and tests,
 including `pnpm check`, do not build the browser compiler and do not need the target.
-`build` and `deploy:dry-run` fail without it. `dev` warns and can start with the JavaScript
-bundles only, but v2 compilation then has no compiler and fails visibly; install the target
-for real v2 work.
+`build` and `deploy:dry-run` need it for packaging. `dev` warns if it is missing and can
+still serve the current raw-upload embed.
 
 The embed build script is `apps/portal/scripts/build-embed.mjs`; it calls
 `apps/portal/scripts/build-wasm.mjs` and copies the workspace wasm cdylib to
-`public/embed/compiler-v2.wasm`. For layout-only work that does not need a working compiler,
+`public/embed/compiler-v2.wasm`. To build the current embed without that standalone asset,
 `node apps/portal/scripts/build-embed.mjs --skip-wasm` (or
 `HIGHLITE_ALLOW_MISSING_WASM=1`) builds only the v2 JavaScript bundle. Set `CARGO` to
 select a different cargo binary, or `HIGHLITE_WASM_PACKAGE` only when choosing a different
@@ -430,9 +431,9 @@ pnpm --filter @highlite/portal codegen
 ```
 
 `preview` and `start` both run `vite preview`; neither is a production server. `build` and
-`deploy:dry-run` require the `wasm32-unknown-unknown` target described above. `dev` builds
-the JS bundles even when the target is missing, but logs a warning and cannot compile in v2
-without it. `embed:build` and `embed:verify` also need the target. `typecheck`, `test`,
+`deploy:dry-run` require the `wasm32-unknown-unknown` target for the separate compiler asset.
+`dev` can serve the raw-upload embed without it. `embed:build` and `embed:verify` also need
+the target by default. `typecheck`, `test`,
 `check`, and `preview` do not build the WASM; keep the real-WASM parity test opt-in so
 ordinary checks stay target-free. `embed:verify` is that opt-in check: it builds the WASM,
 checks the shared capture and form-report golden output, and renders a PNG.
@@ -614,7 +615,7 @@ patterns.
 
 ## Automations
 
-In the workspace account menu, open **Automations**. The trigger is fixed: a new portal recording
+In the workspace navigation, open **Automations**. The trigger is fixed: a new portal recording
 finishes processing successfully. Choose a connected OpenAI or Anthropic model, enter a prompt,
 and optionally select the workspace MCP connections it can use. Save and enable the revision.
 For example: “Look for a duplicate of this report. If it is a new, reproducible bug, file a ticket.
@@ -1119,13 +1120,9 @@ Content-Security-Policy:
 - The public config route still returns `Access-Control-Allow-Origin` only for the exact
   embedding origin it verified. Do not broaden that route to `*`; the wildcard above applies
   only to the fixed static compiler asset.
-- The SDK (and the superseded review overlay, where used by the legacy/standalone plan)
-  injects inline Shadow DOM styles. A strict CSP needs an appropriate `style-src` strategy
-  (for example hashes that cover both style sheets, or a scoped policy); do not broadly
-  recommend `unsafe-inline`. A hash-based policy pins exact stylesheet bytes, including the
-  superseded review overlay's general comments textarea styles, so a site that pins hashes
-  must recompute them from the updated runtime styles on upgrade.
-  This adds no new directive and no literal hash here.
+- The SDK injects inline Shadow DOM styles. Use an appropriate `style-src` strategy such
+  as hashes or a scoped policy, not broadly recommended `unsafe-inline`. A host that pins
+  hashes must recompute them if the embedded stylesheet bytes change.
 - If the host uses nonce-only `script-src`, it must add the nonce to the embed script tag.
   The portal-generated snippet does not include a nonce. A nonce does not replace
   `'wasm-unsafe-eval'` or `worker-src blob:`.
@@ -1300,21 +1297,16 @@ boundary:
   passed against real loopback Convex. The synthetic Chromium smoke passed against a simulated
   capture stream and mock upload edge. Do not report these as a hosted end-to-end or production
   validation.
-- **Superseded portal embed plan:** the v2 browser compiler and local-compile review tests
-  (compile-gated opening, marker-driven raw fallback, compiled/raw filenames, local save,
-  failed ZIP retry) remain coverage for the old plan or standalone work, not acceptance tests
-  for the portal embed. Do not use them to justify a portal compile/local mode.
-- **Legacy/separate relay delivery:** with a fake relay/fetch, endpoint/token checks,
-  compiled-only Send, no upload on stop, visible failure with no automatic retry or downgrade,
-  no read link, and the ingest response treated as `{ sessionId, status: 'ready' }`. Assert
-  the current portal embed never carries relay attributes and never calls the relay.
+- **Legacy/separate relay delivery:** the current portal embed rejects relay attributes and
+  never calls the relay. The old portal review/Send implementation has been removed; the
+  relay's own tests cover its standalone v2 ingest contract.
 - **Legacy/separate Sessions gateway:** keep its existing route-interface coverage; do not
   connect it to the portal embed upload.
 - a browser smoke test over a loopback secure context that loads `/embed/v2.js` under the
   documented CSP, confirms the pre-recording disclosure, no upload on start/cancel/unload, one
   upload on deliberate **Stop & upload** to the exact Convex endpoint, no separate Send/review
   control, and a missing/malformed endpoint or token shows a visible failure rather than a
-  fallback. Keep the superseded compile/worker smoke only for legacy/standalone coverage.
+  fallback. Standalone compiler parity is tested separately.
 
 `pnpm --filter @highlite/portal embed:verify` is the opt-in real-WASM check. It builds the
 WASM and checks golden parity: compiles `fixtures/capture.json` and asserts the canonical

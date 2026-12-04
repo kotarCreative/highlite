@@ -5,6 +5,7 @@
 //! hardened, synced, then renamed into place. Readers only see complete
 //! directories, and an expired directory is never served.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -19,7 +20,10 @@ use crate::ids::is_capture_session_id;
 
 pub const RECORDING_FILE: &str = "processor.json";
 const MAX_RECORDING_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_ARTIFACT_FRAMES: usize = 64;
+/// The canonical compiler clamps selected keyframes to 24 and the portal
+/// rejects any processor artifact with more. Publishing or reusing more would
+/// make the whole recording unreadable, so the producer enforces the same cap.
+const MAX_ARTIFACT_FRAMES: usize = 24;
 const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
 const TEMP_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 const ORPHAN_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -66,6 +70,41 @@ pub struct RecordingFile {
     pub expires_at: u64,
     pub transcript_available: bool,
     pub frames: Vec<StoredFrame>,
+}
+
+impl RecordingFile {
+    /// Validate the shared producer/consumer contract before writing or
+    /// reusing a published directory. A recording that fails here would be
+    /// rejected as a whole by the portal reader, so it must never be published
+    /// and an existing malformed directory must not count as reusable.
+    fn validate(&self, expected_session_id: &str) -> Result<(), &'static str> {
+        if self.session_id != expected_session_id {
+            return Err("artifact session does not match");
+        }
+        if self.expires_at == 0 {
+            return Err("artifact expiry is invalid");
+        }
+        if self.frames.len() > MAX_ARTIFACT_FRAMES {
+            return Err("artifact exceeds the selected-frame cap");
+        }
+        let mut indices = HashSet::new();
+        let mut paths = HashSet::new();
+        for frame in &self.frames {
+            if !is_artifact_frame_index(frame.index) {
+                return Err("artifact frame index is out of range");
+            }
+            if !indices.insert(frame.index) {
+                return Err("artifact frame index is duplicated");
+            }
+            if !safe_relative_frame(&frame.path) {
+                return Err("artifact frame path is unsafe");
+            }
+            if !paths.insert(frame.path.as_str()) {
+                return Err("artifact frame path is duplicated");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -153,6 +192,7 @@ impl ArtifactStore {
         if expires_at == 0 {
             return Err(ArtifactError::Invalid("invalid artifact expiry"));
         }
+        validate_compiled(compiled)?;
 
         let destination = self.root.join(session_id);
         if self.has_valid(session_id, now_ms()) {
@@ -198,6 +238,9 @@ impl ArtifactStore {
             transcript_available: !compiled.manifest.transcript.is_empty(),
             frames,
         };
+        recording
+            .validate(session_id)
+            .map_err(ArtifactError::Invalid)?;
 
         remove_non_frame_outputs(temp.path())?;
         write_recording(temp.path(), &recording)?;
@@ -339,18 +382,7 @@ impl ArtifactStore {
             return None;
         }
         let recording: RecordingFile = serde_json::from_slice(&bytes).ok()?;
-        if recording.session_id != session_id
-            || recording.expires_at == 0
-            || recording.frames.len() > MAX_ARTIFACT_FRAMES
-        {
-            return None;
-        }
-        let mut indices = std::collections::HashSet::new();
-        for frame in &recording.frames {
-            if !indices.insert(frame.index) || !safe_relative_frame(&frame.path) {
-                return None;
-            }
-        }
+        recording.validate(session_id).ok()?;
         Some(recording)
     }
 
@@ -378,6 +410,29 @@ impl ArtifactStore {
             .starts_with(&canonical_directory)
             .then_some(canonical)
     }
+}
+
+/// Check the compiler output before any bundle files are written, so a
+/// contract violation never produces a partially published directory.
+fn validate_compiled(compiled: &CompiledBundle) -> Result<(), ArtifactError> {
+    if compiled.keyframes.len() > MAX_ARTIFACT_FRAMES {
+        return Err(ArtifactError::Invalid(
+            "compiled output exceeds the selected-frame cap",
+        ));
+    }
+    let mut indices = HashSet::new();
+    for keyframe in &compiled.keyframes {
+        if !is_artifact_frame_index(keyframe.index) || !indices.insert(keyframe.index) {
+            return Err(ArtifactError::Invalid(
+                "compiled output has an invalid frame index",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_artifact_frame_index(index: usize) -> bool {
+    (1..=MAX_ARTIFACT_FRAMES).contains(&index)
 }
 
 fn safe_relative_frame(path: &str) -> bool {
@@ -563,6 +618,82 @@ mod tests {
     }
 
     const SESSION: &str = "cap_0123456789abcdefghijABCD";
+
+    /// Shared by the portal consumer tests: the exact 24-frame boundary the
+    /// canonical compiler can produce.
+    const SHARED_ARTIFACT: &str =
+        include_str!("../../portal/tests/fixtures/recording-artifact.json");
+
+    fn shared_artifact() -> RecordingFile {
+        serde_json::from_str(SHARED_ARTIFACT).expect("shared artifact fixture is valid JSON")
+    }
+
+    fn materialize(store: &ArtifactStore, recording: &RecordingFile) {
+        let directory = store.root().join(&recording.session_id);
+        fs::create_dir_all(directory.join("frames")).unwrap();
+        for frame in &recording.frames {
+            fs::write(directory.join(&frame.path), b"\x89PNG").unwrap();
+        }
+        write_recording(&directory, recording).unwrap();
+    }
+
+    #[test]
+    fn shares_the_24_frame_producer_contract_with_the_portal() {
+        let recording = shared_artifact();
+        assert_eq!(recording.frames.len(), MAX_ARTIFACT_FRAMES);
+        assert_eq!(recording.frames.last().unwrap().index, MAX_ARTIFACT_FRAMES);
+        recording.validate(&recording.session_id).unwrap();
+
+        let serialized = serde_json::to_value(&recording).unwrap();
+        let mut fixture: serde_json::Value = serde_json::from_str(SHARED_ARTIFACT).unwrap();
+        assert_eq!(serialized, fixture);
+
+        let (_root, store) = store();
+        materialize(&store, &recording);
+        assert!(store.has_valid(&recording.session_id, now_ms()));
+        let public = store.load_public(&recording.session_id, now_ms()).unwrap();
+        fixture.as_object_mut().unwrap().remove("sessionId");
+        fixture.as_object_mut().unwrap().remove("expiresAt");
+        for frame in fixture["frames"].as_array_mut().unwrap() {
+            frame.as_object_mut().unwrap().remove("path");
+        }
+        assert_eq!(serde_json::to_value(public).unwrap(), fixture);
+    }
+
+    #[test]
+    fn rejects_and_does_not_reuse_a_25_frame_artifact() {
+        let mut recording = shared_artifact();
+        let mut extra = recording.frames.last().unwrap().clone();
+        extra.index = MAX_ARTIFACT_FRAMES + 1;
+        extra.path = "frames/frame-25.png".to_owned();
+        recording.frames.push(extra);
+
+        assert_eq!(
+            recording.validate(&recording.session_id),
+            Err("artifact exceeds the selected-frame cap")
+        );
+
+        let (_root, store) = store();
+        materialize(&store, &recording);
+        assert!(!store.has_valid(&recording.session_id, now_ms()));
+        assert!(store.load_public(&recording.session_id, now_ms()).is_none());
+    }
+
+    #[test]
+    fn rejects_and_does_not_reuse_an_out_of_range_frame_index() {
+        let mut recording = shared_artifact();
+        recording.frames[23].index = MAX_ARTIFACT_FRAMES + 1;
+
+        assert_eq!(
+            recording.validate(&recording.session_id),
+            Err("artifact frame index is out of range")
+        );
+
+        let (_root, store) = store();
+        materialize(&store, &recording);
+        assert!(!store.has_valid(&recording.session_id, now_ms()));
+        assert!(store.load_public(&recording.session_id, now_ms()).is_none());
+    }
 
     #[test]
     fn serves_only_unexpired_complete_artifacts() {

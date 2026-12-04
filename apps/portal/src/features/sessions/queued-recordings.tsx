@@ -112,7 +112,7 @@ export function QueuedRecordingsList({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end gap-2">
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-0 max-w-sm flex-1">
           <Search
             aria-hidden="true"
             className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
@@ -154,7 +154,7 @@ export function QueuedRecordingsList({
           }
         />
       ) : (
-        <ul className="space-y-2">
+        <ul className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
           {filtered.map((recording) => (
             <QueuedRecordingRow key={recording.sessionId} recording={recording} />
           ))}
@@ -169,9 +169,8 @@ export function QueuedRecordingsList({
  *
  * When compiled sessions are available, an empty or loading queue renders
  * nothing, so a workspace that has not opted into raw intake keeps the page
- * clean. When this deployment has no compiled session reads at all, the queue
- * is the whole view: it always renders, explains the empty state, and carries
- * the setup note. A queue read failure renders a compact fallback and never
+ * clean. When this deployment has no compiled session reads, the queue
+ * always renders and explains the empty state. A queue read failure never
  * prevents the compiled session list from loading.
  */
 export function QueuedRecordingsSection({
@@ -201,9 +200,7 @@ export function QueuedRecordingsSection({
           Queued recordings
         </h2>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          {compiledSessionsAvailable
-            ? 'Raw sources waiting to be processed. They aren’t compiled sessions, so there’s no preview or download here. Use the session ID if you need to hand the source to processing.'
-            : 'Raw sources waiting to be processed. They aren’t compiled sessions, so there’s no preview or download here. Compiled sessions aren’t set up on this deployment, so this queue is the whole Sessions view.'}
+          Uploaded recordings awaiting processing. There’s no preview or download at this stage.
         </p>
       </div>
 
@@ -214,11 +211,6 @@ export function QueuedRecordingsSection({
           compact
           icon={Hourglass}
           title="Couldn’t check queued recordings"
-          description={
-            compiledSessionsAvailable
-              ? 'Compiled sessions are still available below.'
-              : 'The queue couldn’t be read. Try again in a moment.'
-          }
           action={
             <Button type="button" variant="outline" size="sm" onClick={onRetry}>
               <RefreshCw aria-hidden="true" className="size-4" />
@@ -231,7 +223,7 @@ export function QueuedRecordingsSection({
           compact
           icon={Hourglass}
           title="No recordings waiting"
-          description="When someone activates Stop & upload on your site, the raw source appears here. If nothing appears after a recording, an operator may still need to enable uploads for this deployment."
+          description="New recordings appear here after someone selects Stop & upload on your site."
         />
       ) : (
         <QueuedRecordingsList

@@ -173,6 +173,7 @@ describe('SDK raw capture upload', () => {
       expect(uploadId).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
       );
+      expect(init.mode).toBe('cors');
       expect(init.credentials).toBe('omit');
       expect(init.redirect).toBe('error');
       expect(init.cache).toBe('no-store');
@@ -325,6 +326,34 @@ describe('SDK raw capture upload', () => {
       await expect(
         controller.uploadRaw({ endpoint: uploadEndpoint, token: uploadToken }),
       ).rejects.toThrow(/unexpected response/);
+    } finally {
+      await controller.destroy();
+    }
+  });
+
+  it('aborts a raw request in flight through the external signal', async () => {
+    stubSdkBrowser();
+    const abort = new AbortController();
+    const fetchMock = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          });
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { controller } = await captureWithVideo();
+
+    try {
+      const pending = controller.uploadRaw({
+        endpoint: uploadEndpoint,
+        token: uploadToken,
+        signal: abort.signal,
+      });
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      abort.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     } finally {
       await controller.destroy();
     }

@@ -340,7 +340,11 @@ export function TeamPage({ orgId }: { orgId: string }) {
       <PageHeading
         eyebrow={workspaceName}
         title="Team"
-        description="Members and workspace access."
+        description={
+          isAdmin
+            ? 'See who has access and invite teammates.'
+            : 'See who has access to this workspace.'
+        }
         actions={
           <Button
             type="button"
@@ -356,7 +360,7 @@ export function TeamPage({ orgId }: { orgId: string }) {
         }
       />
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:items-start">
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)] lg:items-start">
         <section className="min-w-0 space-y-5" aria-labelledby="members-heading">
           <Card className="gap-4">
             <CardHeader className="gap-2">
@@ -367,7 +371,6 @@ export function TeamPage({ orgId }: { orgId: string }) {
                 <Users aria-hidden="true" className="size-4" />
                 Members
               </CardTitle>
-              <CardDescription>Everyone with access to this workspace.</CardDescription>
             </CardHeader>
             <CardContent>
               {members.length === 0 ? (
@@ -378,7 +381,7 @@ export function TeamPage({ orgId }: { orgId: string }) {
                   description="Reload or ask the workspace owner to check membership."
                 />
               ) : (
-                <ul className="space-y-2">
+                <ul className="grid gap-2 2xl:grid-cols-2">
                   {members.map((member) => (
                     <MemberRow
                       key={member.id}
@@ -394,7 +397,7 @@ export function TeamPage({ orgId }: { orgId: string }) {
           {isAdmin ? <PendingInvitationsCard invitations={invitations} /> : null}
         </section>
 
-        <aside className="min-w-0 space-y-5 lg:sticky lg:top-24">
+        <aside className="min-w-0 space-y-5">
           {isAdmin ? <InviteMemberCard organizationId={orgId} /> : <MemberAccessNote />}
 
           <Card className="gap-4">

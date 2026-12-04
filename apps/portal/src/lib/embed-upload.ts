@@ -1,8 +1,5 @@
-import type { HighliteController } from '@highlite/sdk';
 import { isCaptureCapabilityToken, parseCaptureCapability } from '../../convex/lib/capturePolicy';
 import { normalizeEmbedOrigin } from '../../convex/lib/embedPolicy';
-import { readEmbedRelayConfig, type EmbedRelayScriptLike } from './embed-relay';
-import type { EmbedReviewDelivery } from './embed-review';
 
 export const EMBED_UPLOAD_ENDPOINT_ATTRIBUTE = 'data-highlite-upload-endpoint';
 export const EMBED_UPLOAD_TOKEN_ATTRIBUTE = 'data-highlite-upload-token';
@@ -34,8 +31,13 @@ export type EmbedRequiredUploadResult =
   | { status: 'relay-configured' }
   | { status: 'configured'; upload: Readonly<EmbedUploadOptions> };
 
+interface EmbedScriptLike {
+  dataset?: Record<string, string | undefined>;
+  getAttribute?: (name: string) => string | null;
+}
+
 function readAttribute(
-  script: EmbedRelayScriptLike,
+  script: EmbedScriptLike,
   attribute: string,
   datasetKey: string,
 ): string | null {
@@ -84,11 +86,12 @@ export function isValidEmbedUploadToken(input: string): boolean {
 }
 
 /**
- * Read the upload pair. No attributes means the caller keeps the existing local
- * or relay behavior; a partial or malformed pair is invalid so startup stops
- * before fetching config, capturing, or sending anything elsewhere.
+ * Read the upload pair. No attributes means the caller can report that the
+ * required raw-source upload is missing; a partial or malformed pair is invalid
+ * so startup stops before fetching config, capturing, or sending anything
+ * elsewhere.
  */
-export function readEmbedUploadConfig(script: EmbedRelayScriptLike): EmbedUploadConfigResult {
+export function readEmbedUploadConfig(script: EmbedScriptLike): EmbedUploadConfigResult {
   const endpointValue = readAttribute(
     script,
     EMBED_UPLOAD_ENDPOINT_ATTRIBUTE,
@@ -118,12 +121,13 @@ export function readEmbedUploadConfig(script: EmbedRelayScriptLike): EmbedUpload
  * configuration error, not something to discover after a user records; the
  * server would still reject it, but the runtime fails early and visibly.
  */
-export function readRequiredEmbedUploadConfig(
-  script: EmbedRelayScriptLike,
-): EmbedRequiredUploadResult {
-  const relay = readEmbedRelayConfig(script);
-  if (relay.status === 'configured') return { status: 'relay-configured' };
-  if (relay.status === 'invalid') return { status: 'invalid' };
+export function readRequiredEmbedUploadConfig(script: EmbedScriptLike): EmbedRequiredUploadResult {
+  if (
+    readAttribute(script, 'data-highlite-relay-endpoint', 'highliteRelayEndpoint') !== null ||
+    readAttribute(script, 'data-highlite-relay-token', 'highliteRelayToken') !== null
+  ) {
+    return { status: 'relay-configured' };
+  }
 
   const upload = readEmbedUploadConfig(script);
   if (upload.status === 'invalid') return { status: 'invalid' };
@@ -138,48 +142,4 @@ export function readRequiredEmbedUploadConfig(
   }
 
   return { status: 'configured', upload: upload.upload };
-}
-
-export const EMBED_REVIEW_UPLOAD_COPY = {
-  badge: 'Raw source capture',
-  action: 'Send capture',
-  sending: 'Uploading capture…',
-  failed: 'Could not upload the capture.',
-  sent: 'Capture queued for processing.',
-  done: 'Done',
-  missingVideo:
-    'No source video was recorded, so this capture cannot be uploaded. Discard it and try again with screen sharing.',
-} as const;
-
-export function embedUploadDisclosure(microphone: boolean): readonly string[] {
-  return [
-    'The continuous source video recorded from the surface you shared.',
-    ...(microphone
-      ? ['Microphone audio, because this site opted in to narration.']
-      : ['No microphone audio; narration is not enabled for this site.']),
-    'Still screenshots, interaction timing, targets, and annotations for later extraction.',
-    'Form values are not collected.',
-  ];
-}
-
-export function createUploadDelivery(
-  controller: Pick<HighliteController, 'uploadRaw'>,
-  options: EmbedUploadOptions & { microphone: boolean },
-): EmbedReviewDelivery {
-  return {
-    mode: 'upload',
-    accepts: 'raw',
-    requiresVideo: true,
-    disclosure: embedUploadDisclosure(options.microphone),
-    copy: EMBED_REVIEW_UPLOAD_COPY,
-    blockedMessage: EMBED_REVIEW_UPLOAD_COPY.missingVideo,
-    async send(extraFiles, signal) {
-      await controller.uploadRaw({
-        endpoint: options.endpoint,
-        token: options.token,
-        ...(extraFiles ? { extraFiles } : {}),
-        signal,
-      });
-    },
-  };
 }

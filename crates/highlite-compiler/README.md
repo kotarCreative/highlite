@@ -86,8 +86,10 @@ video file          copy of manifest.artifacts.video, when named
 Video is per-capture, not generated. When `manifest.artifacts.video` names a file inside the
 capture directory, `bundle` copies it to the bundle root, rejects paths that escape the
 capture folder, rewrites the artifact to the copied file name, and adds `Video: <name>` to
-`summary.md`. Without that field the bundle has no video. This is not a guarantee that the
-capture recorded video, that the bundle is Scrawl-compatible (see
+`summary.md`. When the capture also recorded `videoOffsetMs`, that session-clock start is
+kept in the compiled manifest and written to Scrawl's `videoOffsetMs`; an absent offset is
+omitted rather than assumed to be zero. Without the artifact field the bundle has no video.
+This is not a guarantee that the capture recorded video, that the bundle is Scrawl-compatible (see
 [Scrawl export](#scrawl-export)), or that video is attached externally by default. See
 [agent bundle](../../docs/agent-bundle.md#guarantees).
 

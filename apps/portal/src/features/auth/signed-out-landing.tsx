@@ -10,17 +10,17 @@ const features = [
   {
     icon: MousePointerClick,
     title: 'Record in the page',
-    copy: 'Start from the page where the bug happens. The session keeps frames, steps, and notes together.',
-  },
-  {
-    icon: Eye,
-    title: 'Review the capture',
-    copy: 'Check the frames, add comments, and make sure the session tells the story clearly.',
+    copy: 'Start the recorder on the page where the issue happens.',
   },
   {
     icon: Send,
-    title: 'Send it to your team',
-    copy: 'Send the finished capture to your workspace, or save a local copy.',
+    title: 'Stop & upload',
+    copy: 'Finish the recording and upload it to your workspace in one step.',
+  },
+  {
+    icon: Eye,
+    title: 'Review in Sessions',
+    copy: 'See selected frames and any narration once the recording is processed.',
   },
 ];
 
@@ -33,7 +33,7 @@ export function SignedOutLanding() {
       />
 
       <header className="relative z-10 border-b border-border/60">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
+        <div className="portal-gutter flex min-h-16 w-full flex-wrap items-center justify-between gap-2 py-2">
           <BrandWordmark />
           <div className="flex items-center gap-2">
             <Button asChild variant="ghost" size="sm">
@@ -46,16 +46,16 @@ export function SignedOutLanding() {
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-12 sm:px-6 lg:py-20">
+      <main className="portal-gutter relative z-10 w-full flex-1 py-12 lg:py-16">
         <div className="grid items-center gap-14 lg:grid-cols-[1.05fr_0.95fr]">
           <section>
             <Eyebrow>Bug reports with context</Eyebrow>
             <h1 className="mt-4 max-w-2xl font-serif text-4xl font-semibold tracking-tight text-balance text-foreground sm:text-5xl xl:text-6xl">
-              <MarkerUnderline>Capture the moment. Share the proof.</MarkerUnderline>
+              <MarkerUnderline>Show what happened in the browser.</MarkerUnderline>
             </h1>
             <p className="mt-5 max-w-xl text-base leading-7 text-muted-foreground sm:text-lg">
-              Highlite records browser sessions for bug reports and walkthroughs. Capture the
-              problem in context, review the session, and send it to your team.
+              Record bugs and walkthroughs on your site, then review them with your team in
+              Highlite.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -71,21 +71,21 @@ export function SignedOutLanding() {
             </div>
           </section>
 
-          <section aria-label="Example capture review" className="relative mx-auto w-full max-w-lg">
+          <section aria-label="Example processed recording" className="relative w-full min-w-0">
             <div
               aria-hidden="true"
               className="absolute -inset-6 rounded-[2rem] bg-primary/[0.05] blur-2xl"
             />
-            <Card className="relative rotate-[0.6deg] gap-0 border-border/80 bg-card shadow-xl">
+            <Card className="relative gap-0 border-border/80 bg-card shadow-lg">
               <CardHeader className="gap-3 border-b border-border/70 pb-5">
                 <div className="flex items-center justify-between gap-3">
                   <Badge variant="secondary" className="gap-1.5 font-normal">
                     <Sparkles aria-hidden="true" className="size-3" />
-                    Capture preview
+                    Example recording
                   </Badge>
                   <Badge variant="outline" className="gap-1.5 font-normal">
                     <Eye aria-hidden="true" className="size-3" />
-                    Reviewed
+                    Processed
                   </Badge>
                 </div>
                 <CardTitle className="font-serif text-xl">
@@ -120,14 +120,6 @@ export function SignedOutLanding() {
                       </span>
                     </div>
                   </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-xs text-muted-foreground">Send to your team’s workspace</p>
-                  <Button type="button" size="sm" disabled>
-                    <Send aria-hidden="true" className="size-4" />
-                    Send capture
-                  </Button>
                 </div>
               </CardContent>
             </Card>

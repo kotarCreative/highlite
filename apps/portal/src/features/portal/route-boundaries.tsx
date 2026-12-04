@@ -15,9 +15,9 @@ import { BrandWordmark } from '@/features/portal/brand';
 export function RouteErrorScreen({ reset }: ErrorComponentProps) {
   return (
     <div className="flex min-h-dvh flex-col bg-background">
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-8 px-4 py-12 sm:px-6">
+      <main className="portal-gutter w-full space-y-8 py-8 lg:py-10">
         <BrandWordmark />
-        <Card className="border-border/80 shadow-sm">
+        <Card className="max-w-2xl border-border/80 shadow-sm">
           <CardHeader className="gap-3">
             <div className="flex size-10 items-center justify-center rounded-full bg-secondary text-muted-foreground">
               <TriangleAlert aria-hidden="true" className="size-5" />
@@ -56,7 +56,7 @@ export function RouteErrorScreen({ reset }: ErrorComponentProps) {
             </div>
           </CardContent>
         </Card>
-      </div>
+      </main>
     </div>
   );
 }
@@ -64,9 +64,9 @@ export function RouteErrorScreen({ reset }: ErrorComponentProps) {
 export function RouteNotFoundScreen() {
   return (
     <div className="flex min-h-dvh flex-col bg-background">
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-8 px-4 py-12 sm:px-6">
+      <main className="portal-gutter w-full space-y-8 py-8 lg:py-10">
         <BrandWordmark />
-        <Card className="border-border/80 shadow-sm">
+        <Card className="max-w-2xl border-border/80 shadow-sm">
           <CardHeader className="gap-3">
             <CardTitle className="font-serif text-2xl">That page doesn’t exist</CardTitle>
             <CardDescription>Check the link, or head back to the start.</CardDescription>
@@ -80,7 +80,7 @@ export function RouteNotFoundScreen() {
             </Button>
           </CardContent>
         </Card>
-      </div>
+      </main>
     </div>
   );
 }

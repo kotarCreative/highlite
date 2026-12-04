@@ -240,6 +240,7 @@ pub fn make_manifest() -> HighliteManifest {
         ],
         artifacts: Artifacts::default(),
         audio_offset_ms: None,
+        video_offset_ms: None,
         capture_warnings: Vec::new(),
     }
 }

@@ -5,6 +5,7 @@
   "scripts": {
     "prepare": "node scripts/setup-hooks.mjs",
     "build": "pnpm -r --sort build",
+    "build:packages": "pnpm --filter @highlite/core build && pnpm --filter @highlite/sdk build",
     "dev": "pnpm build && pnpm --filter @highlite/demo dev",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
@@ -31,7 +32,7 @@
     "build:rust": "cargo build --workspace --release",
     "bundle": "cargo run -p highlite-compiler -- bundle",
     "relay": "cargo run -p highlite-relay --",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm typecheck:portal && pnpm test && pnpm test:portal && pnpm check:rust"
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm build:packages && pnpm typecheck:portal && pnpm test && pnpm test:portal && pnpm check:rust"
   },
   "devDependencies": {
     "esbuild": "^0.27.0",

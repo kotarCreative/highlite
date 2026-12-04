@@ -2,10 +2,10 @@ import { Images } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { EmptyState } from '@/components/portal/state-panel';
+import { PageHeading } from '@/components/portal/page-heading';
 import { ProcessedRecordingsPanel } from '@/features/recordings/processed-recordings-panel';
 import { QueuedRecordingsPanel } from '@/features/sessions/queued-recordings-panel';
 import { SessionList, SessionListSkeleton } from '@/features/sessions/session-list';
-import { SessionsHeading } from '@/features/sessions/sessions-heading';
 import { SessionsErrorNotice } from '@/features/sessions/sessions-notice';
 import type { SessionsResource } from '@/features/sessions/use-sessions';
 import { useSessionList } from '@/features/sessions/use-sessions';
@@ -70,7 +70,10 @@ export function SessionsPageView({
 }) {
   return (
     <div className="space-y-8">
-      <SessionsHeading title="Sessions" description="Recordings and sessions from your sites." />
+      <PageHeading
+        title="Sessions"
+        description="Review processed recordings and check what’s still in the queue."
+      />
 
       {processedRecordings}
 
@@ -107,7 +110,7 @@ function CompiledSessionsSection({ sessions }: { sessions: SessionsResource<Sess
           icon={Images}
           titleAs="h2"
           title="No sessions yet"
-          description="Sessions appear here after someone sends a capture from your site."
+          description="Captures sent by standalone clients appear here."
         />
       ) : (
         <SessionList sessions={sessions.data.sessions} truncated={sessions.data.truncated} />

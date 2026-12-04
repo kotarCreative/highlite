@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Building2, LoaderCircle, LogOut, Plug, Settings2, Sparkles, Users } from 'lucide-react';
+import { Building2, LoaderCircle, LogOut } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -97,7 +97,7 @@ function WorkspaceSwitcher() {
   );
 }
 
-function AccountMenu({ hasOrganization, isAdmin }: { hasOrganization: boolean; isAdmin: boolean }) {
+function AccountMenu() {
   const { user, role, roleLabel } = useWorkspaceSession();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,7 +116,6 @@ function AccountMenu({ hasOrganization, isAdmin }: { hasOrganization: boolean; i
   const displayName = user?.name?.trim() || user?.email || 'Account';
   const showEmail = Boolean(user?.email) && user?.email !== displayName;
   const initials = accountInitials(user?.name, user?.email);
-  const hasMenuLinks = isAdmin || hasOrganization;
 
   return (
     <DropdownMenu>
@@ -153,41 +152,6 @@ function AccountMenu({ hasOrganization, isAdmin }: { hasOrganization: boolean; i
           ) : null}
         </DropdownMenuLabel>
 
-        {hasMenuLinks ? <DropdownMenuSeparator /> : null}
-
-        {isAdmin ? (
-          <DropdownMenuItem asChild>
-            <Link to="/workflows">
-              <Sparkles aria-hidden="true" />
-              Automations
-            </Link>
-          </DropdownMenuItem>
-        ) : null}
-        {isAdmin ? (
-          <DropdownMenuItem asChild>
-            <Link to="/integrations">
-              <Plug aria-hidden="true" />
-              Integrations
-            </Link>
-          </DropdownMenuItem>
-        ) : null}
-        {isAdmin ? (
-          <DropdownMenuItem asChild>
-            <Link to="/admin">
-              <Settings2 aria-hidden="true" />
-              Admin
-            </Link>
-          </DropdownMenuItem>
-        ) : null}
-        {hasOrganization ? (
-          <DropdownMenuItem asChild>
-            <Link to="/workspace">
-              <Users aria-hidden="true" />
-              Team
-            </Link>
-          </DropdownMenuItem>
-        ) : null}
-
         <DropdownMenuSeparator />
         <DropdownMenuItem
           variant="destructive"
@@ -216,14 +180,16 @@ function AccountMenu({ hasOrganization, isAdmin }: { hasOrganization: boolean; i
   );
 }
 
-/**
- * Signed-in portal chrome: the highlighter wordmark links back to Sessions, the
- * workspace switcher stays in reach, and account destinations live in the
- * profile menu.
- */
+const workspaceLinks = [
+  { to: '/sessions', label: 'Sessions' },
+  { to: '/admin', label: 'Sites', admin: true },
+  { to: '/workspace', label: 'Team' },
+  { to: '/integrations', label: 'Integrations', admin: true },
+  { to: '/workflows', label: 'Automations', admin: true },
+] as const;
+
 export function PortalShell({ children }: { children: ReactNode }) {
-  const { activeOrganizationId, isAdmin } = useWorkspaceSession();
-  const hasOrganization = Boolean(activeOrganizationId);
+  const { status, isAdmin } = useWorkspaceSession();
 
   return (
     <div className="relative flex min-h-dvh flex-col bg-background">
@@ -233,11 +199,11 @@ export function PortalShell({ children }: { children: ReactNode }) {
       />
 
       <header className="sticky top-0 z-40 border-b border-border/70 bg-background/90 backdrop-blur supports-[backdrop-filter]:bg-background/75">
-        <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">
-          <div className="flex h-16 items-center gap-2 sm:gap-3">
+        <div className="portal-gutter w-full">
+          <div className="flex flex-wrap items-center gap-x-3 lg:min-h-16 lg:gap-x-8">
             <Link
               to="/sessions"
-              className="shrink-0 rounded-md focus-ring"
+              className="focus-ring flex h-16 shrink-0 items-center rounded-md"
               aria-label="Highlite sessions"
             >
               <span className="sm:hidden">
@@ -248,15 +214,36 @@ export function PortalShell({ children }: { children: ReactNode }) {
               </span>
             </Link>
 
+            {status === 'ready' ? (
+              <nav
+                aria-label="Workspace"
+                className="order-last flex w-full flex-wrap gap-1 pb-2 lg:order-none lg:w-auto lg:pb-0"
+              >
+                {workspaceLinks.map((item) =>
+                  'admin' in item && !isAdmin ? null : (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      className="focus-ring rounded-md px-2 py-2 text-xs font-medium hover:bg-accent hover:text-foreground sm:px-3 sm:text-sm"
+                      activeProps={{ className: 'bg-accent text-foreground' }}
+                      inactiveProps={{ className: 'text-muted-foreground' }}
+                    >
+                      {item.label}
+                    </Link>
+                  ),
+                )}
+              </nav>
+            ) : null}
+
             <div className="ml-auto flex min-w-0 items-center gap-2">
               <WorkspaceSwitcher />
-              <AccountMenu hasOrganization={hasOrganization} isAdmin={isAdmin} />
+              <AccountMenu />
             </div>
           </div>
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:py-12">
+      <main className="portal-gutter relative z-10 w-full min-w-0 flex-1 py-8 lg:py-10">
         {children}
       </main>
     </div>

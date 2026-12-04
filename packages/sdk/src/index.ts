@@ -40,6 +40,7 @@ import {
   type PermissionRequest,
   type ToolbarUiCopy,
 } from './toolbar';
+import { performUpload } from './upload-transport';
 
 export { MetadataValidationError, decodeMetadataValue } from './metadata';
 export type { ContinuousVideoProvider } from './frame-provider';
@@ -944,60 +945,48 @@ class Highlite implements HighliteController {
       throw abortError('The Highlite capture was released before its upload was sent.');
     }
 
-    const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
-    const timeout = controller
-      ? window.setTimeout(() => controller.abort(), relay.timeoutMs ?? 120_000)
-      : undefined;
-    const onAbort = controller && signal ? (): void => controller.abort() : undefined;
-    if (onAbort && signal) signal.addEventListener('abort', onAbort, { once: true });
-    const fetchSignal = controller?.signal ?? signal;
-
-    try {
-      const response = await fetch(relay.endpoint, {
-        method: 'POST',
+    return performUpload(
+      {
+        url: relay.endpoint,
         headers: {
           'Content-Type': 'application/zip',
           ...(relay.token ? { Authorization: `Bearer ${relay.token}` } : {}),
         },
         body: archive,
-        mode: 'cors',
-        credentials: 'omit',
-        redirect: 'error',
-        cache: 'no-store',
-        ...(fetchSignal ? { signal: fetchSignal } : {}),
-      });
-      const text = await response.text();
-      let payload: unknown = {};
-      try {
-        payload = text ? JSON.parse(text) : {};
-      } catch {
-        payload = {};
-      }
-      if (!response.ok) {
-        const message =
-          isRecord(payload) && typeof payload.error === 'string'
-            ? payload.error
-            : `HTTP ${response.status}`;
-        throw new Error(`Relay upload failed: ${message}`);
-      }
-      if (
-        !isRecord(payload) ||
-        typeof payload.sessionId !== 'string' ||
-        typeof payload.status !== 'string'
-      ) {
-        throw new Error('Relay upload failed: the relay returned an unexpected response.');
-      }
-      return {
-        sessionId: payload.sessionId,
-        status: payload.status,
-        ...(typeof payload.statusUrl === 'string' ? { statusUrl: payload.statusUrl } : {}),
-        ...(typeof payload.bundleUrl === 'string' ? { bundleUrl: payload.bundleUrl } : {}),
-        ...(typeof payload.summary === 'string' ? { summary: payload.summary } : {}),
-      };
-    } finally {
-      if (timeout !== undefined) window.clearTimeout(timeout);
-      if (onAbort && signal) signal.removeEventListener('abort', onAbort);
-    }
+        timeoutMs: relay.timeoutMs ?? 120_000,
+        ...(signal ? { signal } : {}),
+      },
+      async (response) => {
+        const text = await response.text();
+        let payload: unknown = {};
+        try {
+          payload = text ? JSON.parse(text) : {};
+        } catch {
+          payload = {};
+        }
+        if (!response.ok) {
+          const message =
+            isRecord(payload) && typeof payload.error === 'string'
+              ? payload.error
+              : `HTTP ${response.status}`;
+          throw new Error(`Relay upload failed: ${message}`);
+        }
+        if (
+          !isRecord(payload) ||
+          typeof payload.sessionId !== 'string' ||
+          typeof payload.status !== 'string'
+        ) {
+          throw new Error('Relay upload failed: the relay returned an unexpected response.');
+        }
+        return {
+          sessionId: payload.sessionId,
+          status: payload.status,
+          ...(typeof payload.statusUrl === 'string' ? { statusUrl: payload.statusUrl } : {}),
+          ...(typeof payload.bundleUrl === 'string' ? { bundleUrl: payload.bundleUrl } : {}),
+          ...(typeof payload.summary === 'string' ? { summary: payload.summary } : {}),
+        };
+      },
+    );
   }
 
   async uploadRaw(options: RawCaptureUploadOptions): Promise<RawCaptureUploadResult> {
@@ -1051,17 +1040,9 @@ class Highlite implements HighliteController {
 
     this.#rawUploadId ??= createUploadId();
     const uploadId = this.#rawUploadId;
-    const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
-    const timeout = controller
-      ? window.setTimeout(() => controller.abort(), RAW_CAPTURE_UPLOAD_TIMEOUT_MS)
-      : undefined;
-    const onAbort = controller && signal ? (): void => controller.abort() : undefined;
-    if (onAbort && signal) signal.addEventListener('abort', onAbort, { once: true });
-    const fetchSignal = controller?.signal ?? signal;
-
-    try {
-      const response = await fetch(options.endpoint, {
-        method: 'POST',
+    return performUpload(
+      {
+        url: options.endpoint,
         headers: {
           'Content-Type': 'application/zip',
           Authorization: `Bearer ${options.token}`,
@@ -1074,36 +1055,32 @@ class Highlite implements HighliteController {
             : {}),
         },
         body: archive,
-        mode: 'cors',
-        credentials: 'omit',
-        redirect: 'error',
-        cache: 'no-store',
+        timeoutMs: RAW_CAPTURE_UPLOAD_TIMEOUT_MS,
+        ...(signal ? { signal } : {}),
         referrerPolicy: 'no-referrer',
-        ...(fetchSignal ? { signal: fetchSignal } : {}),
-      });
-      if (!response.ok) {
-        throw new Error(`Capture upload failed: HTTP ${response.status}`);
-      }
-      const text = await response.text();
-      let payload: unknown = {};
-      try {
-        payload = text ? JSON.parse(text) : {};
-      } catch {
-        throw new Error('Capture upload failed: the server returned an unexpected response.');
-      }
-      if (
-        !isRecord(payload) ||
-        typeof payload.sessionId !== 'string' ||
-        payload.sessionId.length === 0 ||
-        payload.status !== 'queued'
-      ) {
-        throw new Error('Capture upload failed: the server returned an unexpected response.');
-      }
-      return { sessionId: payload.sessionId, status: 'queued' };
-    } finally {
-      if (timeout !== undefined) window.clearTimeout(timeout);
-      if (onAbort && signal) signal.removeEventListener('abort', onAbort);
-    }
+      },
+      async (response) => {
+        if (!response.ok) {
+          throw new Error(`Capture upload failed: HTTP ${response.status}`);
+        }
+        const text = await response.text();
+        let payload: unknown = {};
+        try {
+          payload = text ? JSON.parse(text) : {};
+        } catch {
+          throw new Error('Capture upload failed: the server returned an unexpected response.');
+        }
+        if (
+          !isRecord(payload) ||
+          typeof payload.sessionId !== 'string' ||
+          payload.sessionId.length === 0 ||
+          payload.status !== 'queued'
+        ) {
+          throw new Error('Capture upload failed: the server returned an unexpected response.');
+        }
+        return { sessionId: payload.sessionId, status: 'queued' as const };
+      },
+    );
   }
 
   async #createArchive(

@@ -1,5 +1,5 @@
 import { ImageOff, Images } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useState } from 'react';
 
 import { EmptyState } from '@/components/portal/state-panel';
 import { Badge } from '@/components/ui/badge';
@@ -27,7 +27,7 @@ function SessionFrame({
   const source = sessionFrameUrl(orgId, sessionId, frameNumber);
 
   return (
-    <figure className="w-[min(78vw,22rem)] shrink-0 snap-start">
+    <figure className="min-w-0">
       <div className="relative aspect-[16/10] overflow-hidden rounded-lg border border-border bg-muted/40">
         {failed ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground">
@@ -77,7 +77,6 @@ export function SessionFrameStrip({
   frameCount: number;
   frameNarration?: readonly SessionFrameNarration[];
 }) {
-  const hintId = useId();
   const frameNumbers = displayedFrameNumbers(frameCount);
   const narrationByFrame = frameNarrationByFrame(frameNarration);
 
@@ -93,16 +92,12 @@ export function SessionFrameStrip({
     );
   }
 
-  const multipleFrames = frameNumbers.length > 1;
-
   return (
     <div className="space-y-2">
       <div
         role="region"
         aria-label="Session screenshots"
-        aria-describedby={multipleFrames ? hintId : undefined}
-        tabIndex={0}
-        className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain rounded-lg focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none"
+        className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3"
       >
         {frameNumbers.map((frameNumber) => (
           <SessionFrame
@@ -115,12 +110,6 @@ export function SessionFrameStrip({
           />
         ))}
       </div>
-
-      {multipleFrames ? (
-        <p id={hintId} className="sr-only">
-          Scroll horizontally, or focus the strip and use the arrow keys, to see every screenshot.
-        </p>
-      ) : null}
 
       {frameCount > SESSIONS_MAX_FRAMES ? (
         <p className="text-xs text-muted-foreground">

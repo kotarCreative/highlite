@@ -14,7 +14,7 @@ import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
 
 function EmbedListSkeleton() {
   return (
-    <div className="space-y-4" aria-hidden="true">
+    <div className="grid gap-4 2xl:grid-cols-2" aria-hidden="true">
       {[0, 1, 2].map((index) => (
         <Card key={index} className="gap-4">
           <CardHeader className="gap-2">
@@ -65,7 +65,7 @@ function EmbedsData({
 
   return (
     <div className="space-y-4">
-      <h2 id="sites-heading" className="sr-only">
+      <h2 id="sites-heading" className="font-serif text-xl font-semibold">
         Registered sites
       </h2>
 
@@ -130,7 +130,7 @@ export function SiteConfiguration({ expectedOrgId, isAdmin }: SiteConfigurationP
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:items-start">
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)] lg:items-start">
       <section aria-labelledby="sites-heading" className="min-w-0">
         <EmbedsData
           key={`${expectedOrgId}-${queryAttempt}`}

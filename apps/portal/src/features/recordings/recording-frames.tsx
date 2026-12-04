@@ -32,7 +32,7 @@ function RecordingFrameFigure({
   const transcript = frame.transcript.trim();
 
   return (
-    <figure className="w-[min(78vw,22rem)] shrink-0 snap-start">
+    <figure className="min-w-0">
       <div className="relative aspect-[16/10] overflow-hidden rounded-lg border border-border bg-muted/40">
         {failed ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground">
@@ -134,8 +134,7 @@ export function RecordingFrames({
       <div
         role="region"
         aria-label="Selected recording frames"
-        tabIndex={0}
-        className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain rounded-lg focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none"
+        className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3"
       >
         {frames.map((frame, index) => (
           <RecordingFrameFigure
@@ -149,13 +148,6 @@ export function RecordingFrames({
           />
         ))}
       </div>
-
-      {frames.length > 1 ? (
-        <p className="sr-only">
-          Scroll horizontally, or focus the strip and use the arrow keys, to see every selected
-          frame.
-        </p>
-      ) : null}
     </div>
   );
 }

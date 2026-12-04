@@ -1,4 +1,4 @@
-import type { HighliteController, HighliteOptions, Processor, RelayOptions } from '@highlite/sdk';
+import type { HighliteController, HighliteOptions } from '@highlite/sdk';
 import {
   EMBED_MICROPHONE_ATTRIBUTE,
   buildEmbedConfigUrl,
@@ -25,10 +25,6 @@ export interface EmbedScriptLike {
 export interface EmbedBootstrapDependencies {
   fetchConfig: (portalOrigin: string, publicKey: string) => Promise<EmbedConfig | null>;
   createCapture: (options: HighliteOptions) => HighliteController;
-  /** Optional on-device compiler processor for the v2 runtime. */
-  processor?: Processor;
-  /** Validated direct-relay settings. `autoUpload` is always forced off. */
-  relay?: RelayOptions;
   warn?: (message: string) => void;
   /** Test seam for retry backoff; defaults to `setTimeout`. */
   wait?: (delayMs: number) => Promise<void>;
@@ -266,14 +262,7 @@ export async function bootstrapEmbed(
   const options = createEmbedCaptureOptions({
     microphone: readEmbedMicrophoneOptIn(script),
   });
-  // A configured relay is always manual: upload only after the reviewer
-  // explicitly sends the capture. No portal path may upload implicitly.
-  const relay = deps.relay ? { ...deps.relay, autoUpload: false } : undefined;
-  const controller = deps.createCapture({
-    ...options,
-    ...(deps.processor ? { processor: deps.processor } : {}),
-    ...(relay ? { relay } : {}),
-  });
+  const controller = deps.createCapture(options);
   bindEmbedSession(controller);
   return controller;
 }

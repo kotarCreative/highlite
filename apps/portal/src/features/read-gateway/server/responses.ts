@@ -1,12 +1,17 @@
 /**
- * Stable outcomes for every recording artifact response.
+ * Shared response policy for the portal's same-origin read gateways.
  *
- * Processor status text, JSON error bodies, headers, storage paths, and
- * credentials are never forwarded. These codes are the whole contract the
- * browser view sees.
+ * The relay Sessions gateway and the processed-recording reader return the same
+ * hardened headers: every response is private, uncacheable, and same-origin,
+ * and upstream status text, bodies, headers, and credentials never cross this
+ * boundary. Only the stable error code reaches the browser.
+ *
+ * This module owns headers and response construction only. It does not know
+ * about relay routes, processor routes, credentials, or authorization.
  */
 
-export type RecordingErrorCode =
+/** Stable failure codes the read gateways may return to the browser. */
+export type ReadGatewayErrorCode =
   | 'invalid_request'
   | 'unauthenticated'
   | 'forbidden'
@@ -36,9 +41,9 @@ function hardenedHeaders(extra?: HeadersInit): Headers {
 }
 
 /** JSON error body contains only the stable code, never an upstream message. */
-export function recordingErrorResponse(
+export function readGatewayErrorResponse(
   status: number,
-  error: RecordingErrorCode,
+  error: string,
   extraHeaders?: HeadersInit,
 ): Response {
   const headers = hardenedHeaders(extraHeaders);
@@ -46,20 +51,24 @@ export function recordingErrorResponse(
   return new Response(JSON.stringify({ error }), { status, headers });
 }
 
-/** JSON success response for the normalized artifact DTO. */
-export function recordingJsonResponse(body: unknown): Response {
+/** JSON success response for a normalized read DTO. */
+export function readGatewayJsonResponse(body: unknown): Response {
   const headers = hardenedHeaders();
   headers.set('Content-Type', 'application/json; charset=utf-8');
   return new Response(JSON.stringify(body), { status: 200, headers });
 }
 
 /**
- * Binary frame response. The body streams from the processor, never buffered
- * or re-encoded by the gateway, and is always inline — never a download.
+ * Binary response with a fixed media type and disposition. The body streams
+ * from the upstream reader, never buffered or re-encoded by the gateway.
  */
-export function recordingFrameResponse(body: ReadableStream<Uint8Array>, index: number): Response {
+export function readGatewayBinaryResponse(
+  body: ReadableStream<Uint8Array>,
+  contentType: 'image/png' | 'application/zip',
+  disposition: string,
+): Response {
   const headers = hardenedHeaders();
-  headers.set('Content-Type', 'image/png');
-  headers.set('Content-Disposition', `inline; filename="frame-${index}.png"`);
+  headers.set('Content-Type', contentType);
+  headers.set('Content-Disposition', disposition);
   return new Response(body, { status: 200, headers });
 }

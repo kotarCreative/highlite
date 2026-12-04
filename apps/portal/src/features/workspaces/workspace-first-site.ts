@@ -193,7 +193,7 @@ export type FirstSiteRegistrationResult =
 const FIRST_SITE_WRITE_ATTEMPTS = 3;
 
 const WORKSPACE_CHANGED_MESSAGE =
-  'Your active workspace changed before setup finished. Open Admin → Sites from that workspace, or switch back and retry.';
+  'Your active workspace changed before setup finished. Open Sites, or switch back and retry.';
 
 async function readActiveOrganization(
   adapters: FirstSiteRegistrationAdapters,

@@ -207,7 +207,7 @@ export function WorkspaceSetupProvider({ children }: { children: ReactNode }) {
                 ok: false as const,
                 message:
                   mapped.code === 'workspace_changed'
-                    ? 'Your active workspace changed before the first site was registered. Open Admin → Sites from the workspace you are in, or switch back and retry.'
+                    ? 'Your active workspace changed before the first site was registered. Open Sites, or switch back and retry.'
                     : mapped.message,
                 retryable,
               };
@@ -388,7 +388,7 @@ function SetupFailure({ state }: { state: Extract<WorkspaceSetupState, { status:
               void openAdmin();
             }}
           >
-            Open Admin → Sites
+            Open Sites
             <ArrowRight aria-hidden="true" className="size-4" />
           </Button>
         </div>
@@ -437,7 +437,7 @@ function SetupSuccess({ state }: { state: Extract<WorkspaceSetupState, { status:
             void openAdmin();
           }}
         >
-          Open Admin → Sites
+          Open Sites
           <ArrowRight aria-hidden="true" className="size-4" />
         </Button>
       </CardContent>
@@ -458,15 +458,15 @@ export function WorkspaceFirstSiteSetup() {
 
   return (
     <div className="flex min-h-dvh flex-col bg-background">
-      <div className="mx-auto flex w-full max-w-6xl items-center px-4 py-5 sm:px-6">
+      <header className="portal-gutter flex min-h-16 w-full items-center border-b">
         <BrandWordmark />
-      </div>
+      </header>
 
-      <main className="flex flex-1 items-center justify-center px-4 pb-16 sm:px-6">
+      <main className="portal-gutter w-full flex-1 py-8 lg:py-10">
         <div className="w-full max-w-xl space-y-8">
-          <p className="text-sm font-medium tracking-[0.16em] text-muted-foreground uppercase">
+          <h1 className="font-serif text-3xl font-semibold tracking-tight sm:text-4xl">
             First workspace setup
-          </p>
+          </h1>
           {state.status === 'running' ? <SetupProgress state={state} /> : null}
           {state.status === 'failed' ? <SetupFailure state={state} /> : null}
           {state.status === 'success' ? <SetupSuccess state={state} /> : null}

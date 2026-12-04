@@ -1,10 +1,10 @@
 import { ConvexError } from 'convex/values';
 
-import type { RecordingErrorCode } from './errors';
+import type { ReadGatewayErrorCode } from '../../read-gateway/server/responses';
 
 export type RecordingAccessResult =
   | { ok: true }
-  | { ok: false; status: 401 | 403 | 404 | 503; error: RecordingErrorCode };
+  | { ok: false; status: 401 | 403 | 404 | 503; error: ReadGatewayErrorCode };
 
 /**
  * Interpret the Convex processed-recording guard without leaking its data.
@@ -17,7 +17,7 @@ export type RecordingAccessResult =
  * not belong to this workspace — all of which are the same opaque 404 so an ID
  * cannot be probed across tenants.
  */
-function authFailureCode(error: unknown): RecordingErrorCode {
+function authFailureCode(error: unknown): ReadGatewayErrorCode {
   if (error instanceof ConvexError) {
     const data = error.data as { code?: unknown } | undefined;
     if (data?.code === 'unauthenticated') return 'unauthenticated';

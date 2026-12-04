@@ -1,8 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-  createUploadDelivery,
-  EMBED_REVIEW_UPLOAD_COPY,
-  embedUploadDisclosure,
   EMBED_UPLOAD_TOKEN_MAX_LENGTH,
   isValidEmbedUploadToken,
   parseEmbedUploadEndpoint,
@@ -115,6 +112,12 @@ describe('readRequiredEmbedUploadConfig', () => {
         }),
       ),
     ).toEqual({ status: 'relay-configured' });
+    expect(readRequiredEmbedUploadConfig(scriptWith({ 'relay-endpoint': '' }))).toEqual({
+      status: 'relay-configured',
+    });
+    expect(readRequiredEmbedUploadConfig({ dataset: { highliteRelayToken: '' } })).toEqual({
+      status: 'relay-configured',
+    });
     expect(
       readRequiredEmbedUploadConfig(
         scriptWith({
@@ -161,52 +164,12 @@ describe('readRequiredEmbedUploadConfig', () => {
     ).toEqual({ status: 'invalid' });
   });
 
-  it('keeps the standalone upload reader backward-compatible', () => {
+  it('reads an unconfigured script without treating it as invalid', () => {
     expect(readEmbedUploadConfig({})).toEqual({ status: 'unconfigured' });
     expect(
       readEmbedUploadConfig(
         scriptWith({ 'upload-endpoint': valid.endpoint, 'upload-token': valid.token }),
       ),
     ).toEqual({ status: 'configured', upload: valid });
-  });
-});
-
-describe('createUploadDelivery', () => {
-  it('sends only through the required endpoint and accepts a queued result', async () => {
-    const uploadRaw = vi.fn(async () => ({ sessionId: 'queued-1', status: 'queued' as const }));
-    const signal = new AbortController().signal;
-    const extraFiles = { 'comments.txt': new Blob(['context']) };
-
-    const delivery = createUploadDelivery({ uploadRaw }, { ...valid, microphone: true });
-
-    expect(delivery.mode).toBe('upload');
-    expect(delivery.accepts).toBe('raw');
-    expect(delivery.requiresVideo).toBe(true);
-    expect(delivery.copy?.badge).toBe(EMBED_REVIEW_UPLOAD_COPY.badge);
-    await expect(delivery.send(extraFiles, signal)).resolves.toBeUndefined();
-    expect(uploadRaw).toHaveBeenCalledWith({
-      endpoint: valid.endpoint,
-      token: valid.token,
-      extraFiles,
-      signal,
-    });
-  });
-
-  it('discloses source video, interaction timing, and microphone state', () => {
-    expect(embedUploadDisclosure(true).join('\n')).toMatch(/source video/i);
-    expect(embedUploadDisclosure(true).join('\n')).toMatch(/Microphone audio/i);
-    expect(embedUploadDisclosure(true).join('\n')).toMatch(/interaction timing/i);
-    expect(embedUploadDisclosure(false).join('\n')).toMatch(/No microphone audio/i);
-    expect(embedUploadDisclosure(false).join('\n')).not.toMatch(/Microphone audio,/i);
-  });
-
-  it('propagates an upload failure without transforming it', async () => {
-    const uploadRaw = vi.fn(async () => {
-      throw new Error('network unavailable');
-    });
-    const signal = new AbortController().signal;
-    await expect(
-      createUploadDelivery({ uploadRaw }, { ...valid, microphone: false }).send(undefined, signal),
-    ).rejects.toThrow('network unavailable');
   });
 });

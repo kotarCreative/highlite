@@ -1,3 +1,8 @@
+import {
+  decodePathSegment,
+  isSameOriginRequest,
+  parseWorkspaceAssertion,
+} from '../../read-gateway/server/admission';
 import { parseFrameNumber, parseSessionId } from '../session-contract';
 import type { SessionErrorCode } from './errors';
 
@@ -16,27 +21,6 @@ export type SessionAdmission =
       headers?: Record<string, string>;
     };
 
-const MAX_WORKSPACE_CHARS = 191;
-const WORKSPACE_PATTERN = /^[A-Za-z0-9_-]{1,191}$/;
-
-function decodeSegment(segment: string): string | null {
-  try {
-    const decoded = decodeURIComponent(segment);
-    if (
-      decoded.length === 0 ||
-      decoded.includes('/') ||
-      decoded.includes('\\') ||
-      decoded.includes('..') ||
-      decoded.includes('\u0000')
-    ) {
-      return null;
-    }
-    return decoded;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Map the exact `/api/sessions` paths. The route files are thin, but the
  * gateway still parses the path itself so an unexpected rewrite cannot turn a
@@ -50,7 +34,7 @@ export function parseSessionResource(pathname: string): SessionResource | null {
 
   const idSegment = parts[3];
   if (!idSegment) return null;
-  const sessionId = parseSessionId(decodeSegment(idSegment));
+  const sessionId = parseSessionId(decodePathSegment(idSegment));
   if (!sessionId) return null;
 
   if (parts.length === 4) return { kind: 'detail', sessionId };
@@ -61,30 +45,13 @@ export function parseSessionResource(pathname: string): SessionResource | null {
 
   if (parts.length === 6 && parts[4] === 'frames') {
     const frameSegment = parts[5];
-    const decodedFrame = frameSegment ? decodeSegment(frameSegment) : null;
+    const decodedFrame = frameSegment ? decodePathSegment(frameSegment) : null;
     const frame = parseFrameNumber(decodedFrame);
     if (!frame) return null;
     return { kind: 'frame', sessionId, frame };
   }
 
   return null;
-}
-
-/**
- * Same-origin GET admission. Cross-origin browser reads are rejected even
- * though the session cookie is first-party: this route is not CORS-enabled and
- * must never become a cross-site session oracle. Direct top-level navigation
- * (no Origin, `Sec-Fetch-Site: none`) remains usable for frame/bundle links.
- */
-function isSameOriginRequest(request: Request, requestOrigin: string): boolean {
-  const origin = request.headers.get('origin');
-  if (origin !== null) {
-    if (origin === 'null') return false;
-    return origin === requestOrigin;
-  }
-
-  const fetchSite = request.headers.get('sec-fetch-site')?.toLowerCase();
-  return fetchSite === undefined || fetchSite === 'same-origin' || fetchSite === 'none';
 }
 
 export function admitSessionRequest(request: Request): SessionAdmission {
@@ -111,18 +78,8 @@ export function admitSessionRequest(request: Request): SessionAdmission {
     return { ok: false, status: 403, error: 'forbidden' };
   }
 
-  let workspace: string | null = null;
-  for (const key of url.searchParams.keys()) {
-    if (key !== 'workspace') return { ok: false, status: 400, error: 'invalid_request' };
-  }
-  const workspaceValues = url.searchParams.getAll('workspace');
-  if (workspaceValues.length !== 1) {
-    return { ok: false, status: 400, error: 'invalid_request' };
-  }
-  workspace = workspaceValues[0]?.trim() ?? '';
-  if (!workspace || workspace.length > MAX_WORKSPACE_CHARS || !WORKSPACE_PATTERN.test(workspace)) {
-    return { ok: false, status: 400, error: 'invalid_request' };
-  }
+  const workspace = parseWorkspaceAssertion(url);
+  if (!workspace) return { ok: false, status: 400, error: 'invalid_request' };
 
   return { ok: true, resource, workspace };
 }

@@ -252,6 +252,11 @@ pub struct HighliteManifest {
     pub artifacts: Artifacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_offset_ms: Option<u64>,
+    /// Where the playback video starts on the session clock. Continuously
+    /// recorded source video can begin after narration and interaction timing,
+    /// so exports must carry this offset instead of assuming time zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_offset_ms: Option<u64>,
     pub capture_warnings: Vec<String>,
 }
 

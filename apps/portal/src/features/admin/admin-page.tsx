@@ -73,7 +73,7 @@ export function AdminPage({ expectedOrgId, workspaceName, isAdmin }: AdminPagePr
       <PageHeading
         eyebrow={workspaceName}
         title="Sites"
-        description="Register the exact origins that load the recorder. Each site gets a publishable key and an install snippet."
+        description="Register a site and copy its install snippet to add the recorder."
       />
 
       <SiteConfiguration expectedOrgId={expectedOrgId} isAdmin={true} />

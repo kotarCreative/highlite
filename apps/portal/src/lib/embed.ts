@@ -35,7 +35,6 @@ export {
 
 /** The portal embed runtime. It records raw source and uploads only on Stop & upload. */
 export const EMBED_SCRIPT_PATH = '/embed/v2.js';
-export const EMBED_COMPILER_WASM_PATH = '/embed/compiler-v2.wasm';
 export const EMBED_CONFIG_PATH = '/api/embed-config';
 export const EMBED_MICROPHONE_ATTRIBUTE = 'data-highlite-microphone';
 

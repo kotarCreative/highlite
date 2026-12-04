@@ -709,7 +709,7 @@ pub fn to_scrawl_bundle(
         keyframes,
         contact_sheet: "contact-sheet.png".to_owned(),
         video: manifest.artifacts.video.clone(),
-        video_offset_ms: None,
+        video_offset_ms: manifest.video_offset_ms,
         audio: manifest.artifacts.audio.clone(),
         source: Some("browser".to_owned()),
         context: None,

@@ -1,8 +1,8 @@
 /**
- * Small observable status value shared by the v2 embed's on-device compiler
- * processor and its review overlay. It is deliberately framework-free: the SDK
- * processor writes the status, the embed UI subscribes, and tests can inspect
- * it directly.
+ * Small observable status value used by the v2 on-device compiler processor
+ * that the standalone transcript fixture exercises. It is deliberately
+ * framework-free: the SDK processor writes the status and tests can inspect it
+ * directly.
  */
 
 export type EmbedCompilePhase =

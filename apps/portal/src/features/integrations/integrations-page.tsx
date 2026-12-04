@@ -24,6 +24,10 @@ import type {
 } from '@/features/integrations/types';
 import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
 
+function focusConnectionSettings(panel: HTMLElement | null) {
+  panel?.focus();
+}
+
 interface EditorState {
   provider: IntegrationProvider;
   connection: IntegrationConnection | null;
@@ -145,14 +149,14 @@ function ProviderCatalog({
     {
       id: 'model-providers',
       title: 'Model providers',
-      description: 'OpenAI or Anthropic.',
+      description: 'Choose the AI model your automation runs on.',
       providers: modelProviders,
       empty: null,
     },
     {
       id: 'mcp-tools',
       title: 'MCP tools',
-      description: 'Add a server by URL and token.',
+      description: 'Connect a server to give automations access to its tools.',
       providers: mcpProviders,
       empty: 'No MCP servers yet.',
     },
@@ -189,7 +193,7 @@ function ProviderCatalog({
             <p className="mt-1 text-sm text-muted-foreground">{group.description}</p>
           </div>
           {group.providers.length > 0 ? (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))]">
               {group.providers.map((provider) => (
                 <ProviderCard
                   key={provider.id}
@@ -312,7 +316,11 @@ function IntegrationsPanelBody({
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:items-start">
+    <div
+      className={
+        editor ? 'grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]' : ''
+      }
+    >
       <div className="min-w-0 space-y-8">
         {!overview.secretStorageConfigured ? (
           <Alert variant="destructive">
@@ -356,7 +364,7 @@ function IntegrationsPanelBody({
               }
             />
           ) : (
-            <div className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))]">
               {overview.connections.map((connection) => {
                 const provider = providerFor(connection);
                 if (!provider) return null;
@@ -393,8 +401,13 @@ function IntegrationsPanelBody({
         />
       </div>
 
-      <aside className="min-w-0 lg:sticky lg:top-24">
-        {editor ? (
+      {editor ? (
+        <aside
+          className="min-w-0 scroll-mt-36 lg:sticky lg:top-24"
+          aria-label="Connection settings"
+          tabIndex={-1}
+          ref={focusConnectionSettings}
+        >
           <ConnectionForm
             key={`${editor.provider.id}-${editor.connection?._id ?? 'new'}`}
             provider={editor.provider}
@@ -403,17 +416,8 @@ function IntegrationsPanelBody({
             onSave={handleSave}
             onCancel={() => setEditor(null)}
           />
-        ) : (
-          <Card className="gap-4" id="integration-help">
-            <CardHeader className="gap-2">
-              <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
-                <Plug aria-hidden="true" className="size-5" />
-              </div>
-              <CardTitle className="font-serif text-xl">How connections work</CardTitle>
-            </CardHeader>
-          </Card>
-        )}
-      </aside>
+        </aside>
+      ) : null}
     </div>
   );
 }
@@ -453,18 +457,16 @@ export function IntegrationsPage({
   workspaceName: string;
   isAdmin: boolean;
 }) {
+  if (!isAdmin) return <IntegrationsAccessDenied workspaceName={workspaceName} />;
+
   return (
     <div className="space-y-6">
       <PageHeading
         eyebrow={workspaceName}
         title="Integrations"
-        description="Model providers and MCP tools."
+        description="Connect AI models and MCP tools for your workspace automations."
       />
-      {isAdmin ? (
-        <IntegrationsPanel key={expectedOrgId} expectedOrgId={expectedOrgId} />
-      ) : (
-        <IntegrationsAccessDenied workspaceName={workspaceName} />
-      )}
+      <IntegrationsPanel key={expectedOrgId} expectedOrgId={expectedOrgId} />
     </div>
   );
 }

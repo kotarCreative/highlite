@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import sharedArtifactJson from '../../tests/fixtures/recording-artifact.json?raw';
 import {
   isRecordingFrameIndex,
   parseRecordingArtifact,
@@ -11,6 +12,21 @@ import {
 } from './recordingContract';
 
 const CAP_ID = `cap_${'a'.repeat(24)}`;
+
+interface SharedArtifactFrame {
+  index: number;
+  timestampMs: number;
+  caption: string;
+  transcript: string;
+  path: string;
+}
+
+const SHARED_ARTIFACT = JSON.parse(sharedArtifactJson) as {
+  sessionId: string;
+  expiresAt: number;
+  transcriptAvailable: boolean;
+  frames: SharedArtifactFrame[];
+};
 
 const ARTIFACT = {
   frames: [
@@ -137,6 +153,49 @@ describe('artifact payload parsing', () => {
     ['null root', null],
   ])('rejects %s', (_label, value) => {
     expect(parseRecordingArtifact(value)).toBeNull();
+  });
+});
+
+describe('shared processor artifact fixture', () => {
+  it('accepts the 24-frame producer boundary and drops internal fields', () => {
+    const parsed = parseRecordingArtifact(SHARED_ARTIFACT);
+
+    expect(parsed).not.toBeNull();
+    expect(parsed?.frames).toHaveLength(RECORDINGS_MAX_FRAMES);
+    expect(parsed?.frames[RECORDINGS_MAX_FRAMES - 1]).toEqual({
+      index: RECORDINGS_MAX_FRAMES,
+      timestampMs: 36_000,
+      caption: 'Done',
+      transcript: '',
+    });
+    expect(JSON.stringify(parsed)).not.toContain('frames/frame-');
+  });
+
+  it('rejects a 25th frame before rendering any of the artifact', () => {
+    const extra: SharedArtifactFrame = {
+      index: RECORDINGS_MAX_FRAMES + 1,
+      timestampMs: 37_500,
+      caption: 'Overflow',
+      transcript: '',
+      path: 'frames/frame-25.png',
+    };
+
+    expect(
+      parseRecordingArtifact({
+        ...SHARED_ARTIFACT,
+        frames: [...SHARED_ARTIFACT.frames, extra],
+      }),
+    ).toBeNull();
+  });
+
+  it('rejects an out-of-range 25th index even with 24 frames', () => {
+    const frames = SHARED_ARTIFACT.frames.slice(0, RECORDINGS_MAX_FRAMES - 1);
+    expect(
+      parseRecordingArtifact({
+        ...SHARED_ARTIFACT,
+        frames: [...frames, { ...SHARED_ARTIFACT.frames[RECORDINGS_MAX_FRAMES - 1], index: 25 }],
+      }),
+    ).toBeNull();
   });
 });
 

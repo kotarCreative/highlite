@@ -594,62 +594,64 @@ function AutomationEditor({
       >
         <FixedTrigger />
 
-        <Card className="gap-4">
-          <CardHeader className="gap-2">
-            <h2 id="automation-prompt-heading" className="font-serif text-xl font-semibold">
-              Prompt
-            </h2>
-            <CardDescription id="automation-prompt-description">
-              Captions and narration only.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Label htmlFor="automation-prompt" className="sr-only">
-              Automation prompt
-            </Label>
-            <Textarea
-              id="automation-prompt"
-              value={prompt}
-              rows={6}
-              maxLength={MAX_AUTOMATION_PROMPT}
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
+          <Card className="gap-4">
+            <CardHeader className="gap-2">
+              <h2 id="automation-prompt-heading" className="font-serif text-xl font-semibold">
+                Prompt
+              </h2>
+              <CardDescription id="automation-prompt-description">
+                The model sees captions and narration, not screenshots or audio.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Label htmlFor="automation-prompt" className="sr-only">
+                Automation prompt
+              </Label>
+              <Textarea
+                id="automation-prompt"
+                value={prompt}
+                rows={9}
+                maxLength={MAX_AUTOMATION_PROMPT}
+                disabled={pending !== null}
+                onChange={(event) => {
+                  setPrompt(event.target.value);
+                  setError(null);
+                }}
+                aria-labelledby="automation-prompt-heading"
+                aria-describedby="automation-prompt-description"
+                placeholder="Describe what the AI should produce from each processed session."
+              />
+              {!promptReady ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Enter a prompt before saving this automation.
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          <div className="grid min-w-0 gap-5">
+            <AiConnectionPicker
+              connections={integrations.connections}
+              providers={integrations.providers}
+              modelId={modelId}
               disabled={pending !== null}
-              onChange={(event) => {
-                setPrompt(event.target.value);
+              onChange={(id) => {
+                setModelId(id);
                 setError(null);
               }}
-              aria-labelledby="automation-prompt-heading"
-              aria-describedby="automation-prompt-description"
-              placeholder="Describe what the AI should produce from each processed session."
             />
-            {!promptReady ? (
-              <p className="mt-2 text-xs text-muted-foreground">
-                Enter a prompt before saving this automation.
-              </p>
-            ) : null}
-          </CardContent>
-        </Card>
-
-        <div className="grid items-start gap-5 lg:grid-cols-2">
-          <AiConnectionPicker
-            connections={integrations.connections}
-            providers={integrations.providers}
-            modelId={modelId}
-            disabled={pending !== null}
-            onChange={(id) => {
-              setModelId(id);
-              setError(null);
-            }}
-          />
-          <McpToolList
-            connections={integrations.connections}
-            providers={integrations.providers}
-            toolIds={toolIds}
-            disabled={pending !== null}
-            onChange={(ids) => {
-              setToolIds(ids);
-              setError(null);
-            }}
-          />
+            <McpToolList
+              connections={integrations.connections}
+              providers={integrations.providers}
+              toolIds={toolIds}
+              disabled={pending !== null}
+              onChange={(ids) => {
+                setToolIds(ids);
+                setError(null);
+              }}
+            />
+          </div>
         </div>
 
         <Card className="gap-4">
@@ -660,7 +662,9 @@ function AutomationEditor({
                 {activation.label}
               </Badge>
             </div>
-            <CardDescription>Save keeps a draft; enable runs it.</CardDescription>
+            <CardDescription>
+              Saving a draft doesn’t change what runs. Enable it when you’re ready.
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             {!overview.configured ? (

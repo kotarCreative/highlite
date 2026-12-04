@@ -110,8 +110,8 @@ explicit scope change.
 The current portal embed sends a **raw source** ZIP to the portal's Convex deployment. It is
 the only portal embed flow: explicit recording start, **Stop & upload**, Convex upload,
 transient queued source. The earlier local-compile/relay plan is **superseded** for the portal
-embed and must not be recommended or configured. The code in this repository still contains
-the earlier path; treat that as migration debt, not as a supported alternate mode.
+embed and must not be recommended or configured. The portal review and relay Send code was
+removed; the separate standalone browser compiler remains.
 
 - **Mandatory feature configuration.** The snippet must carry
   `data-highlite-upload-endpoint="https://<deployment>.convex.site/api/capture-upload"` and
@@ -420,15 +420,17 @@ pnpm --filter @highlite/portal exec convex dev
 
 `preview` and `start` both run `vite preview`; neither is a production server.
 
-A working v2 browser compiler needs the Rust `wasm32-unknown-unknown` target:
+The standalone browser compiler asset needs the Rust `wasm32-unknown-unknown` target.
+The current raw-upload `/embed/v2.js` does not use it:
 
 ```sh
 rustup target add wasm32-unknown-unknown
 ```
 
 Use the distribution's equivalent standard-library package when Rust is package-managed.
-`build`, `embed:build`, `embed:verify`, and `deploy:dry-run` need the target; `dev` warns and
-can start with JS only, but v2 cannot compile. `typecheck`, `test`, `check`, and root
+`build`, `embed:build`, and `deploy:dry-run` package the standalone asset and need the
+target by default. `dev` warns and can serve the current embed with JS only.
+`embed:verify` needs the target. `typecheck`, `test`, `check`, and root
 `pnpm check` must not build the WASM and must not require the target. Keep any real-WASM
 parity test opt-in; `pnpm --filter @highlite/portal embed:verify` is the opt-in
 compile-and-render check.
@@ -482,12 +484,11 @@ of them runs `deploy:dry-run` or `cf-typegen`. Never print `.env.local`, secret 
 - `src/embed-v2.ts` is the only portal browser entry and shares
   `src/lib/embed-runtime.ts` with the runtime helpers. The current contract continues from an
   explicit, permission-backed recording start to **Stop & upload**, which ends capture and
-  uploads the raw source once. The existing v2 processor, status store, worker source, archive
-  mapping, compiled review, local save/discard, and relay Send modules
-  (`src/lib/embed-compiler.ts`, `embed-compile-status.ts`, `embed-worker-source.ts`,
-  `embed-review.ts`) belong to the **superseded portal embed plan**; they must not be offered
-  as an alternate portal mode. Do not add a browser compiler or a separate Send/review control
-  to the current upload path.
+  uploads the raw source once. The browser compiler adapter (`src/lib/embed-compiler.ts`,
+  `embed-compile-status.ts`, and `embed-worker-source.ts`) remains for standalone compiler
+  verification and fixture tooling. The superseded portal review and relay Send modules
+  have been removed. Do not add a browser compiler or a separate Send/review control to the
+  current upload path.
 - Relay delivery is **legacy/separate** and outside the portal embed. It remains for
   standalone SDK, desktop/native, and manual raw clients on the relay's `/v2/sessions` and
   `/v1/sessions` routes as documented by the relay. Do not add relay endpoints or tokens to
@@ -867,15 +868,10 @@ Rules:
   label a raw capture or ZIP as compiled, and never fall back silently to another runtime,
   JavaScript compilation, or a remote compiler. The current portal embed uploads raw source
   and makes no compiled claim.
-- The SDK (and the superseded review overlay, where used by the legacy/standalone plan)
-  inject inline shadow DOM styles. Use an appropriate
-  `style-src` strategy (hashes or a scoped policy) that covers both, not broadly recommended
-  `unsafe-inline`. A hash-based policy pins exact stylesheet bytes, including the review
-  overlay's general comments textarea styles, so a site that pins hashes must recompute them
-  from the updated runtime styles on upgrade; this adds no new directive and no literal hash
-  here. Nonce-only hosts must put the nonce on the embed script tag; the generated
-  snippet does not provide one. A nonce does not replace `'wasm-unsafe-eval'` or
-  `worker-src blob:`.
+- The SDK injects inline Shadow DOM styles. Use an appropriate `style-src` strategy such
+  as hashes or a scoped policy, not broadly recommended `unsafe-inline`. A hash-based
+  policy pins exact stylesheet bytes. Nonce-only hosts must put the nonce on the embed
+  script tag; the generated snippet does not provide one.
 
 ## Generated and managed files
 
@@ -938,17 +934,10 @@ or generated guidelines.
   against a simulated capture stream and a mock upload edge. These are bounded checks, not a
   hosted end-to-end deployment or production
   validation; do not claim more than that.
-- **Superseded portal embed plan tests:** the v2 browser compiler and local-compile review
-  tests (`createEmbedReviewSession`, compile-gated opening, marker-driven raw fallback,
-  compiled/raw filenames, local save, failed ZIP retry) remain coverage for the old plan or
-  standalone work, not acceptance tests for the portal embed. Do not use them to justify a
-  portal embed compile/local mode. The portal has no v1 runtime regression: that entry, its
-  raw downloader, and their tests are retired.
-- **Legacy/separate relay tests:** keep relay delivery coverage with a fake relay/fetch for
-  standalone/legacy clients: endpoint/token checks, compiled-only Send, no upload on stop,
-  visible failure with no automatic retry or downgrade, no read link, and the ingest response
-  treated as `{ sessionId, status: 'ready' }`. Assert the current portal embed never carries
-  relay attributes and never calls the relay. The relay's own tests cover verbatim storage,
+- **Standalone compiler tests:** keep the browser compiler coverage separate from portal
+  upload acceptance tests. The superseded review/Send and v1 browser runtime are retired.
+- **Legacy/separate relay tests:** assert the current portal embed rejects relay attributes
+  and never calls the relay. The relay's own tests cover verbatim storage,
   distinct-token v2 read authorization, and v1 isolation; portal tests do not prove relay
   behavior or an end-to-end browser deployment.
 - **Legacy/separate Sessions gateway:** keep its existing route-interface coverage. Do not

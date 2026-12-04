@@ -184,9 +184,11 @@ describe('SDK relay upload', () => {
         'Content-Type': 'application/zip',
         Authorization: 'Bearer ingest-token',
       });
+      expect(init.mode).toBe('cors');
       expect(init.credentials).toBe('omit');
       expect(init.redirect).toBe('error');
       expect(init.cache).toBe('no-store');
+      expect(init.referrerPolicy).toBeUndefined();
 
       const archive = await readArchive(init.body as Blob);
       expect([...archive.keys()].sort()).toEqual([

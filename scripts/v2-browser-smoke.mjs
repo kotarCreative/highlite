@@ -263,13 +263,20 @@ const uploadState = {
   holdResponse: null,
 };
 
+const uploadRequestHeaders = [
+  'Authorization',
+  'Content-Type',
+  'X-Highlite-Upload-Id',
+  'X-Highlite-Session-Metadata',
+  'X-Highlite-Workflow-Disclosure',
+];
+
 function corsHeaders(origin) {
   if (origin !== portalBase) return {};
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers':
-      'Authorization, Content-Type, X-Highlite-Upload-Id, X-Highlite-Session-Metadata',
+    'Access-Control-Allow-Headers': uploadRequestHeaders.join(', '),
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   };
@@ -334,6 +341,7 @@ const upload = createServer(async (request, response) => {
     metadataHeader: request.headers['x-highlite-session-metadata'] ?? null,
     origin,
     uploadId,
+    workflowDisclosure: request.headers['x-highlite-workflow-disclosure'],
   });
   await uploadState.holdResponse;
   if (uploadState.failuresRemaining > 0) {
@@ -369,8 +377,7 @@ async function assertUploadCorsContract() {
     headers: {
       Origin: portalBase,
       'Access-Control-Request-Method': 'POST',
-      'Access-Control-Request-Headers':
-        'authorization,content-type,x-highlite-upload-id,x-highlite-session-metadata',
+      'Access-Control-Request-Headers': uploadRequestHeaders.join(',').toLowerCase(),
     },
   });
   assert.equal(preflight.status, 204);
@@ -378,7 +385,7 @@ async function assertUploadCorsContract() {
   assert.equal(preflight.headers.get('access-control-allow-methods'), 'POST, OPTIONS');
   assert.equal(
     preflight.headers.get('access-control-allow-headers'),
-    'Authorization, Content-Type, X-Highlite-Upload-Id, X-Highlite-Session-Metadata',
+    uploadRequestHeaders.join(', '),
   );
   assert.equal(preflight.headers.get('access-control-max-age'), '600');
   assert.equal(preflight.headers.get('vary'), 'Origin');
@@ -811,6 +818,7 @@ try {
 
   const uploaded = uploadState.posts[0];
   assert.equal(uploaded.authorization, `Bearer ${uploadToken}`);
+  assert.equal(uploaded.workflowDisclosure, '2');
   assert.equal(uploaded.cookie, undefined, 'The browser upload must not carry cookies.');
   assert.equal(uploaded.origin, portalBase);
   assert.match(uploaded.contentType, /application\/zip/i);

@@ -7,8 +7,9 @@ production environment**; the staging sequence is optional and is not the only s
 Use it only when a separate staging environment is explicitly useful.
 
 For the actual deployed Worker, Convex deployment, and Homebox service, start with the
-[production deployment record](../deploy/production/README.md). Use this guide for generic
-procedures and optional staging, not as inventory of live hosts.
+[production deployment record](../deploy/production/README.md). For a portal-only release,
+use the [production Worker release script](../deploy/production/README.md#release-the-portal-worker).
+Use this guide for generic procedures and optional staging, not as inventory of live hosts.
 
 This document does not create or update any deployment. An existing development deployment,
 if one exists, is outside this runbook; do not copy its origins, tokens, or other public
@@ -122,7 +123,8 @@ CLIs in this repository at the time of writing: Wrangler 4.168.0, Convex 1.51.0,
 workspace relay CLI. Re-check `--help` after an upgrade.
 
 - Node.js 22.12 or newer, pnpm 12, and a Rust toolchain.
-- The `wasm32-unknown-unknown` Rust target for a working v2 browser compiler.
+- The `wasm32-unknown-unknown` Rust target to package the separate standalone compiler asset
+  in the Worker build. The current raw-upload `/embed/v2.js` never loads it.
 - A Cloudflare account with Workers access and a DNS/TLS plan for the relay host.
 - A Convex account and a production deployment; add a separate staging deployment only if you
   use the optional staging example.
@@ -143,8 +145,9 @@ pnpm --filter @highlite/portal deploy:dry-run
 
 `pnpm check` is the repository gate. `deploy:dry-run` builds the portal and runs
 `wrangler deploy --dry-run` with output under `.wrangler/dry-run`; it does not publish. It
-needs the WASM target. Record the commit SHA that produced the binary and Worker build; use
-that same SHA for the production build, and for the optional staging example if you use it.
+needs the WASM target for packaging, not for the raw-upload feature. Record the commit SHA
+that produced the binary and Worker build; use that same SHA for the production build and
+for the optional staging example if you use it.
 
 ## 1. Optional staging example: prepare the relay host
 
@@ -640,7 +643,6 @@ Local preflight:
 
 ```sh
 pnpm --filter @highlite/portal embed:build
-node scripts/v2-browser-smoke.mjs
 rm -f /tmp/highlite-v2-transcript-staging.zip
 node scripts/v2-transcript-fixture.mjs /tmp/highlite-v2-transcript-staging.zip
 sha256sum /tmp/highlite-v2-transcript-staging.zip
@@ -650,11 +652,8 @@ The fixture script writes with exclusive-create semantics, so it refuses to sile
 replace an existing file. Remove the previous ZIP (as above) or choose a new path when
 rerunning this check.
 
-`scripts/v2-browser-smoke.mjs` is a loopback mock-portal/mock-relay smoke for the
-**legacy/standalone** plan. It checks the documented CSP, that the compiler loads only after
-stop, that nothing uploads before Send, that a raw fallback never offers Send, and that one
-explicit Send makes exactly one `/v2/sessions` POST. It does not contact staging and is not
-the current portal embed contract.
+Use `pnpm --filter @highlite/portal embed:verify` for standalone WASM parity. The current
+`scripts/v2-browser-smoke.mjs` tests the raw-upload embed, not standalone relay delivery.
 
 Upload the generated pre-transcribed ZIP to the **staging** relay as an operator-assisted
 check of transcript preservation and the legacy Sessions view. This is not the current portal
@@ -712,6 +711,13 @@ contract check. Prefer a **local** Convex deployment and a loopback test page; k
 inside that local data directory and do not point the test at staging or production. If the
 route is unavailable in the local build, record the check as **not run** rather than simulating
 a pass.
+
+For the mocked browser smoke, build the raw-upload entry and run the loopback script:
+
+```sh
+node apps/portal/scripts/build-embed.mjs --skip-wasm
+node scripts/v2-browser-smoke.mjs
+```
 
 Use synthetic, short capture content only. Leave microphone off unless the existing
 `data-highlite-microphone="true"` opt-in is part of the test. Frames, interaction timing, any

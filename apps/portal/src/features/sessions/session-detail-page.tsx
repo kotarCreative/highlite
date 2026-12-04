@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router';
 import { ArrowLeft, Download } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { PageHeading } from '@/components/portal/page-heading';
 import { Skeleton } from '@/components/ui/skeleton';
 import { sessionBundleUrl, type SessionDetail } from '@/features/sessions/session-contract';
 import {
@@ -14,7 +15,6 @@ import {
 import { SessionFrameStrip } from '@/features/sessions/session-frames';
 import { SessionCommentsCard, SessionSummaryCard } from '@/features/sessions/session-notes';
 import { SessionsErrorNotice } from '@/features/sessions/sessions-notice';
-import { SessionsHeading } from '@/features/sessions/sessions-heading';
 import { useSessionDetail } from '@/features/sessions/use-sessions';
 
 function BackToSessions() {
@@ -40,14 +40,14 @@ function SessionDetailView({ session, orgId }: { session: SessionDetail; orgId: 
     <div className="space-y-6">
       <BackToSessions />
 
-      <SessionsHeading
+      <PageHeading
         title={sessionDisplayTitle(session)}
         description={
-          <>
-            <span className="block">{formatSessionDate(session.receivedAtMs)}</span>
-            {host ? <span className="block">Captured from {host}</span> : null}
-            <span className="block">{timing}</span>
-          </>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            <span>{formatSessionDate(session.receivedAtMs)}</span>
+            {host ? <span>{host}</span> : null}
+            <span>{timing}</span>
+          </div>
         }
         actions={
           <Button asChild>
@@ -80,8 +80,10 @@ function SessionDetailView({ session, orgId }: { session: SessionDetail; orgId: 
         />
       </section>
 
-      <SessionCommentsCard comments={session.comments} />
-      <SessionSummaryCard summary={session.summary} />
+      <div className="grid items-start gap-5 lg:grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))]">
+        <SessionCommentsCard comments={session.comments} />
+        <SessionSummaryCard summary={session.summary} />
+      </div>
     </div>
   );
 }

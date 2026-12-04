@@ -3,6 +3,7 @@ pub mod bundle;
 pub mod compiler;
 pub mod cues;
 pub mod model;
+pub mod narration;
 pub mod render;
 pub mod report;
 pub mod sanitize;
@@ -17,6 +18,7 @@ pub use compiler::{
 };
 pub use cues::{SpeechCue, detect_speech_cues};
 pub use model::*;
+pub use narration::{NarrationAudioError, NarrationJob, prepare_narration};
 pub use render::{
     RenderError, RenderedFrame, SheetFrame, render_contact_sheet, render_frame, render_frame_png,
     save_png,

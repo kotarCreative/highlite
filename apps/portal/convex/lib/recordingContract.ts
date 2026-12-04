@@ -19,9 +19,11 @@
 export const RECORDINGS_API_PATH = '/api/recordings';
 
 /**
- * The canonical compiler caps selected keyframes at 24, so a processor result
- * can never legitimately exceed that. Frame indexes are one-based, matching
- * the compiler's frame numbering and the processor artifact contract.
+ * The canonical compiler caps selected keyframes at 24 and the capture
+ * processor enforces the same cap when it publishes or reuses an artifact, so
+ * a processor result can never legitimately exceed that. Frame indexes are
+ * one-based, matching the compiler's frame numbering and the processor
+ * artifact contract.
  */
 export const RECORDINGS_MAX_FRAMES = 24;
 

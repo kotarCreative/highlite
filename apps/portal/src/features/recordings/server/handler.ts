@@ -1,13 +1,17 @@
 import { checkRecordingAccess } from './access';
 import { admitRecordingRequest } from './admission';
-import { parseRecordingArtifactConfig } from '../../../../convex/lib/recordingArtifactConfig';
+import { parseRecordingViewerConfig } from './config';
+import {
+  readGatewayBinaryResponse,
+  readGatewayErrorResponse,
+  readGatewayJsonResponse,
+} from '../../read-gateway/server/responses';
 import {
   readRecordingArtifact,
   readRecordingFrame,
   type RecordingFailureKind,
   type RecordingFetch,
 } from '../../../../convex/lib/recordingArtifacts';
-import { recordingErrorResponse, recordingFrameResponse, recordingJsonResponse } from './errors';
 
 /**
  * Server-only gateway for processed portal recordings.
@@ -41,8 +45,8 @@ export interface RecordingViewerDeps {
 
 function artifactFailure(kind: RecordingFailureKind): Response {
   return kind === 'not_found'
-    ? recordingErrorResponse(404, 'not_found')
-    : recordingErrorResponse(503, 'unavailable');
+    ? readGatewayErrorResponse(404, 'not_found')
+    : readGatewayErrorResponse(503, 'unavailable');
 }
 
 export async function handleRecordingRequest(
@@ -51,21 +55,21 @@ export async function handleRecordingRequest(
 ): Promise<Response> {
   const admission = admitRecordingRequest(request);
   if (!admission.ok) {
-    return recordingErrorResponse(admission.status, admission.error, admission.headers);
+    return readGatewayErrorResponse(admission.status, admission.error, admission.headers);
   }
 
-  const config = parseRecordingArtifactConfig(deps.env);
-  if (!config) return recordingErrorResponse(503, 'unavailable');
+  const config = parseRecordingViewerConfig(deps.env);
+  if (!config) return readGatewayErrorResponse(503, 'unavailable');
 
   // The browser value is an assertion against the one pinned workspace, never
   // a tenant selector. Compare before any auth or processor I/O.
   if (admission.workspace !== config.orgId) {
-    return recordingErrorResponse(403, 'forbidden');
+    return readGatewayErrorResponse(403, 'forbidden');
   }
 
   const { resource } = admission;
   const access = await checkRecordingAccess(deps.checkAccess, config.orgId, resource.sessionId);
-  if (!access.ok) return recordingErrorResponse(access.status, access.error);
+  if (!access.ok) return readGatewayErrorResponse(access.status, access.error);
 
   switch (resource.kind) {
     case 'detail': {
@@ -76,7 +80,7 @@ export async function handleRecordingRequest(
         deps.detailTimeoutMs,
       );
       if (!result.ok) return artifactFailure(result.kind);
-      return recordingJsonResponse(result.value);
+      return readGatewayJsonResponse(result.value);
     }
     case 'frame': {
       const result = await readRecordingFrame(
@@ -87,7 +91,11 @@ export async function handleRecordingRequest(
         deps.frameTimeoutMs,
       );
       if (!result.ok) return artifactFailure(result.kind);
-      return recordingFrameResponse(result.value.body, resource.index);
+      return readGatewayBinaryResponse(
+        result.value.body,
+        'image/png',
+        `inline; filename="frame-${resource.index}.png"`,
+      );
     }
   }
 }

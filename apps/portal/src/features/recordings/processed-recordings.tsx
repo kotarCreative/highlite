@@ -118,7 +118,7 @@ function ProcessedRecordingRow({ recording }: { recording: ProcessedRecording })
       <Link
         to="/sessions/recordings/$sessionId"
         params={{ sessionId: recording.sessionId }}
-        className="group block rounded-xl border border-border bg-card p-4 shadow-sm transition-colors hover:border-foreground/25 hover:bg-accent/40 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none sm:p-5"
+        className="group block h-full rounded-xl border border-border bg-card p-4 shadow-sm transition-colors hover:border-foreground/25 hover:bg-accent/40 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none sm:p-5"
       >
         <RecordingRowContent recording={recording} />
       </Link>
@@ -132,7 +132,7 @@ export function ProcessedRecordingsList({
   recordings: readonly ProcessedRecording[];
 }) {
   return (
-    <ul className="space-y-2">
+    <ul className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
       {recordings.map((recording) => (
         <ProcessedRecordingRow key={recording.sessionId} recording={recording} />
       ))}
@@ -165,9 +165,7 @@ export function ProcessedRecordingsSection({
           Processed recordings
         </h2>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          Selected frames and associated narration from raw sources processed for this workspace.
-          Raw sources, audio, and full bundles aren’t offered here, and these recordings are
-          separate from relay sessions.
+          Open a recording to review its selected frames and narration.
         </p>
       </div>
 

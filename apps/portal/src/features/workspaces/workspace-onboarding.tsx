@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { StatePanel } from '@/components/portal/state-panel';
 import { Separator } from '@/components/ui/separator';
 import { authErrorMessage } from '@/features/auth/auth-errors';
-import { MarkerUnderline } from '@/features/portal/brand';
+import { PageHeading } from '@/components/portal/page-heading';
 import { workspaceRoleLabel } from '@/features/workspaces/roles';
 import { useWorkspaceSession } from '@/features/workspaces/use-workspace-session';
 import type { WorkspaceOrganization } from '@/features/workspaces/use-workspace-session';
@@ -98,17 +98,13 @@ export function WorkspaceOnboarding() {
   const workspaceList = organizations ?? [];
 
   return (
-    <div className="mx-auto max-w-4xl">
-      <div className="max-w-2xl">
-        <h1 className="font-serif text-3xl font-semibold tracking-tight text-balance text-foreground sm:text-4xl">
-          <MarkerUnderline>Create or join a workspace.</MarkerUnderline>
-        </h1>
-        <p className="mt-3 text-sm leading-6 text-muted-foreground sm:text-base">
-          A workspace holds your sites, embed settings, and team.
-        </p>
-      </div>
+    <div className="space-y-6">
+      <PageHeading
+        title="Create or join a workspace"
+        description="Keep your sites, recordings, and team in one place."
+      />
 
-      <div className="mt-8 grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid items-start gap-6 lg:grid-cols-2">
         <WorkspaceCreateCard onCreated={refetchAll} />
 
         <Card className="gap-5">

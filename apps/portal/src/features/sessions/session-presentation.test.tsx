@@ -47,8 +47,8 @@ describe('session text presentation', () => {
   });
 });
 
-describe('session screenshot strip', () => {
-  it('renders one native horizontal scroll row with same-origin images', () => {
+describe('session screenshot gallery', () => {
+  it('renders a named responsive gallery with same-origin images', () => {
     const markup = render(
       createElement(SessionFrameStrip, {
         orgId: 'org-1',
@@ -59,14 +59,11 @@ describe('session screenshot strip', () => {
 
     expect(markup).toContain('role="region"');
     expect(markup).toContain('aria-label="Session screenshots"');
-    expect(markup).toContain('tabindex="0"');
-    expect(markup).toContain('overflow-x-auto');
-    expect(markup).toContain('flex');
+    expect(markup).toContain('sm:grid-cols-2');
     expect(markup.match(/<img\b/g)).toHaveLength(3);
     expect(markup).toMatch(/referrerpolicy="no-referrer"/i);
     expect(markup).toContain('/api/sessions/sess%201/frames/1?workspace=org-1');
     expect(markup).toContain('alt="Screenshot 1 of 3"');
-    expect(markup).toMatch(/<p[^>]*class="sr-only"[^>]*>Scroll horizontally/);
     expect(markup).not.toContain('<a ');
   });
 
@@ -80,7 +77,6 @@ describe('session screenshot strip', () => {
     );
 
     expect(markup).not.toContain('href=');
-    expect(markup).not.toContain('Scroll horizontally');
   });
 
   it('shows an empty state when there are no frames', () => {

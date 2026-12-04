@@ -140,6 +140,10 @@
   }
 }
 
+@utility portal-gutter {
+  padding-inline: clamp(1rem, 3.5vw, 4rem);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

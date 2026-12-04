@@ -132,6 +132,7 @@ mod tests {
             keyframes: Vec::new(),
             artifacts: Default::default(),
             audio_offset_ms: None,
+            video_offset_ms: None,
             capture_warnings: vec!["keep".to_owned(), "keep".to_owned()],
         }
     }

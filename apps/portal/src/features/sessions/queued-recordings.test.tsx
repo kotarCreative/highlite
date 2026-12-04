@@ -45,8 +45,8 @@ describe('queued recordings presentation', () => {
 
     expect(markup).toContain('Queued recordings');
     expect(markup).toContain('Awaiting processing');
-    expect(markup).toContain('They aren’t compiled sessions');
-    expect(markup).toContain('no preview or download here');
+    expect(markup).toContain('Uploaded recordings awaiting processing');
+    expect(markup).toContain('no preview or download at this stage');
   });
 
   it('shows the operator-visible session id, date, and size without a source link', () => {
@@ -118,7 +118,6 @@ describe('queued recordings presentation', () => {
     const markup = render({ status: 'unavailable' });
 
     expect(markup).toContain('Couldn’t check queued recordings');
-    expect(markup).toContain('Compiled sessions are still available below.');
     expect(markup).toContain('Try again');
   });
 
@@ -126,7 +125,6 @@ describe('queued recordings presentation', () => {
     const markup = render({ status: 'ready', recordings: [] }, false);
 
     expect(markup).toContain('Queued recordings');
-    expect(markup).toContain('Compiled sessions aren’t set up on this deployment');
     expect(markup).toContain('No recordings waiting');
     expect(markup).toContain('Stop &amp; upload');
     expect(markup).not.toContain('<a ');
@@ -145,7 +143,6 @@ describe('queued recordings presentation', () => {
     const markup = render({ status: 'unavailable' }, false);
 
     expect(markup).toContain('Couldn’t check queued recordings');
-    expect(markup).toContain('The queue couldn’t be read. Try again in a moment.');
     expect(markup).not.toContain('Compiled sessions are still available below.');
     expect(markup).toContain('Try again');
   });

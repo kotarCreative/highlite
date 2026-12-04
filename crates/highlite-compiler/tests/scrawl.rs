@@ -74,6 +74,35 @@ fn maps_the_compiled_bundle_to_the_scrawl_v1_shape() {
 }
 
 #[test]
+fn exports_the_video_offset_alongside_the_source_video() {
+    let mut request = CompileInput {
+        manifest: make_manifest(),
+        frames: None,
+        viewport: Some(viewport()),
+        options: None,
+    };
+    request.manifest.artifacts.video = Some("recording.mp4".to_owned());
+    request.manifest.video_offset_ms = Some(750);
+
+    let bundle =
+        to_scrawl_bundle(&compile_capture(&request), &ScrawlExportOptions::default()).unwrap();
+
+    assert_eq!(bundle.video.as_deref(), Some("recording.mp4"));
+    assert_eq!(bundle.video_offset_ms, Some(750));
+    let value = serde_json::to_value(&bundle).unwrap();
+    assert_eq!(value["videoOffsetMs"], 750);
+}
+
+#[test]
+fn omits_the_video_offset_when_the_capture_has_none() {
+    let bundle = to_scrawl_bundle(&compiled(), &ScrawlExportOptions::default()).unwrap();
+
+    assert_eq!(bundle.video_offset_ms, None);
+    let value = serde_json::to_value(&bundle).unwrap();
+    assert!(value.get("videoOffsetMs").is_none());
+}
+
+#[test]
 fn maps_annotations_to_strokes_and_marks() {
     let bundle = to_scrawl_bundle(&compiled(), &ScrawlExportOptions::default()).unwrap();
 
