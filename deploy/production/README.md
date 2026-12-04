@@ -50,6 +50,27 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
 
+## Integrations refresh release — 2026-12-04
+
+- **Commit:** `07fecac`. This release reworked the Integrations page into row-based
+  connections with the available catalog on the right, moved connection actions into a
+  three-dot menu, and allowed multiple workspace custom MCP servers.
+- **Portal Worker:** `2b9d406a-3b03-4adf-859f-169414f2f1a9` at 100%. Previous version for
+  rollback: `fc515c8f-1aeb-461e-a492-aa61416c6d4c`.
+- **Convex:** `useful-salamander-394` deployed from `07fecac`. The provider catalog now
+  exposes `allowMultiple`, and only custom MCP connections skip the duplicate-provider check.
+  No schema, index, cron, environment, or variable change.
+- **Verification:** `/` redirected to `/sessions` with a 307; `/sessions`, `/integrations`,
+  `/admin`, `/workflows`, and `/sign-in` returned 200, as did the new
+  `/assets/integrations-1sbxN_Cx.js` asset. The production Convex `integrations:overview`
+  query rejected an unauthenticated request with the expected `unauthenticated` error. The
+  live `/embed/v2.js` SHA-256 is
+  `4047eca89e137ca564a2d2e74bb5502d34b8f75d248ef7322e1f193fd7771af8`; the separate
+  `/embed/compiler-v2.wasm` SHA-256 is
+  `bb972ad64713597772afbdc8f6f860874df0b13f7f00dc82c260db3fb6fd89d9`. The current embed
+  does not load the compiler asset. Signed-in connection creation, editing, and the
+  three-dot menu were not exercised in production.
+
 ## Portal UI refresh — 2026-12-03
 
 - **Portal Worker:** `fc515c8f-1aeb-461e-a492-aa61416c6d4c` at 100%. Previous version for
