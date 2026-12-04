@@ -50,6 +50,19 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
 
+## Integrations modal release — 2026-12-04
+
+- **Commit:** `ed95bb7`. This Worker-only release moves the Integrations model and MCP
+  connect/edit forms into a modal and removes the header icon and provider-documentation link.
+- **Portal Worker:** `ef37049e-5582-4a87-9544-10b198f49f84` at 100%. Previous version for
+  rollback: `2b9d406a-3b03-4adf-859f-169414f2f1a9`.
+- **Convex:** unchanged. Production `useful-salamander-394` remains deployed from `07fecac`.
+- **Verification:** `/` redirected to `/sessions` with a 307; `/sessions`, `/integrations`,
+  `/admin`, `/workflows`, and `/sign-in` returned 200, as did the new
+  `/assets/integrations-DlV1A0Fj.js` asset. The live `/embed/v2.js` SHA-256 is unchanged at
+  `4047eca89e137ca564a2d2e74bb5502d34b8f75d248ef7322e1f193fd7771af8`. Signed-in modal
+  creation and editing were not exercised in production.
+
 ## Integrations refresh release — 2026-12-04
 
 - **Commit:** `07fecac`. This release reworked the Integrations page into row-based
