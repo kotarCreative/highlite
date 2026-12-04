@@ -50,6 +50,31 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
 
+## MCP permissions and OAuth release — 2026-12-04
+
+- **Commits:** `b0b1b00` plus the generated Convex API sync `034f7c4`. This release adds
+  Read-only / Read and write / Admin MCP presets, per-connection change limits, a ten-call
+  automation ceiling, and a new **OAuth MCP server** connection type using OAuth client
+  credentials.
+- **Portal Worker:** `9f3aa15f-e78a-40ac-aafc-a7e40c85a5ad` at 100%. Previous version for
+  rollback: `ef37049e-5582-4a87-9544-10b198f49f84`.
+- **Automation executor:** `3a2cde9d-b06a-4b72-bfb7-d79c7fba2bd9` at 100%. Previous version
+  for rollback: `0239add9-505a-4c00-ad41-7c68d7882356`. The regenerated sandbox bundle includes
+  the ten-tool-call ceiling.
+- **Convex:** `useful-salamander-394` deployed from `b0b1b00`. The schema adds optional
+  `toolModes`, `writeCounts`, `pendingConnectionId`, and encrypted `oauthTokens` run fields. No
+  index, cron, environment, or variable change. OAuth access tokens are minted per run with the
+  existing integration secret key and cleared with the run.
+- **Operator note:** existing custom-MCP automations must be re-saved and enabled because the
+  activation pin now includes the permission preset and change limit. OAuth MCP servers need an
+  exact token endpoint, client ID, client secret, and optional scope/resource.
+- **Verification:** `/` redirected to `/sessions` with a 307; `/sessions`, `/integrations`,
+  `/admin`, `/workflows`, and `/sign-in` returned 200, as did the new
+  `/assets/integrations-Dp48i9K0.js` asset. The executor rejected an unauthenticated `/run` with 401. The production Convex `integrations:overview` query rejected an unauthenticated request
+  as expected. `/embed/v2.js` and `/embed/compiler-v2.wasm` matched their previous SHA-256
+  values.
+- A signed-in OAuth client-credentials exchange and tool call were not exercised in production.
+
 ## Integrations modal release — 2026-12-04
 
 - **Commit:** `ed95bb7`. This Worker-only release moves the Integrations model and MCP
