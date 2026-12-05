@@ -50,6 +50,22 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
 
+## Landing page refresh — 2026-12-05
+
+- **Commit:** `5b533d7`. This Worker-only release replaces the signed-out landing page with an
+  interactive annotated-recording demo and a worked custom-automation example. It moves the page
+  into `src/features/landing/`, adds the marker surface and cursor, and updates the portal testing
+  notes. Copy stays general across bug reports, feature requests, walkthroughs, and validation.
+- **Portal Worker:** `d3eb3582-c4de-4ca3-b94a-e23aeefefa68` at 100%. Previous version for
+  rollback: `9f3aa15f-e78a-40ac-aafc-a7e40c85a5ad`.
+- **Convex:** unchanged. Production `useful-salamander-394` remains deployed from `b0b1b00`.
+  Executor and Homebox services unchanged. No Worker secret, binding, domain, or Convex variable
+  changed.
+- **Verification:** `/` redirected to `/sessions` with a 307; `/sessions` and `/sign-in` returned 200. A signed-out browser render showed the new headline, the dashboard recording demo, and all
+  three automation examples, with no horizontal overflow or console errors. `/marker-cursor.svg`
+  returned 200. `/embed/v2.js` and `/embed/compiler-v2.wasm` matched their previous SHA-256
+  values. The signed-in workspace was not exercised.
+
 ## MCP permissions and OAuth release — 2026-12-04
 
 - **Commits:** `b0b1b00` plus the generated Convex API sync `034f7c4`. This release adds
