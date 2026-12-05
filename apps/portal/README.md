@@ -1269,6 +1269,21 @@ resources.
 
 ## Testing
 
+### Public landing page
+
+In a signed-out browser, try the Shop, Dashboard, and Docs examples. Start a demo
+recording, follow the prompted action, select **Stop & upload**, and check that the demo
+shows a simulated queue before offering the sample recording. Switch between the feature
+request, walkthrough, and validation instructions to confirm the same recording produces
+each example output. The demo must not request capture permission, load the embed runtime,
+or send a capture upload.
+
+To test marker mode, use the highlighter icon in the footer, drag on the page, clear the
+ink, and press Escape to exit. The demo and navigation buttons should still work with
+marker mode enabled, and every interaction should stay usable with reduced motion enabled.
+
+### Portal and embed tests
+
 Backend tests use `convex-test` with Vitest. Frontend tests are co-located under
 `src/**/*.test.{ts,tsx}`; backend and integration tests live under
 `convex/**/*.test.ts` and `tests/**/*.test.ts`. The Vitest projects run frontend tests in

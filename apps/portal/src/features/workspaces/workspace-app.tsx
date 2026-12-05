@@ -5,7 +5,7 @@ import { ErrorNotice } from '@/components/portal/error-notice';
 import { PortalShell } from '@/components/portal/portal-shell';
 import { authErrorMessage } from '@/features/auth/auth-errors';
 import { EmailVerificationPanel } from '@/features/auth/email-verification-panel';
-import { SignedOutLanding } from '@/features/auth/signed-out-landing';
+import { SignedOutLanding } from '@/features/landing/signed-out-landing';
 import { workspaceRoleLabel } from '@/features/workspaces/roles';
 import { WorkspaceOnboarding } from '@/features/workspaces/workspace-onboarding';
 import { PortalLoading, WorkspaceBoundary } from '@/features/workspaces/workspace-boundary';
