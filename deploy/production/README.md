@@ -14,6 +14,8 @@ its placeholder names and relay configuration are not the production topology.
 | Convex                    | Production `useful-salamander-394`; use the paired public URLs in [`portal.env.example`](portal.env.example) for Worker builds                     |
 | Capture processor         | **Homebox**, user unit `highlite-capture-processor-test.service`; this is the live service despite the `-test` suffix                              |
 | Processor ingress         | Homebox user unit `highlite-capture-test-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8789`                                            |
+| Landing trial compiler    | **Homebox**, user unit `highlite-landing-trial.service` bound to `127.0.0.1:8790`; same host as the processor                                      |
+| Landing trial ingress     | Homebox user unit `highlite-landing-trial-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8790`                                           |
 
 The browser uploads raw captures directly to Convex. Homebox polls the production queue,
 runs the canonical compiler and local Parakeet, and serves authenticated recording artifacts
@@ -49,8 +51,53 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   the current origin in `~/.local/share/highlite-capture-test/tunnel-origin`; do not put
   the temporary URL in Git. The processor unit is manually started, restarts only on an
   explicit restart, and does not start after a reboot; the tunnel unit does start at boot.
+- The landing trial compiler is separate from the processor. It lives in
+  `~/.local/share/highlite-trial/` (`render.env`, `run-render.sh`, `run-tunnel.sh`,
+  `bin/highlite-capture-render`, logs, and `tunnel-origin`), all mode `0600`/`0700`. Its
+  only credential is the exact portal origin in `HIGHLITE_EPHEMERAL_PORTAL_ORIGIN`; it has
+  no Convex, relay, queue, or artifact access and persists nothing. It is bounded to one
+  concurrent compile, 12 MiB input, and a 180-second timeout. The public `...trycloudflare.com`
+  URL is baked into the portal build through `VITE_HIGHLITE_TRIAL_ENDPOINT` in
+  [`portal.env.example`](portal.env.example), so a trial-tunnel restart changes the URL and
+  requires updating that tracked value and rebuilding the Worker. Both trial units are
+  manual start (`systemctl --user start highlite-landing-trial.service
+  highlite-landing-trial-tunnel.service`) and do not recover after a reboot without rotating
+  the endpoint. The endpoint is an anonymous public compile surface; do not raise its bounds
+  without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
+  a different variable.
 
-## Landing page refresh — 2026-12-05
+## Landing trial release — 2026-12-06
+
+- **Commit:** `988c55e`. This release replaces the simulated landing demo with the real SDK
+  trial. A visitor starts a recording, annotates the real page, optionally narrates, and
+  deliberately chooses **Stop & process**. The raw source goes directly to a new ephemeral
+  compiler that returns selected frames and a transcript in the same page, which discards
+  them in memory. No workspace, Convex capture, relay, queue, or artifact read is involved.
+  It also adds the bounded `highlite-capture-render` service, the shared processor pipeline,
+  and the opt-in `test:landing-trial` smoke.
+- **Portal Worker:** `dfbd34fe-08dc-4ae0-b682-5df2d4f85fea` at 100%. Previous version for
+  rollback: `d3eb3582-c4de-4ca3-b94a-e23aeefefa68`.
+- **Convex:** unchanged. Production `useful-salamander-394` remains deployed from `b0b1b00`.
+  The executor and the existing Homebox processor/tunnel are unchanged.
+- **New Homebox services:** `highlite-landing-trial.service` (loopback `127.0.0.1:8790`,
+  exact-origin CORS for the Worker, no credentials or persistence) and
+  `highlite-landing-trial-tunnel.service`. The public endpoint is recorded as
+  `VITE_HIGHLITE_TRIAL_ENDPOINT` in [`portal.env.example`](portal.env.example) and baked into
+  the Worker. Both units are manual-start. A restart of the trial tunnel changes the URL and
+  requires rebuilding the Worker; a host reboot stops the trial until both units restart and
+  the Worker is rebuilt.
+- **Verification:** `/` redirected to `/sessions` with a 307; `/sessions`, `/sign-in`, and
+  `/marker-cursor.svg` returned 200. The deployed workspace asset contains the trial endpoint.
+  The public endpoint answered `OPTIONS` with 204 and the exact Worker origin, and rejected a
+  wrong origin with 403. A production browser run with synthetic media started the trial,
+  drew an annotation, clicked a landing control, sent exactly one 176,360-byte raw ZIP with no
+  `Authorization` header, rendered two real PNG frames and an empty microphone-off transcript,
+  and discarded the review without a second POST. `/embed/v2.js` behavior is unchanged.
+  Signed-in workspace flows and microphone transcription were not exercised in production.
+- **Exposure:** the compiler route is anonymous and admits Origin-less server-to-server
+  callers; CORS is not an authorization boundary. Its single concurrent slot, 12 MiB request
+  bound, 180-second timeout, and origin allowlist limit accidental load but do not rate-limit
+  deliberate abuse.
 
 - **Commit:** `5b533d7`. This Worker-only release replaces the signed-out landing page with an
   interactive annotated-recording demo and a worked custom-automation example. It moves the page
