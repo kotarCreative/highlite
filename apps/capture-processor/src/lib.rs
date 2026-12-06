@@ -12,17 +12,20 @@ pub mod artifacts;
 pub mod asr;
 pub mod config;
 pub mod convex;
+pub mod ephemeral;
 pub mod ids;
 pub mod instance;
 pub mod orchestrator;
+pub mod pipeline;
 pub mod server;
 
 pub use archive::{ArchiveError, ArchiveLimits, ExtractedCapture, extract_capture};
 pub use artifacts::{
     ArtifactError, ArtifactStore, PublicFrame, PublicRecording, RecordingFile, StoredFrame,
 };
-pub use config::{AsrConfig, Config, ConfigError};
+pub use config::{AsrConfig, Config, ConfigError, EphemeralConfig};
 pub use convex::{ApiError, ConvexClient, Job, Outcome, OutcomeAck, ProcessorApi};
+pub use ephemeral::{CompileResponse, EPHEMERAL_PATH, EphemeralService, FrameImage};
 pub use instance::InstanceLock;
 pub use orchestrator::{CycleStats, Processor, RunError};
 pub use server::router;

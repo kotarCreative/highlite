@@ -1,5 +1,5 @@
 import { Highlighter, Trash2, X } from 'lucide-react';
-import { useEffect, useRef, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 
 import { Button } from '@/components/ui/button';
 
@@ -17,18 +17,21 @@ export function MarkerPaper({
   children: ReactNode;
 }) {
   const layer = useRef<SVGSVGElement>(null);
+  const [drawing, setDrawing] = useState(false);
   const stroke = useRef<{ id: number; path: SVGPathElement; data: string; points: number } | null>(
     null,
   );
 
   useEffect(() => {
     if (!active) return;
+    const svg = layer.current;
     function onKey(event: KeyboardEvent) {
       if (event.key === 'Escape') onExit();
     }
     window.addEventListener('keydown', onKey);
     return () => {
       stroke.current = null;
+      svg?.replaceChildren();
       window.removeEventListener('keydown', onKey);
     };
   }, [active, onExit]);
@@ -41,7 +44,8 @@ export function MarkerPaper({
   function start(event: PointerEvent<HTMLElement>) {
     const svg = layer.current;
     if (
-      !active ||
+      (!active && event.pointerType === 'touch') ||
+      stroke.current ||
       !svg ||
       !event.isPrimary ||
       event.button !== 0 ||
@@ -51,31 +55,38 @@ export function MarkerPaper({
 
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+    setDrawing(true);
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     const data = `M${point(event)}`;
-    path.setAttribute('d', `${data}l0.1 0`);
-    if (svg.childElementCount >= MAX_STROKES) svg.firstElementChild?.remove();
-    svg.append(path);
     stroke.current = { id: event.pointerId, path, data, points: 1 };
   }
 
   function move(event: PointerEvent<HTMLElement>) {
     const current = stroke.current;
     if (!current || current.id !== event.pointerId || current.points >= MAX_POINTS) return;
+    if (!current.path.parentNode) {
+      const svg = layer.current;
+      if (!svg) return;
+      if (svg.childElementCount >= MAX_STROKES) svg.firstElementChild?.remove();
+      svg.append(current.path);
+    }
     current.data += `L${point(event)}`;
     current.points += 1;
     current.path.setAttribute('d', current.data);
   }
 
   function finish(event: PointerEvent<HTMLElement>) {
-    if (stroke.current?.id === event.pointerId) stroke.current = null;
+    if (stroke.current?.id !== event.pointerId) return;
+    stroke.current = null;
+    setDrawing(false);
   }
 
   return (
     <>
-      <main
-        className="landing-paper relative"
+      <div
+        className="landing-page landing-paper relative min-h-dvh bg-background"
         data-marker={active}
+        data-drawing={drawing}
         onPointerDown={start}
         onPointerMove={move}
         onPointerUp={finish}
@@ -83,8 +94,8 @@ export function MarkerPaper({
         onLostPointerCapture={finish}
       >
         {children}
-        {active && <svg ref={layer} aria-hidden="true" className="landing-ink" />}
-      </main>
+        <svg ref={layer} aria-hidden="true" className="landing-ink" />
+      </div>
       {active && (
         <aside
           className="landing-marker-tools fixed right-4 bottom-4 left-4 z-30 flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3 text-card-foreground shadow-xl sm:left-auto"

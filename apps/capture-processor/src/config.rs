@@ -29,10 +29,25 @@ const LANGUAGE_ENV: &str = "HIGHLITE_CAPTURE_LANGUAGE";
 const COMPILER_BIN_ENV: &str = "HIGHLITE_COMPILER_BIN";
 const ASR_TIMEOUT_ENV: &str = "HIGHLITE_CAPTURE_ASR_TIMEOUT_SECONDS";
 
+const EPHEMERAL_BIND_ENV: &str = "HIGHLITE_EPHEMERAL_BIND";
+const EPHEMERAL_ALLOW_NON_LOOPBACK_ENV: &str = "HIGHLITE_EPHEMERAL_ALLOW_NON_LOOPBACK";
+const EPHEMERAL_MAX_CONCURRENCY_ENV: &str = "HIGHLITE_EPHEMERAL_MAX_CONCURRENCY";
+const EPHEMERAL_TIMEOUT_ENV: &str = "HIGHLITE_EPHEMERAL_TIMEOUT_SECONDS";
+const EPHEMERAL_MAX_REQUEST_BYTES_ENV: &str = "HIGHLITE_EPHEMERAL_MAX_REQUEST_BYTES";
+const EPHEMERAL_WORK_DIR_ENV: &str = "HIGHLITE_EPHEMERAL_WORK_DIR";
+const EPHEMERAL_PORTAL_ORIGIN_ENV: &str = "HIGHLITE_EPHEMERAL_PORTAL_ORIGIN";
+
 pub const DEFAULT_BIND: &str = "127.0.0.1:8789";
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(15);
 pub const DEFAULT_REAP_INTERVAL: Duration = Duration::from_secs(3600);
 pub const DEFAULT_ASR_TIMEOUT: Duration = Duration::from_secs(600);
+
+pub const DEFAULT_EPHEMERAL_BIND: &str = "127.0.0.1:8790";
+pub const DEFAULT_EPHEMERAL_MAX_CONCURRENCY: usize = 2;
+pub const MAX_EPHEMERAL_CONCURRENCY: usize = 32;
+pub const DEFAULT_EPHEMERAL_TIMEOUT: Duration = Duration::from_secs(600);
+pub const DEFAULT_EPHEMERAL_MAX_REQUEST_BYTES: usize = 12 * 1024 * 1024;
+pub const MIN_EPHEMERAL_MAX_REQUEST_BYTES: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub struct ConfigError {
@@ -40,7 +55,7 @@ pub struct ConfigError {
 }
 
 impl ConfigError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }
@@ -115,14 +130,14 @@ fn required(name: &str) -> Result<String, ConfigError> {
     }
 }
 
-fn optional(name: &str) -> Option<String> {
+pub(crate) fn optional(name: &str) -> Option<String> {
     env::var(name)
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
 }
 
-fn parse_seconds(
+pub(crate) fn parse_seconds(
     name: &str,
     default: Duration,
     min: u64,
@@ -140,6 +155,26 @@ fn parse_seconds(
         )));
     }
     Ok(Duration::from_secs(seconds))
+}
+
+pub(crate) fn parse_usize(
+    name: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, ConfigError> {
+    let Some(raw) = optional(name) else {
+        return Ok(default);
+    };
+    let value: usize = raw
+        .parse()
+        .map_err(|_| ConfigError::new(format!("{name} must be an integer")))?;
+    if !(min..=max).contains(&value) {
+        return Err(ConfigError::new(format!(
+            "{name} must be between {min} and {max}"
+        )));
+    }
+    Ok(value)
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -246,13 +281,18 @@ fn prepare_artifact_dir(raw: &str) -> Result<PathBuf, ConfigError> {
     Ok(canonical)
 }
 
-fn parse_bind(raw: &str, allow_non_loopback: bool) -> Result<SocketAddr, ConfigError> {
+pub(crate) fn parse_bind(
+    name: &str,
+    raw: &str,
+    allow_env: &str,
+    allow_non_loopback: bool,
+) -> Result<SocketAddr, ConfigError> {
     let bind: SocketAddr = raw
         .parse()
-        .map_err(|_| ConfigError::new(format!("{ARTIFACT_BIND_ENV} must be an IP:port")))?;
+        .map_err(|_| ConfigError::new(format!("{name} must be an IP:port")))?;
     if !bind.ip().is_loopback() && !allow_non_loopback {
         return Err(ConfigError::new(format!(
-            "{ARTIFACT_BIND_ENV} must be loopback unless {ALLOW_NON_LOOPBACK_ENV}=1"
+            "{name} must be loopback unless {allow_env}=1"
         )));
     }
     Ok(bind)
@@ -279,28 +319,34 @@ fn require_file(name: &str, path: &Path) -> Result<PathBuf, ConfigError> {
     Ok(canonical)
 }
 
-fn read_asr() -> Result<AsrConfig, ConfigError> {
-    let compiler_raw = optional(COMPILER_BIN_ENV).unwrap_or_else(|| "highlite-compiler".to_owned());
-    let compiler_bin = resolve_executable(&compiler_raw).ok_or_else(|| {
-        ConfigError::new(format!(
-            "{COMPILER_BIN_ENV} must name the canonical highlite-compiler binary"
-        ))
-    })?;
-    let model = required("HIGHLITE_PARAKEET_MODEL")?;
-    let parakeet_model = require_file("HIGHLITE_PARAKEET_MODEL", Path::new(&model))?;
-    let parakeet_bin = optional("HIGHLITE_PARAKEET_BIN")
-        .map(|value| {
-            resolve_executable(&value)
-                .ok_or_else(|| ConfigError::new("HIGHLITE_PARAKEET_BIN does not resolve to a file"))
+impl AsrConfig {
+    /// Read the shared local compiler/ASR configuration. Both the queue
+    /// processor and the ephemeral render service use this same pipeline.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let compiler_raw =
+            optional(COMPILER_BIN_ENV).unwrap_or_else(|| "highlite-compiler".to_owned());
+        let compiler_bin = resolve_executable(&compiler_raw).ok_or_else(|| {
+            ConfigError::new(format!(
+                "{COMPILER_BIN_ENV} must name the canonical highlite-compiler binary"
+            ))
+        })?;
+        let model = required("HIGHLITE_PARAKEET_MODEL")?;
+        let parakeet_model = require_file("HIGHLITE_PARAKEET_MODEL", Path::new(&model))?;
+        let parakeet_bin = optional("HIGHLITE_PARAKEET_BIN")
+            .map(|value| {
+                resolve_executable(&value).ok_or_else(|| {
+                    ConfigError::new("HIGHLITE_PARAKEET_BIN does not resolve to a file")
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            language: optional(LANGUAGE_ENV),
+            compiler_bin,
+            parakeet_bin,
+            parakeet_model,
+            timeout: parse_seconds(ASR_TIMEOUT_ENV, DEFAULT_ASR_TIMEOUT, 1, 86_400)?,
         })
-        .transpose()?;
-    Ok(AsrConfig {
-        language: optional(LANGUAGE_ENV),
-        compiler_bin,
-        parakeet_bin,
-        parakeet_model,
-        timeout: parse_seconds(ASR_TIMEOUT_ENV, DEFAULT_ASR_TIMEOUT, 1, 86_400)?,
-    })
+    }
 }
 
 impl Config {
@@ -327,9 +373,11 @@ impl Config {
         let artifact_dir = prepare_artifact_dir(&required(ARTIFACT_DIR_ENV)?)?;
         let allow_non_loopback = optional(ALLOW_NON_LOOPBACK_ENV).as_deref() == Some("1");
         let bind = parse_bind(
+            ARTIFACT_BIND_ENV,
             optional(ARTIFACT_BIND_ENV)
                 .as_deref()
                 .unwrap_or(DEFAULT_BIND),
+            ALLOW_NON_LOOPBACK_ENV,
             allow_non_loopback,
         )?;
         let poll_interval = parse_seconds(POLL_INTERVAL_ENV, DEFAULT_POLL_INTERVAL, 1, 3600)?;
@@ -343,10 +391,146 @@ impl Config {
             bind,
             poll_interval,
             reap_interval,
-            asr: read_asr()?,
+            asr: AsrConfig::from_env()?,
             limits: ArchiveLimits::default(),
         })
     }
+}
+
+/// Configuration for the anonymous, ephemeral compile endpoint.
+///
+/// This service has no Convex queue, no persistent artifact directory, and no
+/// credentials. It reuses only the local compiler/ASR pipeline and keeps every
+/// request in a short-lived temporary directory.
+#[derive(Debug, Clone)]
+pub struct EphemeralConfig {
+    pub bind: SocketAddr,
+    pub max_concurrency: usize,
+    pub timeout: Duration,
+    pub max_request_bytes: usize,
+    /// One exact browser origin allowed to POST/preflight this endpoint. When
+    /// absent, requests carrying `Origin` are rejected.
+    pub portal_origin: Option<String>,
+    pub work_dir: PathBuf,
+    pub asr: AsrConfig,
+    pub limits: ArchiveLimits,
+}
+
+impl EphemeralConfig {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let allow_non_loopback = optional(EPHEMERAL_ALLOW_NON_LOOPBACK_ENV).as_deref() == Some("1");
+        let bind = parse_bind(
+            EPHEMERAL_BIND_ENV,
+            optional(EPHEMERAL_BIND_ENV)
+                .as_deref()
+                .unwrap_or(DEFAULT_EPHEMERAL_BIND),
+            EPHEMERAL_ALLOW_NON_LOOPBACK_ENV,
+            allow_non_loopback,
+        )?;
+        let limits = ArchiveLimits::default();
+        let max_archive_bytes = usize::try_from(limits.max_compressed_bytes)
+            .map_err(|_| ConfigError::new("the archive byte bound is not representable"))?;
+        let max_request_bytes = parse_usize(
+            EPHEMERAL_MAX_REQUEST_BYTES_ENV,
+            DEFAULT_EPHEMERAL_MAX_REQUEST_BYTES.min(max_archive_bytes),
+            MIN_EPHEMERAL_MAX_REQUEST_BYTES.min(max_archive_bytes),
+            max_archive_bytes,
+        )?;
+        let work_dir = prepare_work_dir(optional(EPHEMERAL_WORK_DIR_ENV).as_deref())?;
+        let portal_origin = optional(EPHEMERAL_PORTAL_ORIGIN_ENV)
+            .map(|raw| parse_portal_origin(&raw))
+            .transpose()?;
+        let timeout = parse_seconds(EPHEMERAL_TIMEOUT_ENV, DEFAULT_EPHEMERAL_TIMEOUT, 1, 3_600)?;
+        // The endpoint's own wall clock is the outer bound. Never let a local ASR
+        // child outlive the request timeout that protects the concurrency slot.
+        let mut asr = AsrConfig::from_env()?;
+        asr.timeout = asr.timeout.min(timeout);
+
+        Ok(Self {
+            bind,
+            max_concurrency: parse_usize(
+                EPHEMERAL_MAX_CONCURRENCY_ENV,
+                DEFAULT_EPHEMERAL_MAX_CONCURRENCY,
+                1,
+                MAX_EPHEMERAL_CONCURRENCY,
+            )?,
+            timeout,
+            max_request_bytes,
+            portal_origin,
+            work_dir,
+            asr,
+            limits,
+        })
+    }
+}
+
+/// Accept exactly one browser origin. HTTPS anywhere, or plain HTTP only for a
+/// loopback development origin. Paths, queries, fragments, credentials, and
+/// wildcard forms are rejected rather than normalized away.
+fn parse_portal_origin(raw: &str) -> Result<String, ConfigError> {
+    let url = Url::parse(raw).map_err(|_| {
+        ConfigError::new(format!("{EPHEMERAL_PORTAL_ORIGIN_ENV} is not a valid URL"))
+    })?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ConfigError::new(format!(
+            "{EPHEMERAL_PORTAL_ORIGIN_ENV} must not contain credentials"
+        )));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(ConfigError::new(format!(
+            "{EPHEMERAL_PORTAL_ORIGIN_ENV} must not contain a query or fragment"
+        )));
+    }
+    if !matches!(url.path(), "" | "/") {
+        return Err(ConfigError::new(format!(
+            "{EPHEMERAL_PORTAL_ORIGIN_ENV} must be an origin without a path"
+        )));
+    }
+    let Some(host) = url.host_str() else {
+        return Err(ConfigError::new(format!(
+            "{EPHEMERAL_PORTAL_ORIGIN_ENV} must include a host"
+        )));
+    };
+    if host.contains('*') {
+        return Err(ConfigError::new(format!(
+            "{EPHEMERAL_PORTAL_ORIGIN_ENV} must be one exact origin, not a wildcard"
+        )));
+    }
+    match url.scheme() {
+        "https" => {}
+        "http" if is_loopback_host(host) => {}
+        "http" => {
+            return Err(ConfigError::new(format!(
+                "{EPHEMERAL_PORTAL_ORIGIN_ENV} must use HTTPS unless it is a loopback development origin"
+            )));
+        }
+        _ => {
+            return Err(ConfigError::new(format!(
+                "{EPHEMERAL_PORTAL_ORIGIN_ENV} must use HTTPS or loopback HTTP"
+            )));
+        }
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+fn prepare_work_dir(raw: Option<&str>) -> Result<PathBuf, ConfigError> {
+    let path = raw.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    if !path.is_absolute() {
+        return Err(ConfigError::new(format!(
+            "{EPHEMERAL_WORK_DIR_ENV} must be an absolute path"
+        )));
+    }
+    let canonical = path.canonicalize().map_err(|_| {
+        ConfigError::new(format!(
+            "{EPHEMERAL_WORK_DIR_ENV} must be an existing directory"
+        ))
+    })?;
+    if !canonical.is_dir() {
+        return Err(ConfigError::new(format!(
+            "{EPHEMERAL_WORK_DIR_ENV} must be a directory"
+        )));
+    }
+    Ok(canonical)
 }
 
 #[cfg(test)]
@@ -387,10 +571,96 @@ mod tests {
 
     #[test]
     fn bind_requires_an_explicit_non_loopback_opt_in() {
-        assert!(parse_bind("127.0.0.1:8789", false).is_ok());
-        assert!(parse_bind("0.0.0.0:8789", false).is_err());
-        assert!(parse_bind("0.0.0.0:8789", true).is_ok());
-        assert!(parse_bind("localhost:8789", false).is_err());
+        assert!(
+            parse_bind(
+                ARTIFACT_BIND_ENV,
+                "127.0.0.1:8789",
+                ALLOW_NON_LOOPBACK_ENV,
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_bind(
+                ARTIFACT_BIND_ENV,
+                "0.0.0.0:8789",
+                ALLOW_NON_LOOPBACK_ENV,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            parse_bind(
+                ARTIFACT_BIND_ENV,
+                "0.0.0.0:8789",
+                ALLOW_NON_LOOPBACK_ENV,
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_bind(
+                ARTIFACT_BIND_ENV,
+                "localhost:8789",
+                ALLOW_NON_LOOPBACK_ENV,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            parse_bind(
+                EPHEMERAL_BIND_ENV,
+                "127.0.0.1:8790",
+                EPHEMERAL_ALLOW_NON_LOOPBACK_ENV,
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_bind(
+                EPHEMERAL_BIND_ENV,
+                "0.0.0.0:8790",
+                EPHEMERAL_ALLOW_NON_LOOPBACK_ENV,
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn portal_origin_is_one_exact_normalized_origin() {
+        assert_eq!(
+            parse_portal_origin("https://portal.example").unwrap(),
+            "https://portal.example"
+        );
+        assert_eq!(
+            parse_portal_origin("https://portal.example:443/").unwrap(),
+            "https://portal.example"
+        );
+        assert_eq!(
+            parse_portal_origin("http://127.0.0.1:8787").unwrap(),
+            "http://127.0.0.1:8787"
+        );
+        for bad in [
+            "http://portal.example",
+            "https://user:pass@portal.example",
+            "https://portal.example/path",
+            "https://portal.example/?x=1",
+            "https://portal.example/#result",
+            "https://*.portal.example",
+            "ftp://portal.example",
+        ] {
+            assert!(parse_portal_origin(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ephemeral_work_directory_must_be_absolute_and_exist() {
+        assert!(prepare_work_dir(None).is_ok());
+        assert!(prepare_work_dir(Some("relative/tmp")).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(prepare_work_dir(Some(dir.path().to_str().unwrap())).is_ok());
+        assert!(prepare_work_dir(Some("/definitely/missing/highlite-render")).is_err());
     }
 
     #[test]

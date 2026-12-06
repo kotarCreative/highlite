@@ -34,6 +34,11 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
 
 ## Product boundary
 
+- **Signed-out landing trial.** This page uses the standalone SDK and a dedicated ephemeral
+  compiler. Only a deliberate finish sends the trial source to that compiler, which returns
+  frames and transcription in the same response. Do not create a workspace session, persist
+  trial results, or add a public artifact read route. This is not an installable embed mode.
+
 - **Snippet contract.** The portal issues the install snippet for every registered site. The
   snippet uses the canonical `data-highlite-upload-endpoint` value, exactly
   `<convex.site>/api/capture-upload`, and `data-highlite-upload-token`, the site-scoped

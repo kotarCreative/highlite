@@ -8,6 +8,10 @@ The repository is being built in milestones. The current slice includes the type
 
 The configuration portal lives in [`apps/portal`](apps/portal). It persists workspace and per-origin embed settings in Convex. On **Stop & upload**, the portal embed sends temporary raw source directly to private Convex storage, not through the portal Worker or the legacy relay. See [the portal guide](apps/portal/README.md) for Better Auth Organizations, Convex, and Cloudflare Workers setup, and [the integrations guide](docs/integrations.md) for workspace-scoped encrypted provider connections.
 
+The [signed-out landing trial](apps/portal/README.md#public-landing-page) lets a visitor annotate
+and narrate a recording, then see the compiler’s frames and transcript in the same tab. Its
+compiler round trip is ephemeral; there is no saved trial session to retrieve later.
+
 ## Development
 
 Requires Node.js 22 or newer, pnpm 12, and a Rust toolchain with Cargo. Install dependencies with `pnpm install`. The `prepare` script configures the local Git hooks.

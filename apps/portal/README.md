@@ -1271,15 +1271,21 @@ resources.
 
 ### Public landing page
 
-In a signed-out browser, try the Shop, Dashboard, and Docs examples. Start a demo
-recording, follow the prompted action, select **Stop & upload**, and check that the demo
-shows a simulated queue before offering the sample recording. Switch between the feature
-request, walkthrough, and validation instructions to confirm the same recording produces
-each example output. The demo must not request capture permission, load the embed runtime,
-or send a capture upload.
+The signed-out landing page uses the Highlite SDK for a short, ephemeral trial. Set
+`VITE_HIGHLITE_TRIAL_ENDPOINT` to the full HTTPS trial compiler endpoint at portal build time
+(loopback HTTP for local development). This is a public URL, never a credential. Configure
+the compiler to accept the exact portal origin. If a page CSP is configured, allow that
+compiler origin in `connect-src` and returned PNG previews in `img-src` (`data:`). The trial
+does not require a workspace or create a Sessions entry.
+
+To check locally, start a session, choose a non-sensitive tab, annotate it, and optionally
+enable the microphone and narrate. Finishing sends the source directly to the trial compiler;
+inspect the returned frames and transcript, then discard them or reload. Also try cancelling
+the permission prompt and navigating away before finishing: neither should send a recording.
+The standard installed workspace embed still uses its own **Stop & upload** flow.
 
 To test marker mode, use the highlighter icon in the footer, drag on the page, clear the
-ink, and press Escape to exit. The demo and navigation buttons should still work with
+ink, and press Escape to exit. The recorder and navigation buttons should still work with
 marker mode enabled, and every interaction should stay usable with reduced motion enabled.
 
 ### Portal and embed tests

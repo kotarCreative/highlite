@@ -6,19 +6,12 @@
 //! so the next poll can retry.
 
 use std::fmt;
-use std::path::Path;
 use std::sync::Arc;
 
-use highlite_compiler::{
-    CompileInput, TranscribeError, Transcriber, TranscriptSegment, TranscriptionRequest,
-    compile_capture, prepare_narration,
-};
-
-use crate::archive::{ArchiveError, extract_capture};
 use crate::artifacts::{ArtifactError, ArtifactStore, PublishOutcome, now_ms};
-use crate::asr::{AsrError, transcribe_audio};
-use crate::config::{AsrConfig, Config};
+use crate::config::Config;
 use crate::convex::{ApiError, Job, Outcome, OutcomeAck, ProcessorApi};
+use crate::pipeline::{SourceError, compile_source};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CycleStats {
@@ -193,15 +186,6 @@ impl ProcessSourceError {
     }
 }
 
-impl From<ArchiveError> for ProcessSourceError {
-    fn from(error: ArchiveError) -> Self {
-        match error {
-            ArchiveError::Invalid(_) => Self::Invalid("invalid source archive"),
-            ArchiveError::Internal(_) => Self::Transient("source extraction failed"),
-        }
-    }
-}
-
 impl From<ArtifactError> for ProcessSourceError {
     fn from(error: ArtifactError) -> Self {
         match error {
@@ -211,26 +195,12 @@ impl From<ArtifactError> for ProcessSourceError {
     }
 }
 
-impl From<AsrError> for ProcessSourceError {
-    fn from(_: AsrError) -> Self {
-        Self::Transient("local transcription failed")
-    }
-}
-
-/// Adapts the bounded compiler-CLI subprocess to the compiler's transcriber
-/// interface so the processor shares narration preparation with the CLI.
-struct ProcessorTranscriber<'a> {
-    config: &'a AsrConfig,
-    work_directory: &'a Path,
-}
-
-impl Transcriber for ProcessorTranscriber<'_> {
-    fn transcribe(
-        &self,
-        request: &TranscriptionRequest<'_>,
-    ) -> Result<Vec<TranscriptSegment>, TranscribeError> {
-        transcribe_audio(self.config, request.audio_path, self.work_directory)
-            .map_err(|error| TranscribeError::new(error.to_string()))
+impl From<SourceError> for ProcessSourceError {
+    fn from(error: SourceError) -> Self {
+        match error {
+            SourceError::Invalid(reason) => Self::Invalid(reason),
+            SourceError::Transient(reason) => Self::Transient(reason),
+        }
     }
 }
 
@@ -241,38 +211,13 @@ fn process_source(
     expires_at: u64,
     source: &[u8],
 ) -> Result<PublishOutcome, ProcessSourceError> {
-    let extracted = extract_capture(source, store.root(), &config.limits)?;
-    let mut manifest = extracted.manifest;
-
-    if let Some(job) = manifest.narration_job() {
-        let audio_path = job
-            .audio_path(&extracted.capture_dir)
-            .map_err(|_| ProcessSourceError::Invalid("manifest audio is unavailable"))?;
-        // Empty ASR output means silence, not a reason to invent narration.
-        manifest.transcript = prepare_narration(
-            job,
-            &audio_path,
-            &ProcessorTranscriber {
-                config: &config.asr,
-                work_directory: &extracted.capture_dir,
-            },
-            None,
-        )
-        .map_err(|_| ProcessSourceError::Transient("local transcription failed"))?;
-    }
-
-    let mut compiled = compile_capture(&CompileInput {
-        manifest,
-        frames: None,
-        viewport: None,
-        options: None,
-    });
+    let mut compiled = compile_source(&config.asr, &config.limits, store.root(), source)?;
     store
         .publish_bundle(
             session_id,
             expires_at,
-            &extracted.capture_dir,
-            &mut compiled,
+            &compiled.capture_dir,
+            &mut compiled.compiled,
         )
         .map_err(Into::into)
 }

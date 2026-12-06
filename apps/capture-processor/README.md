@@ -6,10 +6,12 @@ compiles it with the canonical [`highlite-compiler`](../../crates/highlite-compi
 publishes only selected frame PNGs and their captions/narration to a persistent private
 directory. A separate read surface serves those artifacts to the portal Worker.
 
-It is not the portal, not the legacy relay, and not a browser path. It does not receive raw
-uploads from browsers, does not expose Convex storage, and does not publish raw source, full
-bundles, audio, video, or public links. The first deployment covers one Convex deployment and
-one Better Auth organization.
+It is not the portal, not the legacy relay, and not a browser path. The queue processor does not
+receive raw uploads from browsers, does not expose Convex storage, and does not publish raw
+source, full bundles, audio, video, or public links. The crate also builds a separate isolated
+[ephemeral render binary](#ephemeral-compile-endpoint-separate-binary) that accepts one anonymous
+raw ZIP per request and stores nothing. The first queue deployment covers one Convex deployment
+and one Better Auth organization.
 
 ## What it does
 
@@ -56,6 +58,79 @@ Expired directories are not served and are reaped by the same hourly reaper that
 temporary directories. Convex removes the raw ZIP when the processor reports a terminal
 outcome; the processor removes raw/bundle/audio/video files before publishing.
 
+## Ephemeral compile endpoint (separate binary)
+
+The crate also builds `highlite-capture-render`, an isolated service for one-shot native
+compilation. It shares the queue processor's extraction, ASR, and canonical compiler pipeline,
+but it has no Convex queue, no artifact directory, and no credentials. Every request is
+extracted, transcribed, compiled, rendered, and answered from a request-scoped temporary
+directory that is removed before the response is written.
+
+| Route              | Request                                              | Response                                                                                |
+| ------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `POST /compile`    | one raw capture ZIP, `Content-Type: application/zip` | `{"frames":[{"image":"data:image/png;base64,...","caption":"..."}],"transcript":"..."}` |
+| `OPTIONS /compile` | browser preflight for the configured portal origin   | `204` with CORS headers for that exact origin                                           |
+
+- `image` is a base64 PNG data URL of the compiler's rendered selected frame, including captured
+  annotations. Frames keep the canonical compiler order and cap (24). `caption` is the canonical
+  compiler caption. `transcript` joins the compiled transcript segments with single spaces and is
+  empty when the source has no narration.
+- Output is bounded to the signed-out landing page's trial compiler contract
+  (`apps/portal/src/features/landing/trial-compiler.ts`): at most 24 frames, 3 MiB of characters
+  per image data URL, 18 MiB across all frame data, 500 caption characters, 40,000 transcript
+  characters, and 24 MiB of serialized response. Oversized output fails with
+  `response_too_large` instead of returning partial data.
+- The request body is bounded to 12 MiB by default (configurable down to 1 KiB, never above the
+  archive limit). The archive is treated as anonymous, untrusted browser output and goes through
+  the same traversal, entry-type, decompressed-size, file-count, and manifest-media checks as the
+  queue path.
+- The endpoint is anonymous: no bearer token, session, Convex access, or relay access. It binds
+  loopback by default; a non-loopback bind requires
+  `HIGHLITE_EPHEMERAL_ALLOW_NON_LOOPBACK=1`. Put TLS and rate limiting at the proxy when exposing
+  it beyond a single trusted caller.
+- `HIGHLITE_EPHEMERAL_PORTAL_ORIGIN` is the one exact browser origin allowed to call it (for
+  example `https://highlite.example`). When set, `OPTIONS /compile` and `POST /compile` require
+  that exact `Origin`; the preflight returns `204` with `Access-Control-Allow-Origin` set to it,
+  `Access-Control-Allow-Methods: POST, OPTIONS`, `Access-Control-Allow-Headers: Content-Type,
+  Accept`, and `Access-Control-Max-Age: 600`, and the POST response also echoes the origin. No
+  credentials are allowed. A different origin, or any `Origin` when this value is unset, returns
+  `403` before the body is processed. POSTs with no `Origin` remain available for trusted
+  server-to-server callers.
+- Every response, including errors, is `Cache-Control: no-store`, `Pragma: no-cache`, and
+  `X-Content-Type-Options: nosniff`. Nothing is written to the artifact directory or any other
+  durable location.
+- Status codes: `200` success, `204` allowed preflight, `400` invalid archive/manifest, `403`
+  disallowed `Origin`, `405` preflight requested a method other than POST, `413` body over the
+  configured limit, `415` missing or non-ZIP content type, `500` internal render/transcription
+  failure or an output bound, `503` no render permit, and `504` the configured wall-clock timeout
+  elapsed.
+- Rendering is limited by `HIGHLITE_EPHEMERAL_MAX_CONCURRENCY` (default 2). A permit is owned by
+  the blocking compile task, so a timed-out request keeps its slot until its temporary files are
+  gone. The HTTP timeout does not kill the local child process; for this binary the effective ASR
+  timeout is the smaller of `HIGHLITE_EPHEMERAL_TIMEOUT_SECONDS` and
+  `HIGHLITE_CAPTURE_ASR_TIMEOUT_SECONDS`, so ASR cannot outlive the request bound.
+- The binary requires the same local `highlite-compiler` and Parakeet model as the processor. It
+  does not need the Convex site, processor token, artifact token, or artifact directory.
+
+Build and run it separately from the queue processor:
+
+```sh
+cargo build --release -p capture-processor --bin highlite-capture-render
+
+HIGHLITE_COMPILER_BIN="$PWD/target/release/highlite-compiler" \
+HIGHLITE_PARAKEET_BIN=/opt/parakeet/parakeet-cli \
+HIGHLITE_PARAKEET_MODEL=/opt/parakeet/model.gguf \
+HIGHLITE_EPHEMERAL_BIND=127.0.0.1:8790 \
+HIGHLITE_EPHEMERAL_PORTAL_ORIGIN=https://portal.example \
+./target/release/highlite-capture-render
+```
+
+`HIGHLITE_EPHEMERAL_WORK_DIR` optionally selects an absolute temporary root; it defaults to the
+operating system temporary directory. Each request creates and drops a `highlite-render-*`
+directory there. A crashed process can leave a temporary directory behind for the operating
+system's normal temp cleanup; no request content is retained by the service. See
+[`capture-render.env.example`](./capture-render.env.example) for placeholder configuration.
+
 ## Configuration
 
 All values are server-side environment variables. There are no browser values and no `VITE_`
@@ -78,9 +153,23 @@ names.
 | `HIGHLITE_PARAKEET_MODEL`                         | yes      | Local Parakeet GGUF model                                                  |
 | `HIGHLITE_FFMPEG`                                 | no       | Optional ffmpeg path used by the compiler adapters                         |
 
+The ephemeral render binary uses the shared compiler/ASR variables above plus:
+
+| Variable                                | Required | Meaning                                                                 |
+| --------------------------------------- | -------- | ----------------------------------------------------------------------- |
+| `HIGHLITE_EPHEMERAL_BIND`               | no       | `IP:port`, default `127.0.0.1:8790`                                     |
+| `HIGHLITE_EPHEMERAL_ALLOW_NON_LOOPBACK` | no       | Set to `1` to bind a non-loopback address                               |
+| `HIGHLITE_EPHEMERAL_MAX_CONCURRENCY`    | no       | Default `2`, 1-32                                                       |
+| `HIGHLITE_EPHEMERAL_TIMEOUT_SECONDS`    | no       | Default `600`, 1-3600                                                   |
+| `HIGHLITE_EPHEMERAL_MAX_REQUEST_BYTES`  | no       | Default 12 MiB, 1 KiB up to the archive's compressed-source bound       |
+| `HIGHLITE_EPHEMERAL_PORTAL_ORIGIN`      | no       | One exact browser origin allowed by CORS; unset rejects browser origins |
+| `HIGHLITE_EPHEMERAL_WORK_DIR`           | no       | Absolute existing temp root; defaults to the OS temporary directory     |
+
 Startup fails closed for a missing/weak/reused token, a non-absolute or group/world-accessible
 artifact directory, a bare-site URL with a path/query/credentials, a non-loopback plain-HTTP
-Convex origin, or a non-loopback artifact bind without the explicit opt-in.
+Convex origin, or a non-loopback artifact bind without the explicit opt-in. The render binary
+fails closed for a relative or missing work directory, a non-loopback bind without its own
+explicit opt-in, or a malformed/credentialed/pathed portal origin.
 
 Install `parakeet-cli` and `ffmpeg` on the processor host and configure the local Parakeet model
 and compiler binary before startup. Remove any legacy transcription mode override from the
@@ -172,7 +261,11 @@ The crate has unit and integration-style tests for:
 - bearer/Origin enforcement, no-store headers, no CORS, and opaque 404s;
 - bounded child-process success, timeout/group kill, non-zero exit, and output caps;
 - the full poll → extract → compile → publish → acknowledge path with a fake queue,
-  including idempotent re-acknowledgement and no-narration behavior.
+  including idempotent re-acknowledgement and no-narration behavior;
+- the ephemeral endpoint's data-URL frame shape, empty/narration transcript, no-store headers,
+  configured-origin CORS/preflight, Origin/content-type/oversize/invalid-input rejection,
+  landing-contract output bounds, concurrency exhaustion, timeout, and removal of the
+  request-scoped temporary directory.
 
 Run:
 

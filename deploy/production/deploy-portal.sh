@@ -36,11 +36,12 @@ cd "$scratch"
 # not the checkout's config (as a linked worktree would).
 git init -q
 
-unset CLOUDFLARE_ENV WRANGLER_CI_OVERRIDE_NAME VITE_CONVEX_URL VITE_CONVEX_SITE_URL
+unset CLOUDFLARE_ENV WRANGLER_CI_OVERRIDE_NAME
+unset VITE_CONVEX_URL VITE_CONVEX_SITE_URL VITE_HIGHLITE_TRIAL_ENDPOINT
 unset HIGHLITE_ALLOW_MISSING_WASM HIGHLITE_WASM_PACKAGE
 export WRANGLER_SEND_METRICS=false
 export CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false
-# Load only the two public values from the committed production configuration.
+# Load only the public values from the committed production configuration.
 convex_pair=$(node --input-type=module <<'JS'
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
@@ -49,15 +50,20 @@ const cloud = /^https:\/\/([a-z0-9-]+)\.convex\.cloud$/.exec(env.VITE_CONVEX_URL
 if (!cloud || env.VITE_CONVEX_SITE_URL !== `https://${cloud[1]}.convex.site`) {
   throw new Error('Expected a matching hosted Convex URL and site URL in portal.env.example');
 }
-console.log(env.VITE_CONVEX_URL, env.VITE_CONVEX_SITE_URL);
+const trial = /^https:\/\/[a-z0-9][a-z0-9.-]*\/compile$/.exec(env.VITE_HIGHLITE_TRIAL_ENDPOINT ?? '');
+if (!trial) {
+  throw new Error('Expected an exact HTTPS .../compile trial endpoint in portal.env.example');
+}
+console.log(env.VITE_CONVEX_URL, env.VITE_CONVEX_SITE_URL, env.VITE_HIGHLITE_TRIAL_ENDPOINT);
 JS
 )
-read -r VITE_CONVEX_URL VITE_CONVEX_SITE_URL <<< "$convex_pair"
-export VITE_CONVEX_URL VITE_CONVEX_SITE_URL
+read -r VITE_CONVEX_URL VITE_CONVEX_SITE_URL VITE_HIGHLITE_TRIAL_ENDPOINT <<< "$convex_pair"
+export VITE_CONVEX_URL VITE_CONVEX_SITE_URL VITE_HIGHLITE_TRIAL_ENDPOINT
 
 worker=highlite-portal
 config=dist/server/wrangler.json
-printf 'Building %s from %s (Convex: %s)\n' "$worker" "$revision" "$VITE_CONVEX_URL"
+printf 'Building %s from %s (Convex: %s; trial: %s)\n' \
+  "$worker" "$revision" "$VITE_CONVEX_URL" "$VITE_HIGHLITE_TRIAL_ENDPOINT"
 pnpm install --frozen-lockfile
 pnpm --filter '@highlite/sdk...' build
 pnpm --filter @highlite/portal build

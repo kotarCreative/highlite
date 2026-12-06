@@ -5,7 +5,7 @@ import { useCallback, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { BrandWordmark } from '@/features/portal/brand';
 import { CaptureFlow } from './capture-flow';
-import { DemoBrowser } from './demo-browser';
+import { LandingTrial } from './landing-trial';
 import { MarkerPaper } from './marker-paper';
 import { useInView } from './use-in-view';
 
@@ -20,7 +20,7 @@ export function SignedOutLanding() {
   const footer = useInView<HTMLElement>();
 
   return (
-    <div className="landing-page min-h-dvh bg-background">
+    <MarkerPaper active={markerActive} onExit={closeMarker}>
       <header className="border-b">
         <div className="landing-shell flex min-h-16 items-center justify-between gap-3 py-2">
           <BrandWordmark />
@@ -30,7 +30,7 @@ export function SignedOutLanding() {
         </div>
       </header>
 
-      <MarkerPaper active={markerActive} onExit={closeMarker}>
+      <main>
         <div className="landing-hero border-b">
           <div className="landing-shell grid items-center gap-11 py-14 sm:py-19 lg:grid-cols-[1fr_1.04fr] lg:gap-14 lg:py-24">
             <section ref={hero.ref} data-in-view={hero.inView} aria-labelledby="landing-title">
@@ -57,7 +57,7 @@ export function SignedOutLanding() {
                 </Button>
               </div>
             </section>
-            <DemoBrowser />
+            <LandingTrial />
           </div>
         </div>
 
@@ -88,7 +88,7 @@ export function SignedOutLanding() {
             </Button>
           </div>
         </section>
-      </MarkerPaper>
+      </main>
 
       <footer className="border-t">
         <div className="landing-shell flex flex-wrap items-center justify-between gap-3 py-5">
@@ -115,6 +115,6 @@ export function SignedOutLanding() {
           </div>
         </div>
       </footer>
-    </div>
+    </MarkerPaper>
   );
 }

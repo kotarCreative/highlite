@@ -174,46 +174,6 @@
   transform-origin: left;
 }
 
-.landing-browser {
-  box-shadow:
-    0 5px 0 var(--brand-shadow),
-    0 18px 40px -28px var(--brand-shadow);
-}
-
-.landing-demo-page {
-  --demo-tint: var(--highlight-orange);
-  background: color-mix(in srgb, var(--demo-tint) 13%, var(--background));
-}
-
-.landing-demo-page[data-example='dashboard'] {
-  --demo-tint: var(--success);
-}
-
-.landing-demo-page[data-example='docs'] {
-  --demo-tint: var(--highlight);
-}
-
-.landing-demo-tile {
-  background: color-mix(in srgb, var(--demo-tint) 23%, var(--muted));
-}
-
-.landing-demo-value[data-changed='true'] {
-  position: relative;
-  isolation: isolate;
-}
-
-.landing-demo-value[data-changed='true']::after {
-  position: absolute;
-  z-index: -1;
-  inset: auto -0.14em 0.06em;
-  height: 0.4em;
-  content: '';
-  border-radius: 0.04em 0.1em 0.03em 0.06em;
-  background: color-mix(in srgb, var(--highlight) 78%, transparent);
-  transform: rotate(-1.5deg);
-  transform-origin: left;
-}
-
 .landing-flow {
   background: var(--landing-flow-ink);
   color: var(--landing-flow-paper);
@@ -228,10 +188,6 @@
     animation: landing-swipe 720ms cubic-bezier(0.2, 0.75, 0.3, 1) both;
   }
 
-  .landing-demo-annotation {
-    animation: landing-annotate-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-
   .landing-record-dot {
     animation: landing-record 950ms ease-in-out 3;
   }
@@ -243,29 +199,21 @@
   }
 }
 
-@keyframes landing-annotate-in {
-  from {
-    opacity: 0;
-    transform: translateY(0.5rem);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @keyframes landing-record {
   50% {
     opacity: 0.45;
   }
 }
 
-.landing-paper[data-marker='true'] {
+.landing-paper[data-drawing='true'] {
   cursor:
     url('/marker-cursor.svg') 3 25,
     crosshair;
-  touch-action: pinch-zoom;
   user-select: none;
+}
+
+.landing-paper[data-marker='true'] {
+  touch-action: pinch-zoom;
 }
 
 .landing-paper[data-marker='true'] :is(a, button) {

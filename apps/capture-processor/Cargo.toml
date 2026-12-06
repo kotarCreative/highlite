@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 description = "Private processor and artifact reader for queued portal captures"
 publish = false
+default-run = "highlite-capture-processor"
 
 [lib]
 name = "capture_processor"
@@ -14,9 +15,14 @@ path = "src/lib.rs"
 name = "highlite-capture-processor"
 path = "src/main.rs"
 
+[[bin]]
+name = "highlite-capture-render"
+path = "src/bin/highlite-capture-render.rs"
+
 [dependencies]
 async-trait = "0.1"
 axum = "0.8"
+base64 = "0.22"
 fs2 = "0.4"
 highlite-compiler = { path = "../../crates/highlite-compiler" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }

@@ -90,6 +90,14 @@ pub struct ExtractedCapture {
     _work: TempDir,
 }
 
+impl ExtractedCapture {
+    /// Release the owned temporary directory alongside the extracted paths so a
+    /// caller can keep the tree alive while compiling and drop it afterwards.
+    pub(crate) fn into_parts(self) -> (TempDir, PathBuf, HighliteManifest) {
+        (self._work, self.capture_dir, self.manifest)
+    }
+}
+
 pub fn extract_capture(
     bytes: &[u8],
     work_parent: &Path,
