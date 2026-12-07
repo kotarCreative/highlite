@@ -1,7 +1,6 @@
-import { Highlighter, Plus } from 'lucide-react';
+import { Highlighter } from 'lucide-react';
 
 import { EmptyState } from '@/components/portal/state-panel';
-import { Button } from '@/components/ui/button';
 import { EmbedCard } from '@/features/embeds/embed-card';
 import type { EmbedSummary } from '@/features/embeds/types';
 
@@ -28,17 +27,7 @@ export function EmbedList({
         icon={Highlighter}
         titleAs="h3"
         title="No sites yet"
-        description="Add your first site to get an install snippet."
-        action={
-          isAdmin ? (
-            <Button asChild variant="outline" size="sm">
-              <a href="#add-site">
-                <Plus aria-hidden="true" className="size-4" />
-                Add your first site
-              </a>
-            </Button>
-          ) : null
-        }
+        description="Register your first site to get an install snippet."
       />
     );
   }

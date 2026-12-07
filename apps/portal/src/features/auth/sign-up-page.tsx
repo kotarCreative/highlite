@@ -102,6 +102,7 @@ export function SignUpPage({ invitationId }: SignUpPageProps) {
 
   return (
     <AuthShell
+      centered
       title={safeInvitationId ? 'Create an account to join' : 'Create an account'}
       description="Verify your email to start or join a workspace."
     >

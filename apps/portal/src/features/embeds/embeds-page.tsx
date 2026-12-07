@@ -1,8 +1,11 @@
 import { useMutation, useQuery_experimental } from 'convex/react';
+import { Plus } from 'lucide-react';
 import { useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Dialog, DialogTrigger } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api, type Id } from '@/features/backend/api';
 import { toPortalError } from '@/features/backend/errors';
@@ -65,10 +68,6 @@ function EmbedsData({
 
   return (
     <div className="space-y-4">
-      <h2 id="sites-heading" className="font-serif text-xl font-semibold">
-        Registered sites
-      </h2>
-
       {result.status === 'pending' ? (
         <div role="status" aria-live="polite" aria-busy="true">
           <span className="sr-only">Loading sites</span>
@@ -115,12 +114,14 @@ export function SiteConfiguration({ expectedOrgId, isAdmin }: SiteConfigurationP
 
   const [highlightedId, setHighlightedId] = useState<Id<'embeds'> | null>(null);
   const [queryAttempt, setQueryAttempt] = useState(0);
+  const [createOpen, setCreateOpen] = useState(false);
 
   async function handleCreate(draft: EmbedDraft): Promise<Id<'embeds'>> {
     // Keep the existing backend arg shape, but do not expose the retired
     // site-metadata editor. New sites write an empty legacy map.
     const embedId = await createEmbed({ ...draft, metadata: {}, expectedOrgId });
     setHighlightedId(embedId);
+    setCreateOpen(false);
     return embedId;
   }
 
@@ -130,8 +131,24 @@ export function SiteConfiguration({ expectedOrgId, isAdmin }: SiteConfigurationP
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)] lg:items-start">
-      <section aria-labelledby="sites-heading" className="min-w-0">
+    <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <section aria-labelledby="sites-heading" className="min-w-0 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 id="sites-heading" className="font-serif text-xl font-semibold">
+            Registered sites
+          </h2>
+          {isAdmin ? (
+            <DialogTrigger asChild>
+              <Button type="button" variant="highlight">
+                <Plus aria-hidden="true" />
+                Register a site
+              </Button>
+            </DialogTrigger>
+          ) : null}
+        </div>
+        <p role="status" className="sr-only">
+          {highlightedId ? 'Site registered. Its install snippet is in the site list.' : ''}
+        </p>
         <EmbedsData
           key={`${expectedOrgId}-${queryAttempt}`}
           expectedOrgId={expectedOrgId}
@@ -144,9 +161,7 @@ export function SiteConfiguration({ expectedOrgId, isAdmin }: SiteConfigurationP
         />
       </section>
 
-      <aside className="min-w-0 lg:sticky lg:top-24">
-        <EmbedForm isAdmin={isAdmin} onCreate={handleCreate} />
-      </aside>
-    </div>
+      {isAdmin && createOpen ? <EmbedForm onCreate={handleCreate} /> : null}
+    </Dialog>
   );
 }

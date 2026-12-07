@@ -19,6 +19,10 @@ export type ConnectionSaveInput = {
   secret: Record<string, string>;
 };
 
+const SELECT_CLASS =
+  'h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground shadow-xs transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60';
+const CUSTOM_OPTION = '__custom__';
+
 interface ConnectionFormProps {
   provider: IntegrationProvider;
   connection: IntegrationConnection | null;
@@ -54,8 +58,13 @@ function ConfigField({
 }) {
   const id = `integration-${field.key}`;
   const descriptionId = `${id}-help`;
+  const offersSuggestions = field.kind === 'text' && field.options.length > 0;
+  const [manualEntry, setManualEntry] = useState(false);
+  const usesCustomValue =
+    offersSuggestions &&
+    (manualEntry || (value !== '' && !field.options.some((option) => option.value === value)));
 
-  if (field.kind === 'select') {
+  if (field.kind === 'select' || offersSuggestions) {
     return (
       <div className="space-y-2">
         <Label htmlFor={id}>
@@ -64,20 +73,50 @@ function ConfigField({
         </Label>
         <select
           id={id}
-          name={field.key}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
+          name={usesCustomValue ? undefined : field.key}
+          value={usesCustomValue ? CUSTOM_OPTION : value}
+          onChange={(event) => {
+            const selected = event.target.value;
+            const isCustom = offersSuggestions && selected === CUSTOM_OPTION;
+            setManualEntry(isCustom);
+            onChange(isCustom ? '' : selected);
+          }}
           disabled={disabled}
-          className="h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground shadow-xs transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60"
+          className={SELECT_CLASS}
           aria-describedby={field.help ? descriptionId : undefined}
         >
-          {value === '' ? <option value="">Choose…</option> : null}
+          {offersSuggestions ? (
+            <option value="">Use provider default</option>
+          ) : value === '' ? (
+            <option value="">Choose…</option>
+          ) : null}
           {field.options.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>
           ))}
+          {offersSuggestions ? (
+            <option value={CUSTOM_OPTION}>Enter a custom model ID</option>
+          ) : null}
         </select>
+        {usesCustomValue ? (
+          <div className="space-y-2">
+            <Label htmlFor={`${id}-custom`}>Custom model ID</Label>
+            <Input
+              id={`${id}-custom`}
+              name={field.key}
+              value={value}
+              onChange={(event) => onChange(event.target.value)}
+              placeholder={field.placeholder ?? undefined}
+              disabled={disabled}
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              aria-describedby={field.help ? descriptionId : undefined}
+            />
+          </div>
+        ) : null}
         {field.help ? (
           <p id={descriptionId} className="text-xs leading-5 text-muted-foreground">
             {field.help}

@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Building2, LoaderCircle, LogOut } from 'lucide-react';
+import { Building2, Globe, LoaderCircle, LogOut, Plug, Users } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -97,8 +98,14 @@ function WorkspaceSwitcher() {
   );
 }
 
+const accountWorkspaceLinks = [
+  { to: '/admin', label: 'Sites', icon: Globe, adminOnly: true },
+  { to: '/workspace', label: 'Team', icon: Users, adminOnly: false },
+  { to: '/integrations', label: 'Integrations', icon: Plug, adminOnly: true },
+] as const;
+
 function AccountMenu() {
-  const { user, role, roleLabel } = useWorkspaceSession();
+  const { user, role, roleLabel, status, isAdmin } = useWorkspaceSession();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -152,6 +159,24 @@ function AccountMenu() {
           ) : null}
         </DropdownMenuLabel>
 
+        {status === 'ready' ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup aria-label="Workspace">
+              {accountWorkspaceLinks.map(({ to, label, icon: Icon, adminOnly }) =>
+                adminOnly && !isAdmin ? null : (
+                  <DropdownMenuItem key={to} asChild>
+                    <Link to={to} activeProps={{ className: 'bg-accent text-accent-foreground' }}>
+                      <Icon aria-hidden="true" />
+                      {label}
+                    </Link>
+                  </DropdownMenuItem>
+                ),
+              )}
+            </DropdownMenuGroup>
+          </>
+        ) : null}
+
         <DropdownMenuSeparator />
         <DropdownMenuItem
           variant="destructive"
@@ -182,9 +207,6 @@ function AccountMenu() {
 
 const workspaceLinks = [
   { to: '/sessions', label: 'Sessions' },
-  { to: '/admin', label: 'Sites', admin: true },
-  { to: '/workspace', label: 'Team' },
-  { to: '/integrations', label: 'Integrations', admin: true },
   { to: '/workflows', label: 'Automations', admin: true },
 ] as const;
 
@@ -199,7 +221,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
       />
 
       <header className="sticky top-0 z-40 border-b border-border/70 bg-background/90 backdrop-blur supports-[backdrop-filter]:bg-background/75">
-        <div className="portal-gutter w-full">
+        <div className="portal-container">
           <div className="flex flex-wrap items-center gap-x-3 lg:min-h-16 lg:gap-x-8">
             <Link
               to="/sessions"
@@ -243,7 +265,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <main className="portal-gutter relative z-10 w-full min-w-0 flex-1 py-8 lg:py-10">
+      <main className="portal-container relative z-10 min-w-0 flex-1 py-8 lg:py-10">
         {children}
       </main>
     </div>

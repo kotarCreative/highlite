@@ -1170,6 +1170,9 @@ and security model.
 - Connection tests are read-only and never send capture content. Model tests use fixed provider
   API paths on approved hosts. An MCP test checks that the configured endpoint answers and counts
   its advertised tools without listing names or invoking a tool.
+- OpenAI and Anthropic each have a **Default model** dropdown with bundled suggestions. The list
+  does not verify access for your API key; choose **Enter a custom model ID** for a model not shown.
+  **Use provider default** keeps the same default as leaving the setting blank.
 - To add an MCP server, choose **Custom MCP server**, enter the public HTTPS URL, choose
   **Read-only** or **Allow one change per run**, and save a bearer token. Convex is the only
   egress point; redirects, plain HTTP, and private or loopback hosts are rejected.

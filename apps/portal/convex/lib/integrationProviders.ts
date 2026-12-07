@@ -53,6 +53,10 @@ const MAX_AI_OUTPUT_TOKENS = 2_048;
 const MAX_WORKFLOW_TEXT_CHARS = 32_000;
 const OPENAI_DEFAULT_MODEL = 'gpt-4.1-mini';
 const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-4-5';
+// Curated suggestions for the existing Chat Completions and Messages adapters,
+// not a live inventory. See https://models.dev/ and the providers' model docs.
+const MODEL_PICKER_HELP =
+  'Suggestions don’t verify API key access. Leaving the custom model ID blank uses the provider default.';
 
 function unavailable(message: string): IntegrationTestResult {
   return { ok: false, code: 'provider_unavailable', message };
@@ -339,8 +343,15 @@ const openai: IntegrationProviderDefinition = {
       label: 'Default model',
       kind: 'text',
       required: false,
-      placeholder: 'gpt-4.1-mini',
-      help: 'Optional.',
+      placeholder: OPENAI_DEFAULT_MODEL,
+      help: MODEL_PICKER_HELP,
+      options: [
+        { value: OPENAI_DEFAULT_MODEL, label: 'GPT-4.1 mini' },
+        { value: 'gpt-4.1', label: 'GPT-4.1' },
+        { value: 'gpt-4.1-nano', label: 'GPT-4.1 nano' },
+        { value: 'gpt-4o', label: 'GPT-4o' },
+        { value: 'gpt-4o-mini', label: 'GPT-4o mini' },
+      ],
     },
     {
       key: 'organization',
@@ -391,8 +402,14 @@ const anthropic: IntegrationProviderDefinition = {
       label: 'Default model',
       kind: 'text',
       required: false,
-      placeholder: 'claude-sonnet-4-5',
-      help: 'Optional.',
+      placeholder: ANTHROPIC_DEFAULT_MODEL,
+      help: MODEL_PICKER_HELP,
+      options: [
+        { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+        { value: ANTHROPIC_DEFAULT_MODEL, label: 'Claude Sonnet 4.5' },
+        { value: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+        { value: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
+      ],
     },
   ],
   capabilities: ['text.generate'],

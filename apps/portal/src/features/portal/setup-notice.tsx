@@ -16,7 +16,7 @@ interface SetupNoticeProps {
 export function SetupNotice({ missing }: SetupNoticeProps) {
   return (
     <div className="flex min-h-dvh flex-col bg-background">
-      <main className="portal-gutter w-full space-y-8 py-8 lg:py-10">
+      <main className="portal-container space-y-8 py-8 lg:py-10">
         <BrandWordmark />
 
         <Card className="max-w-2xl border-border/80 shadow-sm">

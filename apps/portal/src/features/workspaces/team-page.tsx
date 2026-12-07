@@ -23,7 +23,7 @@ import { authErrorMessage } from '@/features/auth/auth-errors';
 import { isValidEmail, normalizeEmail } from '@/features/auth/auth-links';
 import { workspaceRoleLabel } from '@/features/workspaces/roles';
 import { useWorkspaceSession } from '@/features/workspaces/use-workspace-session';
-import { WorkspaceCreateCard } from '@/features/workspaces/workspace-create-card';
+import { WorkspaceCreateDialog } from '@/features/workspaces/workspace-create-card';
 import { WorkspaceList } from '@/features/workspaces/workspace-list';
 import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
 import { authClient } from '@/lib/auth-client';
@@ -401,23 +401,17 @@ export function TeamPage({ orgId }: { orgId: string }) {
           {isAdmin ? <InviteMemberCard organizationId={orgId} /> : <MemberAccessNote />}
 
           <Card className="gap-4">
-            <CardHeader className="gap-2">
+            <CardHeader className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2 font-serif text-lg">
                 <Building2 aria-hidden="true" className="size-4" />
                 Your workspaces
               </CardTitle>
+              <WorkspaceCreateDialog onCreated={refetchAll} />
             </CardHeader>
             <CardContent>
               <WorkspaceList />
             </CardContent>
           </Card>
-
-          <WorkspaceCreateCard
-            compact
-            title="Create another workspace"
-            description="You’ll own the new workspace and can invite a separate team."
-            onCreated={refetchAll}
-          />
         </aside>
       </div>
     </div>

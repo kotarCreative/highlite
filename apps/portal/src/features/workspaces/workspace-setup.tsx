@@ -458,11 +458,13 @@ export function WorkspaceFirstSiteSetup() {
 
   return (
     <div className="flex min-h-dvh flex-col bg-background">
-      <header className="portal-gutter flex min-h-16 w-full items-center border-b">
-        <BrandWordmark />
+      <header className="border-b">
+        <div className="portal-container flex min-h-16 items-center">
+          <BrandWordmark />
+        </div>
       </header>
 
-      <main className="portal-gutter w-full flex-1 py-8 lg:py-10">
+      <main className="portal-container flex-1 py-8 lg:py-10">
         <div className="w-full max-w-xl space-y-8">
           <h1 className="font-serif text-3xl font-semibold tracking-tight sm:text-4xl">
             First workspace setup

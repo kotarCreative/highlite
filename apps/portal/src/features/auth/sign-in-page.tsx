@@ -95,6 +95,7 @@ export function SignInPage({ invitationId }: SignInPageProps) {
 
   return (
     <AuthShell
+      centered
       title={safeInvitationId ? 'Sign in to join the workspace' : 'Sign in'}
       description={
         safeInvitationId

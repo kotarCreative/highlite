@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
+import { normalizeProviderConfig, toIntegrationCatalogEntry } from './integrationPolicy';
 import { getIntegrationProvider, listIntegrationProviders } from './integrationProviders';
 import { MCP_SERVERS_ENV } from './mcp';
 
@@ -87,6 +88,28 @@ describe('provider registry', () => {
       expect(provider.docsUrl.startsWith('https://')).toBe(true);
     }
     expect(getIntegrationProvider('missing')).toBeNull();
+  });
+
+  test.each([
+    ['openai', 'gpt-4.1-mini', 'ft:gpt-4.1-mini:example:custom'],
+    ['anthropic', 'claude-sonnet-4-5', 'claude-sonnet-4-5-20250929'],
+  ])('%s suggests models without requiring one from the list', (id, defaultModel, customModel) => {
+    const provider = getIntegrationProvider(id)!;
+    const field = toIntegrationCatalogEntry(provider).configFields.find(
+      (candidate) => candidate.key === 'defaultModel',
+    );
+    expect(field).toMatchObject({
+      kind: 'text',
+      options: expect.arrayContaining([expect.objectContaining({ value: defaultModel })]),
+    });
+    expect(normalizeProviderConfig(provider, { defaultModel: customModel })).toEqual({
+      ok: true,
+      value: { defaultModel: customModel },
+    });
+    expect(normalizeProviderConfig(provider, { defaultModel: '' })).toEqual({
+      ok: true,
+      value: {},
+    });
   });
 
   test('tests an OpenAI key with a read-only models request', async () => {

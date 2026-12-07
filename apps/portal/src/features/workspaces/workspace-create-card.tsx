@@ -1,10 +1,18 @@
-import { ArrowRight, Building2, LoaderCircle } from 'lucide-react';
+import { ArrowRight, Building2, LoaderCircle, Plus } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { authErrorMessage } from '@/features/auth/auth-errors';
@@ -17,9 +25,6 @@ const CREATE_FAILED_MESSAGE = 'The workspace could not be created. Try again.';
 interface WorkspaceCreateCardProps {
   /** Called after the new workspace and its first site are ready. */
   onCreated?: () => Promise<void> | void;
-  title?: string;
-  description?: string;
-  compact?: boolean;
 }
 
 interface FieldErrors {
@@ -34,12 +39,10 @@ interface FieldErrors {
  * owner; the setup provider then activates it and registers the first site
  * through the existing `embeds.create` tenant mutation.
  */
-export function WorkspaceCreateCard({
+function WorkspaceCreation({
   onCreated,
-  title = 'Create a workspace',
-  description = 'You’ll be the workspace owner. We’ll register your website as the first site.',
-  compact = false,
-}: WorkspaceCreateCardProps) {
+  inDialog = false,
+}: WorkspaceCreateCardProps & { inDialog?: boolean }) {
   const setup = useWorkspaceSetup();
   const session = authClient.useSession();
   const [name, setName] = useState('');
@@ -109,99 +112,144 @@ export function WorkspaceCreateCard({
     }
   }
 
+  const form = (
+    <form className="space-y-4" onSubmit={handleSubmit} noValidate>
+      <div className="space-y-2">
+        <Label htmlFor="workspace-name">Workspace name</Label>
+        <Input
+          id="workspace-name"
+          name="workspaceName"
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value);
+            setFieldErrors((current) => ({ ...current, name: undefined }));
+            setError(null);
+          }}
+          placeholder="Acme product team"
+          autoComplete="organization"
+          disabled={pending}
+          aria-invalid={fieldErrors.name ? true : undefined}
+          aria-describedby={fieldErrors.name ? 'workspace-name-error' : undefined}
+        />
+        {fieldErrors.name ? (
+          <p id="workspace-name-error" className="text-xs text-destructive">
+            {fieldErrors.name}
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            This is the team name people see when they switch workspaces.
+          </p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="workspace-website">Website URL</Label>
+        <Input
+          id="workspace-website"
+          name="websiteUrl"
+          type="url"
+          inputMode="url"
+          value={website}
+          onChange={(event) => {
+            setWebsite(event.target.value);
+            setFieldErrors((current) => ({ ...current, website: undefined }));
+            setError(null);
+          }}
+          placeholder="https://app.example.com"
+          autoComplete="url"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          disabled={pending}
+          aria-invalid={fieldErrors.website ? true : undefined}
+          aria-describedby={
+            fieldErrors.website ? 'workspace-website-error' : 'workspace-website-help'
+          }
+        />
+        {fieldErrors.website ? (
+          <p id="workspace-website-error" className="text-xs text-destructive">
+            {fieldErrors.website}
+          </p>
+        ) : (
+          <p id="workspace-website-help" className="text-xs leading-5 text-muted-foreground">
+            Origin only: <span className="font-mono">https://app.example.com</span>. We’ll register
+            it as your first site. Plain HTTP is only for localhost development.
+          </p>
+        )}
+      </div>
+
+      {error ? (
+        <Alert variant="destructive" id="workspace-error">
+          <AlertTitle>Couldn’t create the workspace</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <Button type="submit" variant="highlight" className="w-full" disabled={pending}>
+        {pending ? (
+          <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+        ) : (
+          <ArrowRight aria-hidden="true" className="size-4" />
+        )}
+        {pending ? 'Creating workspace…' : 'Create workspace'}
+      </Button>
+    </form>
+  );
+
+  if (inDialog) {
+    return (
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+        showCloseButton={!pending}
+        onEscapeKeyDown={(event) => {
+          if (pending) event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          if (pending) event.preventDefault();
+        }}
+      >
+        <DialogHeader className="pr-6 text-left">
+          <DialogTitle className="font-serif text-xl">Create another workspace</DialogTitle>
+          <DialogDescription>
+            Create a workspace with its own team and register its first website.
+          </DialogDescription>
+        </DialogHeader>
+        {form}
+      </DialogContent>
+    );
+  }
+
   return (
-    <Card className={compact ? 'gap-4' : 'gap-5'}>
+    <Card className="gap-5">
       <CardHeader className="gap-2">
         <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
           <Building2 aria-hidden="true" className="size-5" />
         </div>
-        <CardTitle className="font-serif text-xl">{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
+        <CardTitle className="font-serif text-xl">Create a workspace</CardTitle>
+        <CardDescription>
+          You’ll be the workspace owner. We’ll register your website as the first site.
+        </CardDescription>
       </CardHeader>
-
-      <CardContent>
-        <form className="space-y-4" onSubmit={handleSubmit} noValidate>
-          <div className="space-y-2">
-            <Label htmlFor="workspace-name">Workspace name</Label>
-            <Input
-              id="workspace-name"
-              name="workspaceName"
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value);
-                setFieldErrors((current) => ({ ...current, name: undefined }));
-                setError(null);
-              }}
-              placeholder="Acme product team"
-              autoComplete="organization"
-              disabled={pending}
-              aria-invalid={fieldErrors.name ? true : undefined}
-              aria-describedby={fieldErrors.name ? 'workspace-name-error' : undefined}
-            />
-            {fieldErrors.name ? (
-              <p id="workspace-name-error" className="text-xs text-destructive">
-                {fieldErrors.name}
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                This is the team name people see when they switch workspaces.
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="workspace-website">Website URL</Label>
-            <Input
-              id="workspace-website"
-              name="websiteUrl"
-              type="url"
-              inputMode="url"
-              value={website}
-              onChange={(event) => {
-                setWebsite(event.target.value);
-                setFieldErrors((current) => ({ ...current, website: undefined }));
-                setError(null);
-              }}
-              placeholder="https://app.example.com"
-              autoComplete="url"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              disabled={pending}
-              aria-invalid={fieldErrors.website ? true : undefined}
-              aria-describedby={
-                fieldErrors.website ? 'workspace-website-error' : 'workspace-website-help'
-              }
-            />
-            {fieldErrors.website ? (
-              <p id="workspace-website-error" className="text-xs text-destructive">
-                {fieldErrors.website}
-              </p>
-            ) : (
-              <p id="workspace-website-help" className="text-xs leading-5 text-muted-foreground">
-                Origin only: <span className="font-mono">https://app.example.com</span>. We’ll
-                register it as your first site. Plain HTTP is only for localhost development.
-              </p>
-            )}
-          </div>
-
-          {error ? (
-            <Alert variant="destructive" id="workspace-error">
-              <AlertTitle>Couldn’t create the workspace</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
-
-          <Button type="submit" variant="highlight" className="w-full" disabled={pending}>
-            {pending ? (
-              <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-            ) : (
-              <ArrowRight aria-hidden="true" className="size-4" />
-            )}
-            {pending ? 'Creating workspace…' : 'Create workspace'}
-          </Button>
-        </form>
-      </CardContent>
+      <CardContent>{form}</CardContent>
     </Card>
+  );
+}
+
+export function WorkspaceCreateCard(props: WorkspaceCreateCardProps) {
+  return <WorkspaceCreation {...props} />;
+}
+
+export function WorkspaceCreateDialog({ onCreated }: WorkspaceCreateCardProps) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" size="sm">
+          <Plus aria-hidden="true" />
+          Create workspace
+        </Button>
+      </DialogTrigger>
+      {open ? <WorkspaceCreation inDialog onCreated={onCreated} /> : null}
+    </Dialog>
   );
 }

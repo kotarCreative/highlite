@@ -125,8 +125,7 @@
 
 /* Public homepage: editorial paper, marker swipes, and a dark flow diagram. */
 .landing-shell {
-  width: min(100%, 80rem);
-  margin-inline: auto;
+  @apply portal-container;
   padding-inline: clamp(1rem, 5vw, 4rem);
 }
 
@@ -253,7 +252,8 @@
   }
 }
 
-@utility portal-gutter {
+@utility portal-container {
+  @apply mx-auto w-full max-w-7xl;
   padding-inline: clamp(1rem, 3.5vw, 4rem);
 }
 

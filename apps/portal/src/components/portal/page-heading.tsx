@@ -1,17 +1,24 @@
 import type { ReactNode } from 'react';
 
 import { Eyebrow, MarkerUnderline } from '@/features/portal/brand';
+import { cn } from '@/lib/utils';
 
 interface PageHeadingProps {
   eyebrow?: string;
   title: string;
   description?: ReactNode;
   actions?: ReactNode;
+  centered?: boolean;
 }
 
-export function PageHeading({ eyebrow, title, description, actions }: PageHeadingProps) {
+export function PageHeading({ eyebrow, title, description, actions, centered }: PageHeadingProps) {
   return (
-    <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 border-b pb-6">
+    <header
+      className={cn(
+        'flex flex-wrap items-end gap-x-8 gap-y-4 border-b pb-6',
+        centered ? 'justify-center text-center' : 'justify-between',
+      )}
+    >
       <div className="min-w-0 max-w-prose wrap-anywhere">
         {eyebrow ? <Eyebrow>{eyebrow}</Eyebrow> : null}
         <h1 className="font-serif text-3xl font-semibold tracking-tight text-foreground sm:text-4xl not-first:mt-3">
