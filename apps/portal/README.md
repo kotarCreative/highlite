@@ -1285,15 +1285,16 @@ the compiler to accept the exact portal origin. If a page CSP is configured, all
 compiler origin in `connect-src` and returned PNG previews in `img-src` (`data:`). The trial
 does not require a workspace or create a Sessions entry.
 
-To check locally, start a session, choose a non-sensitive tab, annotate it, and optionally
-enable the microphone and narrate. Finishing sends the source directly to the trial compiler;
-inspect the returned frames and transcript, then discard them or reload. Also try cancelling
+To check locally, open the floating Highlite launcher in the bottom-right corner, choose
+whether to allow microphone narration, share the landing tab, and annotate it. **Stop & process**
+sends the source directly to the trial compiler. Its selected frames and transcript open in a
+dialog automatically; closing the dialog discards the results from the page. Also try cancelling
 the permission prompt and navigating away before finishing: neither should send a recording.
 The standard installed workspace embed still uses its own **Stop & upload** flow.
 
-To test marker mode, use the highlighter icon in the footer, drag on the page, clear the
-ink, and press Escape to exit. The recorder and navigation buttons should still work with
-marker mode enabled, and every interaction should stay usable with reduced motion enabled.
+To test the highlighter, click and hold a non-interactive area of the homepage for half a
+second, then drag once the cursor changes. Releasing stops drawing immediately, and the ink
+fades after three seconds. Reduced-motion mode removes the ink without a gradual fade.
 
 ### Portal and embed tests
 

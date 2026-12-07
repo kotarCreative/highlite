@@ -187,10 +187,6 @@
   [data-in-view='true'] .landing-swipe::before {
     animation: landing-swipe 720ms cubic-bezier(0.2, 0.75, 0.3, 1) both;
   }
-
-  .landing-record-dot {
-    animation: landing-record 950ms ease-in-out 3;
-  }
 }
 
 @keyframes landing-swipe {
@@ -199,25 +195,12 @@
   }
 }
 
-@keyframes landing-record {
-  50% {
-    opacity: 0.45;
-  }
-}
-
-.landing-paper[data-drawing='true'] {
+.landing-paper[data-drawing='true'],
+.landing-paper[data-drawing='true'] * {
   cursor:
     url('/marker-cursor.svg') 3 25,
     crosshair;
   user-select: none;
-}
-
-.landing-paper[data-marker='true'] {
-  touch-action: pinch-zoom;
-}
-
-.landing-paper[data-marker='true'] :is(a, button) {
-  cursor: pointer;
 }
 
 .landing-ink {
@@ -233,6 +216,22 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   opacity: 0.45;
+}
+
+.landing-ink path[data-finished] {
+  animation: landing-ink-fade 750ms ease-out 3s forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-ink path[data-finished] {
+    animation-timing-function: step-end;
+  }
+}
+
+@keyframes landing-ink-fade {
+  to {
+    opacity: 0;
+  }
 }
 
 /* Explicit overrides for a future theme switcher; no token duplication. */

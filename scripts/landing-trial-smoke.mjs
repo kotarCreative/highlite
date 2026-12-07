@@ -9,8 +9,8 @@
  * records whether `getUserMedia` is touched.
  *
  * The smoke walks the rendered flow:
- *   Start trial recording -> approve the tab -> annotate the landing -> click a
- *   landing control -> Stop & process -> review returned frames/transcript
+ *   Open the floating launcher -> skip narration -> approve the tab -> annotate
+ *   the landing -> Stop & process -> review returned frames/transcript in a pop-up
  *   -> Discard review
  *
  * It then asserts the direct ZIP POST (no Authorization header) and the
@@ -302,7 +302,12 @@ try {
   browser = await chromium.launch({
     executablePath: chromiumPath,
     headless: true,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    args: [
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream',
+    ],
   });
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 
@@ -367,7 +372,7 @@ try {
         },
       });
     } catch {
-      // The data plane does not use getUserMedia when the microphone checkbox is off.
+      // The recording path does not use getUserMedia when narration is skipped.
     }
 
     Object.defineProperty(navigator, 'permissions', {
@@ -413,29 +418,30 @@ try {
     'The landing trial must not render the simulated demo page or example browser chrome.',
   );
 
-  const startButton = page.getByRole('button', { name: 'Start trial recording' });
-  await startButton.waitFor({ state: 'visible' });
   const setupAlert = page.getByRole('alert').filter({ hasText: /Trial compiler/i });
   if ((await setupAlert.count()) > 0 && (await setupAlert.first().isVisible())) {
     throw new Error(
       `The portal's trial endpoint is not usable: ${(await setupAlert.first().innerText()).trim()}`,
     );
   }
+  const startButton = page.getByRole('button', { name: 'Open Highlite tools' });
+  await startButton.waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#landing-trial [data-highlite-root]').count(), 0);
+  const launcherBox = await startButton.boundingBox();
   assert.ok(
-    await startButton.isEnabled(),
-    'The Start trial recording button is disabled; configure VITE_HIGHLITE_TRIAL_ENDPOINT.',
+    launcherBox && launcherBox.x > 1000 && launcherBox.y > 780,
+    'The launcher floats bottom-right.',
   );
-
   await startButton.click();
 
-  const permission = page.getByRole('dialog', { name: 'Current tab', exact: true });
-  await permission.waitFor({ state: 'visible' });
+  const microphonePermission = page.getByRole('dialog', { name: 'Microphone', exact: true });
+  await microphonePermission.waitFor({ state: 'visible' });
   assert.ok(
-    await permission
-      .getByText(/Stop & process sends this recording's source to the trial compiler/i)
-      .isVisible(),
+    await microphonePermission.getByText(/Stop & process sends your recording/i).isVisible(),
     'The pre-capture permission dialog must disclose the trial compiler upload.',
   );
+  await microphonePermission.getByRole('button', { name: 'Continue without audio' }).click();
+  const permission = page.getByRole('dialog', { name: 'Current tab', exact: true });
   assert.equal(
     await page.evaluate(() => window.__landingTrialSmoke.displayCalls),
     0,
@@ -443,7 +449,7 @@ try {
   );
   await permission.getByRole('button', { name: 'Share this tab' }).click();
 
-  const stop = page.locator('#landing-trial').getByRole('button', { name: 'Stop & process' });
+  const stop = page.getByRole('button', { name: 'Stop & process', exact: true });
   await stop.and(page.locator(':enabled')).waitFor({ state: 'visible' });
   assert.equal(
     await page.evaluate(() => window.__landingTrialSmoke.displayCalls),
@@ -612,16 +618,14 @@ try {
     )}\n`,
   );
 
-  const review = page.locator('section[aria-labelledby="trial-review-title"]');
+  const review = page.getByRole('dialog', { name: 'Selected frames & transcript' });
   await review.waitFor({ state: 'visible' });
   // The landing page renders at most TRIAL_MAX_FRAMES (24) validated frames.
   const expectedFrames = Math.min(payload.frames.length, 24);
   const images = review.locator('img');
   await page.waitForFunction(
     (count) => {
-      const rendered = [
-        ...document.querySelectorAll('section[aria-labelledby="trial-review-title"] img'),
-      ];
+      const rendered = [...document.querySelectorAll('[data-slot="dialog-content"] img')];
       return (
         rendered.length === count &&
         rendered.every(
@@ -640,8 +644,8 @@ try {
     'The returned transcript must render in the review.',
   );
   assert.ok(
-    await page.getByText('Review in memory', { exact: true }).isVisible(),
-    'The page must mark the returned review as in-memory only.',
+    await review.getByText('Closing this pop-up discards your trial results.').isVisible(),
+    'The dialog must explain that closing it discards the review.',
   );
   await page.screenshot({ path: join(runDir, 'review.png'), fullPage: true });
 
@@ -652,6 +656,36 @@ try {
     'Discarding the review must clear it from the page.',
   );
   assert.equal(state.posts.length, 1, 'Discard must not submit another trial recording.');
+
+  await startButton.click();
+  await microphonePermission.getByRole('button', { name: 'Allow microphone' }).click();
+  await permission.getByRole('button', { name: 'Cancel Highlite and discard' }).click();
+  await startButton.waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => window.__landingTrialSmoke.microphoneCalls), 1);
+  assert.equal(state.posts.length, 1, 'Cancelling after microphone opt-in must not submit audio.');
+
+  const paper = page.locator('.landing-paper');
+  const heading = page.getByRole('heading', { level: 1 });
+  await heading.click();
+  assert.equal(await paper.getAttribute('data-drawing'), 'false');
+  await heading.hover();
+  const headingBox = await heading.boundingBox();
+  assert.ok(headingBox);
+  await page.mouse.down();
+  assert.equal(await paper.getAttribute('data-drawing'), 'false');
+  await paper.and(page.locator('[data-drawing="true"]')).waitFor();
+  assert.match(await heading.evaluate((el) => getComputedStyle(el).cursor), /marker-cursor/);
+  await page.mouse.move(headingBox.x + headingBox.width, headingBox.y + 40, { steps: 10 });
+  const ink = page.locator('.landing-ink path');
+  await ink.waitFor({ state: 'attached' });
+  await page.mouse.up();
+  assert.equal(
+    await paper.getAttribute('data-drawing'),
+    'false',
+    'Releasing the hold must disable marker mode.',
+  );
+  assert.equal(await ink.count(), 1, 'The ink must linger after release.');
+  await ink.waitFor({ state: 'detached', timeout: 6_000 });
 
   assert.deepEqual(state.pageErrors, [], `Unexpected page errors:\n${state.pageErrors.join('\n')}`);
   const unexpectedConsole = state.consoleErrors.filter(

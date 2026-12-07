@@ -12,11 +12,12 @@ describe('public landing page', () => {
       <LandingTrial trialEndpoint="https://trial.example/compile" />,
     );
     expect(html).toContain('Live trial');
-    expect(html).toContain('Record this page');
-    expect(html).toContain('Annotate the real landing page');
-    expect(html).toContain('Start trial recording');
+    expect(html).toContain('Try Highlite right here');
+    expect(html).toContain('Look for Highlite in the bottom-right corner');
     expect(html).toContain('Stop &amp; process');
-    expect(html).toContain('Record microphone narration');
+    expect(html).toContain('choose whether to narrate with your microphone');
+    expect(html).not.toContain('Start trial recording');
+    expect(html).not.toContain('Selected frames &amp; transcript');
     expect(html).not.toContain('Orbit Analytics');
     expect(html).not.toContain('Sunday Supply');
     expect(html).not.toContain('Fieldnotes');
@@ -28,7 +29,7 @@ describe('public landing page', () => {
   it('shows a visible setup failure when the trial compiler is missing', () => {
     const html = renderToStaticMarkup(<LandingTrial trialEndpoint="" />);
     expect(html).toContain('Trial compiler is not configured');
-    expect(html).toContain('Start trial recording');
+    expect(html).not.toContain('Look for Highlite in the bottom-right corner');
   });
 
   it('offers different instructions for the same recording', () => {
@@ -38,14 +39,10 @@ describe('public landing page', () => {
     expect(html).toContain('Validate a report');
   });
 
-  it('makes the drawing surface available before opening the marker tools', () => {
-    const render = (active: boolean) =>
-      renderToStaticMarkup(
-        createElement(MarkerPaper, { active, onExit: () => undefined, children: 'Page content' }),
-      );
-    expect(render(false)).toContain('landing-ink');
-    expect(render(false)).not.toContain('Marker tools');
-    expect(render(true)).toContain('landing-ink');
-    expect(render(true)).toContain('Exit marker');
+  it('makes the drawing surface available without a separate marker control', () => {
+    const html = renderToStaticMarkup(createElement(MarkerPaper, { children: 'Page content' }));
+    expect(html).toContain('landing-ink');
+    expect(html).toContain('data-drawing="false"');
+    expect(html).not.toContain('Marker tools');
   });
 });

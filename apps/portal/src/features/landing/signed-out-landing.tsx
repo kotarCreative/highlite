@@ -1,6 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { ArrowDown, ArrowRight, Highlighter } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { ArrowDown, ArrowRight } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { BrandWordmark } from '@/features/portal/brand';
@@ -10,17 +9,11 @@ import { MarkerPaper } from './marker-paper';
 import { useInView } from './use-in-view';
 
 export function SignedOutLanding() {
-  const [markerActive, setMarkerActive] = useState(false);
-  const markerToggle = useRef<HTMLButtonElement>(null);
-  const closeMarker = useCallback(() => {
-    setMarkerActive(false);
-    markerToggle.current?.focus({ preventScroll: true });
-  }, []);
   const hero = useInView<HTMLElement>();
   const footer = useInView<HTMLElement>();
 
   return (
-    <MarkerPaper active={markerActive} onExit={closeMarker}>
+    <MarkerPaper>
       <header className="border-b">
         <div className="landing-shell flex min-h-16 items-center justify-between gap-3 py-2">
           <BrandWordmark />
@@ -90,29 +83,15 @@ export function SignedOutLanding() {
         </section>
       </main>
 
-      <footer className="border-t">
+      <footer className="border-t pb-16">
         <div className="landing-shell flex flex-wrap items-center justify-between gap-3 py-5">
           <BrandWordmark />
-          <div className="flex items-center gap-2">
-            <a
-              href="#how-it-works"
-              className="focus-ring rounded text-sm text-muted-foreground hover:underline"
-            >
-              Automation examples
-            </a>
-            <Button
-              ref={markerToggle}
-              type="button"
-              variant={markerActive ? 'highlight' : 'ghost'}
-              size="icon-sm"
-              aria-label="Marker mode"
-              title="Marker mode"
-              aria-pressed={markerActive}
-              onClick={() => setMarkerActive((active) => !active)}
-            >
-              <Highlighter aria-hidden="true" />
-            </Button>
-          </div>
+          <a
+            href="#how-it-works"
+            className="focus-ring rounded text-sm text-muted-foreground hover:underline"
+          >
+            Automation examples
+          </a>
         </div>
       </footer>
     </MarkerPaper>
