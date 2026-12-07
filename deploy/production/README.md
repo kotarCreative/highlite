@@ -71,6 +71,20 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Portal layout and workspace management release — 2026-12-07
+
+- **Commit:** `062ea743f71f`. Centers sign-in and account creation, caps portal content width,
+  moves Sites, Team, and Integrations into the account menu, adds provider-specific model
+  suggestions, and moves site registration and additional workspace creation into dialogs.
+- **Convex:** `useful-salamander-394` deployed from the same commit to serve the model suggestions.
+  The schema validated; no schema, index, or configuration changed.
+- **Portal Worker:** `dc789e54-d73d-4229-a347-bdeaba248851` at 100%, message `portal 062ea743f71f`.
+  Rollback version: `1d46175f-f0d5-4d7e-b4f1-09f68928ba72`. No other service was deployed.
+- **Verification:** Root `pnpm check` and both production dry runs passed. Live `/` redirected
+  to `/sessions` with 307; `/sessions`, `/sign-in`, `/sign-up`, and the assets referenced by
+  `/sessions` returned 200. Both embed asset hashes were unchanged. Signed-in flows and
+  production writes were not exercised.
+
 ## Signed-out trial recorder refresh fix — 2026-12-07
 
 - **Commit:** `a8dedcd`. A focus-triggered session read no longer replaces the mounted
