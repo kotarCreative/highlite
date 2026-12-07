@@ -67,6 +67,11 @@ export function useWorkspaceSession(): WorkspaceSessionState {
   const organizationsQuery = authClient.useListOrganizations();
   const activeOrganizationQuery = authClient.useActiveOrganization();
   const activeMemberQuery = authClient.useActiveMember();
+  const user = session.data?.user ?? null;
+  const lastReadWasSignedOut = useRef(false);
+  useEffect(() => {
+    if (!session.isPending && !session.error) lastReadWasSignedOut.current = user === null;
+  }, [session.isPending, session.error, user]);
 
   const sessionRefetch = session.refetch;
   const organizationsRefetch = organizationsQuery.refetch;
@@ -84,11 +89,12 @@ export function useWorkspaceSession(): WorkspaceSessionState {
 
   const snapshot = resolveWorkspaceSnapshot({
     session: {
-      user: session.data?.user ?? null,
+      user,
       activeOrganizationId: session.data?.session?.activeOrganizationId ?? null,
       isPending: session.isPending,
       isRefetching: session.isRefetching,
       error: session.error,
+      lastReadWasSignedOut: lastReadWasSignedOut.current,
     },
     organizations: {
       data: organizationsQuery.data,

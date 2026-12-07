@@ -99,6 +99,32 @@ function snapshotInput(
 }
 
 describe('workspace snapshot coherence', () => {
+  it.each([
+    { isPending: true, isRefetching: true, error: null, initial: 'loading' },
+    {
+      isPending: false,
+      isRefetching: false,
+      error: new Error('Offline'),
+      initial: 'session-error',
+    },
+  ])('keeps the resolved public landing mounted during a background session check', (check) => {
+    const { initial, ...flags } = check;
+    const session = { ...flags, user: null, activeOrganizationId: null };
+    expect(resolveWorkspaceSnapshot(snapshotInput({ session })).status).toBe(initial);
+    const snapshot = resolveWorkspaceSnapshot(
+      snapshotInput({ session: { ...session, lastReadWasSignedOut: true } }),
+    );
+    expect(snapshot.status).toBe('signed-out');
+    expect(snapshot.member).toBeNull();
+    expect(snapshot.isAdmin).toBe(false);
+  });
+
+  it('leaves the public landing when a background check finds a signed-in session', () => {
+    const input = snapshotInput();
+    input.session.lastReadWasSignedOut = true;
+    expect(resolveWorkspaceSnapshot(input).status).toBe('ready');
+  });
+
   it('exposes the active organization and member when both match the session', () => {
     const snapshot = resolveWorkspaceSnapshot(snapshotInput());
 

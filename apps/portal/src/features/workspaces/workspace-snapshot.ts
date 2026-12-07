@@ -29,6 +29,8 @@ export interface WorkspaceSessionSlice<TUser extends { emailVerified?: boolean |
   isPending: boolean;
   isRefetching: boolean;
   error: unknown;
+  /** Keep the public landing mounted across background reads, never the private workspace. */
+  lastReadWasSignedOut?: boolean;
 }
 
 export interface WorkspaceQuerySlice<TData> {
@@ -134,7 +136,9 @@ export function resolveWorkspaceSnapshot<
 
   let status: WorkspaceStatus;
 
-  if (session.isPending && !user) {
+  if (!user && session.lastReadWasSignedOut) {
+    status = 'signed-out';
+  } else if (session.isPending && !user) {
     status = 'loading';
   } else if (session.error && !user) {
     status = 'session-error';

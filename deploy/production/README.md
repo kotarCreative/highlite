@@ -71,6 +71,20 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Homepage trial and highlighter release — 2026-12-07
+
+- **Commit:** `8c01187`. The signed-out homepage uses the floating Highlite recorder with
+  optional microphone narration and a temporary results dialog. The separate page highlighter
+  starts after a half-second hold on non-interactive content, stops on release, and fades after
+  three seconds.
+- **Portal Worker:** `72872185-0e03-4412-9344-f249f96837a6` at 100%. Rollback version:
+  `5bc3a09c-0214-4a40-9bfe-6df311c51acb`. Convex, the executor, and Homebox services were not
+  changed. The `/embed/v2.js` hash was unchanged.
+- **Verification:** Root checks and the Worker dry run passed. On the live signed-out page,
+  Chromium verified the floating launcher and hold, draw, release, and fade gesture. The trial
+  endpoint returned 204 to the exact-origin preflight. No capture was started or sent in
+  production.
+
 ## Local executor production trial — 2026-12-06
 
 - **Commit:** `f37a75c`. This is the reviewed CodeMode issue-creation release. The Convex

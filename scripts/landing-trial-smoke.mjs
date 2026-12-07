@@ -448,9 +448,121 @@ try {
     'The page must not request display media before the user approves it.',
   );
   await permission.getByRole('button', { name: 'Share this tab' }).click();
-
   const stop = page.getByRole('button', { name: 'Stop & process', exact: true });
   await stop.and(page.locator(':enabled')).waitFor({ state: 'visible' });
+
+  // A real share picker returns focus to the page, and the app reads the
+  // session again in the background. Hold that read open so a transient
+  // loading shell cannot replace the active, signed-out recorder unnoticed.
+  const recorder = await page.locator('[data-highlite-root]').elementHandle();
+  assert.ok(recorder, 'The floating recorder must be mounted before the focus refresh.');
+  const recorderMark = `smoke-${Date.now().toString(36)}`;
+  await recorder.evaluate((host, mark) => {
+    host.dataset.smokeRecorder = mark;
+  }, recorderMark);
+
+  const isSessionRead = (url) =>
+    url.origin === portalUrl.origin && url.pathname === '/api/auth/get-session';
+  const isSessionResponse = (response) =>
+    response.request().method() === 'GET' && isSessionRead(new URL(response.url()));
+  const sessionReads = [];
+  const sessionHold = { hold: false, held: null, release: null, waiters: [] };
+  await page.route(isSessionRead, async (route) => {
+    const request = route.request();
+    const entry = { method: request.method(), url: request.url(), at: Date.now() };
+    sessionReads.push(entry);
+    if (sessionHold.hold) {
+      sessionHold.hold = false;
+      sessionHold.held = entry;
+      const gate = new Promise((resolve) => {
+        sessionHold.release = resolve;
+      });
+      for (const wake of sessionHold.waiters.splice(0)) wake(entry);
+      await gate;
+    }
+    await route.continue().catch(() => {});
+  });
+
+  function waitForHeldSessionRead(timeoutMs) {
+    return new Promise((resolve) => {
+      if (sessionHold.held) {
+        resolve(sessionHold.held);
+        return;
+      }
+      const timer = setTimeout(() => resolve(null), timeoutMs);
+      sessionHold.waiters.push((entry) => {
+        clearTimeout(timer);
+        resolve(entry);
+      });
+    });
+  }
+
+  const sessionReadsBeforeFocus = sessionReads.length;
+  const refreshResponse = page
+    .waitForResponse(isSessionResponse, { timeout: 15_000 })
+    .catch((error) => error);
+  sessionHold.hold = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  let focusedRead = await waitForHeldSessionRead(2_500);
+  if (!focusedRead) {
+    // The app coalesces focus refreshes for 20 seconds. Wait out that window
+    // from the last observed read, then ask once more.
+    const lastReadAt = sessionReads.at(-1)?.at ?? Date.now();
+    await page.waitForTimeout(Math.max(0, 20_100 - (Date.now() - lastReadAt)));
+    if (!sessionHold.held) {
+      sessionHold.hold = true;
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    }
+    focusedRead = await waitForHeldSessionRead(5_000);
+  }
+  assert.ok(
+    focusedRead,
+    `The focus refresh must request the session (${sessionReads.length - sessionReadsBeforeFocus} new read(s) observed).`,
+  );
+  assert.ok(
+    sessionReads.length > sessionReadsBeforeFocus,
+    'The focus refresh must start a new session read.',
+  );
+  const focusedUrl = new URL(focusedRead.url);
+  assert.equal(focusedRead.method, 'GET', 'The focus refresh must read the session with GET.');
+  assert.equal(
+    focusedUrl.origin,
+    portalUrl.origin,
+    'The focus refresh must use the portal origin.',
+  );
+  assert.equal(
+    focusedUrl.pathname,
+    '/api/auth/get-session',
+    'The focus refresh must request the portal auth session route.',
+  );
+
+  // Let the pending session render commit while the read is still held.
+  await page.waitForTimeout(300);
+  assert.ok(
+    await page.evaluate((mark) => {
+      const host = document.querySelector(`[data-highlite-root][data-smoke-recorder="${mark}"]`);
+      return Boolean(host && host.isConnected);
+    }, recorderMark),
+    'A background session read replaced the signed-out recorder.',
+  );
+
+  sessionHold.release?.();
+  const refresh = await refreshResponse;
+  assert.ok(
+    !(refresh instanceof Error),
+    `The held session read did not respond: ${refresh instanceof Error ? refresh.message : refresh}`,
+  );
+  assert.equal(refresh.status(), 200, `Unexpected session response ${refresh.status()}.`);
+  assert.equal(await refresh.json(), null, 'The landing trial must stay signed out.');
+  await page.waitForTimeout(150);
+  assert.ok(
+    await page.evaluate((mark) => {
+      const host = document.querySelector(`[data-highlite-root][data-smoke-recorder="${mark}"]`);
+      return Boolean(host && host.isConnected);
+    }, recorderMark),
+    'The recorder was replaced after the session read resolved.',
+  );
+
   assert.equal(
     await page.evaluate(() => window.__landingTrialSmoke.displayCalls),
     1,
