@@ -71,6 +71,23 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Signed-out trial recorder refresh fix — 2026-12-07
+
+- **Commit:** `a8dedcd`. A focus-triggered session read no longer replaces the mounted
+  signed-out landing with a transient loading shell. The recorder, and any capture in progress,
+  stay mounted until the read resolves; a signed-in result still leaves the public landing.
+  No Convex, executor, Homebox, binding, secret, route, or service changed.
+- **Portal Worker:** `1d46175f-f0d5-4d7e-b4f1-09f68928ba72` at 100%, deployment
+  `9fc0b26b-22a8-4228-8b6d-04c7d388781d`, message `portal a8dedcd25a66`. Rollback version:
+  `72872185-0e03-4412-9344-f249f96837a6`. The `/embed/v2.js` and `/embed/compiler-v2.wasm`
+  hashes were unchanged from the previous release.
+- **Verification:** Root checks passed before commit, the pre-commit hook reran them, and the
+  production dry run passed. The release was published from clean `a8dedcd`. Live signed-out
+  Chromium with synthetic display media started the trial recorder, held the focus-triggered
+  `/api/auth/get-session` read open, and confirmed the same recorder stayed mounted while the
+  read was pending and after it returned `200 null`. Discard completed without any POST; no
+  capture was uploaded. `/` redirected to `/sessions` with 307 and `/sessions` returned 200.
+
 ## Homepage trial and highlighter release — 2026-12-07
 
 - **Commit:** `8c01187`. The signed-out homepage uses the floating Highlite recorder with
