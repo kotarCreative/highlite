@@ -35,6 +35,8 @@ import type * as lib_mcpOAuth from "../lib/mcpOAuth.js";
 import type * as lib_recordingArtifactConfig from "../lib/recordingArtifactConfig.js";
 import type * as lib_recordingArtifacts from "../lib/recordingArtifacts.js";
 import type * as lib_recordingContract from "../lib/recordingContract.js";
+import type * as lib_reviewedActionPlan from "../lib/reviewedActionPlan.js";
+import type * as lib_reviewedIssue from "../lib/reviewedIssue.js";
 import type * as lib_sessionAutomation from "../lib/sessionAutomation.js";
 import type * as lib_sessionAutomationValidators from "../lib/sessionAutomationValidators.js";
 import type * as lib_sessionMetadata from "../lib/sessionMetadata.js";
@@ -87,6 +89,8 @@ declare const fullApi: ApiFromModules<{
   "lib/recordingArtifactConfig": typeof lib_recordingArtifactConfig;
   "lib/recordingArtifacts": typeof lib_recordingArtifacts;
   "lib/recordingContract": typeof lib_recordingContract;
+  "lib/reviewedActionPlan": typeof lib_reviewedActionPlan;
+  "lib/reviewedIssue": typeof lib_reviewedIssue;
   "lib/sessionAutomation": typeof lib_sessionAutomation;
   "lib/sessionAutomationValidators": typeof lib_sessionAutomationValidators;
   "lib/sessionMetadata": typeof lib_sessionMetadata;

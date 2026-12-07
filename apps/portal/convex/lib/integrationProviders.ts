@@ -709,7 +709,9 @@ function mcpProvider(server: McpServer): IntegrationProviderDefinition {
     id: providerId,
     name: server.label,
     category: 'tools',
-    description: 'Operator-pinned MCP server.',
+    description: server.issueAction
+      ? 'Operator-pinned MCP server approved for reviewed issue creation.'
+      : 'Operator-pinned MCP server.',
     docsUrl: 'https://modelcontextprotocol.io/introduction',
     authKind: 'api-key',
     allowCustomLabel: false,

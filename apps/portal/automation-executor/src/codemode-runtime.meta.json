@@ -1,0 +1,10 @@
+{
+  "package": "@opencode/codemode",
+  "version": "2.4.5",
+  "license": "MIT",
+  "source": "https://www.npmjs.com/package/@opencode/codemode",
+  "effectVersion": "4.1.0",
+  "entry": "sandbox/codemode.ts",
+  "entrySha256": "116dcf50cbe433fa6b80f1523ca6d9864a150d44d2717b5a67b3345186af1247",
+  "bundleSha256": "7c2a3ca8dd9c2ac7102db280c79552598fe4b5a2a6338ebb50ff0da25c4a4ee0"
+}

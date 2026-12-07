@@ -59,6 +59,7 @@ async function bundleHost() {
     target: 'es2022',
     charset: 'utf8',
     external: ['cloudflare:workers'],
+    loader: { '.txt': 'text' },
     sourcemap: false,
   });
   return result.outputFiles[0].text;

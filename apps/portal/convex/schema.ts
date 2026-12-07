@@ -10,6 +10,7 @@ import {
   automationPendingTool,
   automationRunStatus,
   automationToolAccess,
+  reviewedIssueActivation,
 } from './lib/sessionAutomationValidators';
 
 /**
@@ -81,7 +82,7 @@ export const captureUploads = defineTable({
   sizeBytes: v.number(),
   /** Bounded host labels captured once at deliberate Stop & upload. */
   metadata: v.optional(v.record(v.string(), v.string())),
-  workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2))),
+  workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2), v.literal(3))),
   storageId: v.optional(v.id('_storage')),
   createdAt: v.number(),
   expiresAt: v.number(),
@@ -189,8 +190,12 @@ const sessionAutomationActivations = defineTable({
   workspaceId: v.id('workspaces'),
   revision: v.number(),
   prompt: v.string(),
-  model: automationConnectionPin,
+  /** Absent for an explicitly reviewed issue-create activation. */
+  model: v.optional(automationConnectionPin),
   tools: v.array(automationConnectionPin),
+  /** Explicit reviewed issue-create mode. Absent on legacy activations. */
+  reviewedIssue: v.optional(v.boolean()),
+  reviewedIssuePlan: v.optional(reviewedIssueActivation),
   enabledAt: v.number(),
 }).index('by_workspace', ['workspaceId']);
 

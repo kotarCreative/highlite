@@ -366,7 +366,9 @@ connection for execution.
   boundary; a compromised server can mislabel a destructive tool, so use Write or Admin only for
   trusted servers. Do not claim SSRF-proof behavior or reviewed-tool guarantees for an
   admin-supplied server; hardening and allowlisting are a later decision. The native Jira
-  integration is legacy, and relay recipes remain separate.
+  integration is legacy, and relay recipes remain separate. The transport is the official
+  `@modelcontextprotocol/client` package, wrapped by `convex/lib/mcp.ts` so the endpoint,
+  redirect, byte, session, live-grant, and no-uncertain-retry rules above stay in one owner.
 
 ## Session automations
 
@@ -395,6 +397,27 @@ Connection changes invalidate the active grants. Never activate or replay legacy
   a per-run change limit (1, 3, 5, or 10 successful writes), and total tool calls are capped at 10. The operator catalog pins reviewed tools and modes and remains limited to one write per
   run. Atomically claim a write and never retry after uncertainty. Pause revokes future broker
   calls, not requests already in flight.
+- **Reviewed issue-create is an explicit second mode.** A workspace admin may save a reviewed
+  issue draft instead of a prompt/model: exactly one operator-reviewed catalog connection whose
+  `HIGHLITE_MCP_SERVERS` entry carries the exact `issueAction: { destination, tool }` pin. The
+  tool must be one of that server's `automatic` tools. The destination comes only from the
+  operator pin, never from the draft, embed, or recording.
+- The overview returns `reviewedIssuePreview` with the destination, upstream tool, action
+  version, connection name, and an exact `approvalToken` bound to the current draft revision and
+  connection scope/credential/update pin. Enabling a reviewed draft requires that token and
+  revalidates it against the current draft; a changed revision, connection, label/credential, or
+  destination requires a fresh preview. The token is never stored in Convex.
+- A reviewed activation has no model. `convex/lib/reviewedActionPlan.ts` derives one fixed title
+  and a bounded body from the processed captions/narration; Convex signs the exact
+  run/permit/input/destination and the one logical `issues.create` grant for
+  `/actions/run`. The executor re-derives the same plan against its signed destination.
+- The broker has no model path for a reviewed run. It atomically claims one write, requires the
+  exact `{ destination, title, body }` string keys, requires the destination to equal the
+  activation pin, and rejects a second call. There is no automatic retry after uncertainty.
+- **Disclosure is mode-specific.** Model automation requires marker version 2 or newer. Reviewed
+  issue creation requires marker version 3, which explicitly discloses that an approved
+  automation can create a ticket containing captions/narration-derived text in an external
+  tracker. Version 2 must never authorize the reviewed write.
 
 ## Stack and tooling
 

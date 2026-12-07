@@ -4,6 +4,14 @@
  * The client secret never leaves the server. Callers mint a short-lived access
  * token immediately before discovery or a tool call and store only the token
  * for the lifetime of the automation run.
+ *
+ * This exchange stays deliberately separate from the official MCP client
+ * transport: it posts to the workspace's exact configured token endpoint (with
+ * no OAuth discovery, redirect following, or retry), then the transport sends
+ * the minted token as a plain bearer credential. The SDK's discovery-based
+ * `ClientCredentialsProvider` is not used because it would contact whatever
+ * authorization server the MCP endpoint advertises instead of the pinned
+ * endpoint, which this deployment does not allow.
  */
 
 import { MCP_OAUTH_PROVIDER_ID, normalizeMcpEndpoint } from './mcp';

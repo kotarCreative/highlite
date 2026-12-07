@@ -318,8 +318,8 @@ describe('custom MCP provider', () => {
     });
 
     expect(result).toEqual({ ok: true, message: 'Credential accepted. 3 tools available.' });
-    const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe(CUSTOM_URL);
+    const [url] = fetchMock.mock.calls[0] as unknown as [string | URL, RequestInit];
+    expect(String(url)).toBe(CUSTOM_URL);
     const methods = fetchMock.mock.calls
       .map(([, init]) =>
         typeof init?.body === 'string'
@@ -431,7 +431,7 @@ describe('OAuth MCP provider', () => {
       if (typeof init?.body !== 'string') return false;
       return (JSON.parse(init.body) as { method?: string }).method === 'initialize';
     });
-    expect((initialize?.[1]?.headers as Record<string, string> | undefined)?.authorization).toBe(
+    expect(new Headers(initialize?.[1]?.headers).get('authorization')).toBe(
       'Bearer oauth-access-token',
     );
     expect(JSON.stringify(result)).not.toContain('oauth-access-token');

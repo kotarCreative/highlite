@@ -5,6 +5,8 @@ export const automationDraftFields = {
   prompt: v.string(),
   modelId: v.union(v.id('integrations'), v.null()),
   toolIds: v.array(v.id('integrations')),
+  /** Explicit reviewed issue-create mode. Absent on legacy drafts. */
+  reviewedIssue: v.optional(v.boolean()),
 };
 export const automationDraft = v.object(automationDraftFields);
 
@@ -21,6 +23,23 @@ export const automationConnection = v.object({
   providerId: v.string(),
   config: v.record(v.string(), v.string()),
   secret: v.object({ keyVersion: v.string(), iv: v.string(), ciphertext: v.string() }),
+});
+
+/** Exact reviewed issue-create pin copied onto an activation. */
+export const reviewedIssueActivation = v.object({
+  destination: v.string(),
+  toolName: v.string(),
+  version: v.number(),
+});
+
+export const reviewedIssuePreview = v.object({
+  connectionId: v.id('integrations'),
+  destination: v.string(),
+  toolName: v.string(),
+  version: v.number(),
+  connectionName: v.string(),
+  /** Exact admin approval bound to the current draft/revision/connection pin. */
+  approvalToken: v.string(),
 });
 
 export const automationToolAccess = v.union(
@@ -59,6 +78,8 @@ export const automationOverview = v.object({
   activeRevision: v.union(v.number(), v.null()),
   ready: v.boolean(),
   rateLimited: v.boolean(),
+  /** Present only for a valid reviewed-mode draft and exact connection pin. */
+  reviewedIssuePreview: v.optional(reviewedIssuePreview),
   runs: v.array(
     v.object({
       id: v.id('sessionAutomationRuns'),

@@ -21,6 +21,16 @@
       "binding": "LOADER",
     },
   ],
+  // The reviewed CodeMode interpreter is a generated, version-pinned text
+  // module. build.mjs regenerates it from @opencode/codemode and records the
+  // dependency version and hashes in src/codemode-runtime.meta.json.
+  "rules": [
+    {
+      "type": "Text",
+      "globs": ["**/codemode-runtime.txt"],
+      "fallthrough": true,
+    },
+  ],
   // Runtime configuration is supplied by the operator, never committed:
   //   secret  HIGHLITE_AUTOMATION_EXECUTOR_KEY   high-entropy bearer key shared with Convex
   //   var     HIGHLITE_AUTOMATION_BROKER_URL     exact https://<deployment>.convex.site

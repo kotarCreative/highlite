@@ -13,8 +13,8 @@ import type { AutomationTool, ProviderId, RunInput, RunStatus } from './types';
 export const AUTOMATION_BROKER_PATH = '/api/session-automation/broker';
 
 const EXECUTOR_KEY_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
-const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
-const PRINTABLE_PATTERN = /^[\x21-\x7E]{16,256}$/;
+export const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+export const PERMIT_PATTERN = /^[\x21-\x7E]{16,256}$/;
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const PROVIDERS = new Set<ProviderId>(['openai', 'anthropic']);
 const RUN_STATUSES = new Set<RunStatus>(['done', 'failed', 'uncertain', 'stopped']);
@@ -70,7 +70,7 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return isPlainRecord(value) && Object.values(value).every((entry) => typeof entry === 'string');
 }
 
-function hasUnsupportedControlCharacters(value: string, allowLineBreaks: boolean): boolean {
+export function hasUnsupportedControlCharacters(value: string, allowLineBreaks: boolean): boolean {
   for (const character of value) {
     const code = character.codePointAt(0)!;
     if (allowLineBreaks && (code === 0x09 || code === 0x0a || code === 0x0d)) continue;
@@ -147,7 +147,7 @@ export function parseRunInput(value: unknown): RunInput | null {
   const { runId, permit, model, prompt, recordingText, tools } = value;
 
   if (typeof runId !== 'string' || !RUN_ID_PATTERN.test(runId)) return null;
-  if (typeof permit !== 'string' || !PRINTABLE_PATTERN.test(permit)) return null;
+  if (typeof permit !== 'string' || !PERMIT_PATTERN.test(permit)) return null;
 
   const parsedModel = parseModel(model);
   if (!parsedModel) return null;

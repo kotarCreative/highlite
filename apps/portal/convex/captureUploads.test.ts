@@ -594,7 +594,7 @@ describe('capture upload POST', () => {
     const current = await upload(t, site, {
       uploadId: uuid(731),
       body: zipBytes(16),
-      workflowDisclosure: '2',
+      workflowDisclosure: '3',
     });
     expect(current.status).toBe(201);
     const currentPayload = await current.json();
@@ -619,12 +619,20 @@ describe('capture upload POST', () => {
     expect(lateMarker.status).toBe(200);
     expect(await lateMarker.json()).toEqual(unmarkedPayload);
 
+    const modelMarker = await upload(t, site, {
+      uploadId: uuid(734),
+      body: zipBytes(16),
+      workflowDisclosure: '2',
+    });
+    expect(modelMarker.status).toBe(201);
+    const modelPayload = await modelMarker.json();
+
     // A newer marker version is a consent record this deployment does not
     // understand, so it is stored as absent rather than rejecting the upload.
     const unknown = await upload(t, site, {
       uploadId: uuid(733),
       body: zipBytes(16),
-      workflowDisclosure: '3',
+      workflowDisclosure: '4',
     });
     expect(unknown.status).toBe(201);
     const unknownPayload = await unknown.json();
@@ -632,7 +640,8 @@ describe('capture upload POST', () => {
     const rows = await t.run(async (ctx) => await ctx.db.query('captureUploads').collect());
     const bySession = new Map(rows.map((row) => [row.sessionId, row]));
     expect(bySession.get(legacyPayload.sessionId)?.workflowDisclosure).toBe(1);
-    expect(bySession.get(currentPayload.sessionId)?.workflowDisclosure).toBe(2);
+    expect(bySession.get(currentPayload.sessionId)?.workflowDisclosure).toBe(3);
+    expect(bySession.get(modelPayload.sessionId)?.workflowDisclosure).toBe(2);
     expect(bySession.get(unmarkedPayload.sessionId)?.workflowDisclosure).toBeUndefined();
     expect(bySession.get(unknownPayload.sessionId)?.workflowDisclosure).toBeUndefined();
   });

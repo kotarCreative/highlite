@@ -192,11 +192,26 @@ export const automationBroker = httpAction(async (ctx, request) => {
     runId: input.runId as Id<'sessionAutomationRuns'>,
     permitHash: await automationDigest(input.permit),
   };
+  const argKeys = args ? Object.keys(args).sort() : [];
+  const reviewedArgs =
+    args &&
+    argKeys.length === 3 &&
+    argKeys[0] === 'body' &&
+    argKeys[1] === 'destination' &&
+    argKeys[2] === 'title' &&
+    typeof args.body === 'string' &&
+    typeof args.destination === 'string' &&
+    typeof args.title === 'string'
+      ? { body: args.body, destination: args.destination, title: args.title }
+      : undefined;
   try {
     const claim = await ctx.runMutation(internal.sessionAutomation.brokerClaim, {
       ...claimArgs,
       op: input.op,
       ...(name ? { name } : {}),
+      ...(typeof args?.destination === 'string' ? { destination: args.destination } : {}),
+      ...(argKeys.length > 0 ? { argKeys } : {}),
+      ...(reviewedArgs ? { reviewedArgs } : {}),
     });
     if (input.op === 'live') return json({ ok: claim !== null });
     const connection = claim?.connection;

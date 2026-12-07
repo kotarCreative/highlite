@@ -1,0 +1,3 @@
+# Generated, version-pinned interpreter bundle. Review the source, dependency
+# version, and hashes in src/codemode-runtime.meta.json instead of this line.
+src/codemode-runtime.txt linguist-generated=true -diff

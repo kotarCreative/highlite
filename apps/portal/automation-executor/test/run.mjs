@@ -18,8 +18,18 @@ const directory = path.dirname(fileURLToPath(import.meta.url));
 const outdir = await mkdtemp(path.join(tmpdir(), 'highlite-automation-executor-'));
 
 try {
+  const entries = [
+    'protocol.test.ts',
+    'broker.test.ts',
+    'codemode-protocol.test.ts',
+    'codemode-broker.test.ts',
+    'codemode-actions.test.ts',
+    'reviewed-action-plan.test.ts',
+    'action-selection.test.ts',
+  ].map((file) => path.join(directory, file));
+
   await build({
-    entryPoints: [path.join(directory, 'protocol.test.ts'), path.join(directory, 'broker.test.ts')],
+    entryPoints: entries,
     bundle: true,
     write: true,
     format: 'esm',
@@ -32,7 +42,7 @@ try {
 
   const child = spawn(
     process.execPath,
-    ['--test', path.join(outdir, 'protocol.test.mjs'), path.join(outdir, 'broker.test.mjs')],
+    ['--test', ...entries.map((entry) => path.join(outdir, `${path.basename(entry, '.ts')}.mjs`))],
     { stdio: 'inherit' },
   );
   const exitCode = await new Promise((resolve) => child.on('exit', resolve));

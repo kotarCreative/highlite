@@ -623,6 +623,13 @@ Otherwise do nothing.” The prompt cannot grant permissions or enable tools. Pa
 dispatch and revokes further requests from active runs, but cannot undo a request already sent.
 Editing or retesting a connection requires re-enabling the automation.
 
+For a predictable write without a per-run model call, choose **Reviewed issue creation**.
+Select an operator-reviewed issue tracker connection, save the draft, and review the flowchart.
+It shows the exact tool and fixed destination. On eligible recordings, the action skips empty
+text and can create at most one issue containing bounded captions and narration. The issue
+tracker may retain that text after the recording expires. Confirm the saved revision, then
+choose **Approve & enable**. Workspace-added MCP connections are not eligible for this mode.
+
 Only recordings uploaded with the current disclosure after activation qualify. Old drafts are
 not converted or replayed, and failed or legacy relay sessions do not trigger runs. The model
 receives bounded captions and narration; selected MCP tools may receive relevant details in their

@@ -1,0 +1,22 @@
+{
+  "name": "@highlite/automation-executor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated Cloudflare Worker for model-driven automations and reviewed CodeMode actions.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:check": "node build.mjs --check",
+    "test": "node test/run.mjs",
+    "smoke": "node smoke/runtime.mjs && node smoke/codemode-runtime.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opencode/codemode": "2.4.5",
+    "effect": "4.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0",
+    "typescript": "^5.9.3"
+  }
+}

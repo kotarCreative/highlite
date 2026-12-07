@@ -1,4 +1,5 @@
 import { convexTest } from 'convex-test';
+import { ConvexError } from 'convex/values';
 import type { UserIdentity } from 'convex/server';
 import type { GenericId as Id } from 'convex/values';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -7,6 +8,17 @@ import { api, components, internal } from './_generated/api';
 import betterAuthSchema from './betterAuth/schema';
 import schema from './schema';
 import { AUTOMATION_BROKER_PATH, automationDigest, toolAlias } from './lib/automationExecutor';
+import {
+  REVIEWED_ISSUE_ACTION,
+  reviewedIssueArgs,
+  signReviewedIssueGrant,
+} from './lib/reviewedActionPlan';
+import {
+  REVIEWED_ISSUE_ACTION_VERSION,
+  REVIEWED_ISSUE_GRANT_VERSION,
+  REVIEWED_ISSUE_TOOL_NAME,
+} from './lib/reviewedIssue';
+import { automationActionsUrl } from './sessionAutomationAction';
 import {
   INTEGRATION_SECRET_KEY_ENV,
   encryptIntegrationSecret,
@@ -46,6 +58,24 @@ const MCP_ALLOWLIST = [
     ],
   },
 ] as const;
+
+const ISSUE_URL = 'https://issues.example.test/mcp';
+const ISSUE_DESTINATION = 'acme/issues';
+const ISSUE_TOOL = 'create_issue';
+const ISSUE_ALLOWLIST = [
+  {
+    id: 'issues',
+    label: 'Issue tracker',
+    url: ISSUE_URL,
+    tools: [
+      { name: ISSUE_TOOL, mode: 'automatic' },
+      { name: 'lookup_issue', mode: 'read' },
+    ],
+    issueAction: { destination: ISSUE_DESTINATION, tool: ISSUE_TOOL },
+  },
+] as const;
+const ISSUE_PROVIDER = 'mcp_issues';
+const ISSUE_ALIAS = toolAlias(0, ISSUE_TOOL);
 
 const CREATE_ALIAS = toolAlias(0, 'create_note');
 const LOOKUP_ALIAS = toolAlias(0, 'lookup');
@@ -369,6 +399,81 @@ async function setupOAuthAutomation(
   };
 }
 
+async function setupReviewedAutomation(
+  t: Test,
+  slug = 'reviewed-issue',
+): Promise<Fixture & { approvalToken: string }> {
+  const seed = await seedTenant(t, { slug });
+  stubAutomationEnv(seed.orgId);
+  vi.stubEnv(MCP_SERVERS_ENV, JSON.stringify(ISSUE_ALLOWLIST));
+  const workspaceId = await seedWorkspace(t, seed.orgId);
+  const toolId = await seedConnection(t, {
+    workspaceId,
+    orgId: seed.orgId,
+    providerId: ISSUE_PROVIDER,
+    config: {},
+    secret: { token: MCP_TOKEN },
+  });
+  const caller = identityFor(t, seed);
+  await caller.mutation(api.sessionAutomation.save, {
+    expectedOrgId: seed.orgId,
+    revision: 0,
+    prompt: '',
+    toolIds: [],
+    connectionIds: [toolId],
+    reviewedIssue: true,
+  });
+  const overview = await caller.query(api.sessionAutomation.overview, {
+    expectedOrgId: seed.orgId,
+  });
+  const approvalToken = overview?.reviewedIssuePreview?.approvalToken;
+  if (!approvalToken) throw new Error('Expected a reviewed issue approval token');
+  await caller.mutation(api.sessionAutomation.enable, {
+    expectedOrgId: seed.orgId,
+    revision: 1,
+    expectedActiveRevision: null,
+    approvalToken,
+  });
+  const activation = await t.run(async (ctx) =>
+    ctx.db
+      .query('sessionAutomationActivations')
+      .withIndex('by_workspace', (q) => q.eq('workspaceId', workspaceId))
+      .unique(),
+  );
+  if (activation === null) throw new Error('Activation was not created');
+  return {
+    seed,
+    workspaceId,
+    activationId: activation._id,
+    modelId: toolId,
+    toolId,
+    caller,
+    approvalToken,
+  };
+}
+
+const ISSUE_TOOLS = [
+  {
+    name: ISSUE_TOOL,
+    description: 'Create an issue',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        destination: { type: 'string' },
+        title: { type: 'string' },
+        body: { type: 'string' },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
+    name: 'lookup_issue',
+    description: 'Look up an issue',
+    inputSchema: { type: 'object' },
+    annotations: { readOnlyHint: true },
+  },
+];
+
 let captureCounter = 0;
 
 function nextSessionId(): string {
@@ -386,7 +491,7 @@ async function seedQueuedCapture(
   options: {
     orgId: string;
     createdAt: number;
-    disclosure?: 1 | 2;
+    disclosure?: 1 | 2 | 3;
     expiresAt?: number;
   },
 ): Promise<Capture> {
@@ -412,7 +517,7 @@ async function seedQueuedCapture(
 
 async function seedProcessedCapture(
   t: Test,
-  options: { orgId: string; createdAt: number },
+  options: { orgId: string; createdAt: number; disclosure?: 1 | 2 | 3 },
 ): Promise<Capture> {
   const sessionId = nextSessionId();
   const id = await t.run(
@@ -423,7 +528,7 @@ async function seedProcessedCapture(
         sessionId,
         status: 'processed',
         sizeBytes: 4,
-        workflowDisclosure: 2,
+        workflowDisclosure: options.disclosure ?? 2,
         createdAt: options.createdAt,
         expiresAt: Date.now() + 60 * 60 * 1000,
       }),
@@ -537,15 +642,39 @@ type FetchCall = { url: string; init?: RequestInit };
 type FetchOptions = {
   executor?: () => Response;
   provider?: () => Response;
-  onToolCall?: (name: string) => void;
+  onToolCall?: (name: string, args?: Record<string, unknown>) => void;
+  mcpUrl?: string;
+  mcpTools?: Array<Record<string, unknown>>;
+  toolText?: string;
 };
 
 function automationFetch(options: FetchOptions = {}) {
   const calls: FetchCall[] = [];
+  const mcpUrl = options.mcpUrl ?? MCP_URL;
+  const mcpTools = options.mcpTools ?? [
+    {
+      name: 'create_note',
+      description: 'Create a note',
+      inputSchema: { type: 'object' },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    {
+      name: 'lookup',
+      description: 'Look up a note',
+      inputSchema: { type: 'object' },
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: 'not_reviewed',
+      description: 'Not exposed',
+      inputSchema: { type: 'object' },
+      annotations: { destructiveHint: true },
+    },
+  ];
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     calls.push({ url, init });
-    if (url === EXECUTOR_URL) {
+    if (url === EXECUTOR_URL || url === automationActionsUrl(EXECUTOR_URL)) {
       return options.executor ? options.executor() : Response.json({ status: 'done' });
     }
     if (url.startsWith(ARTIFACT_ORIGIN)) {
@@ -567,11 +696,15 @@ function automationFetch(options: FetchOptions = {}) {
         expires_in: 300,
       });
     }
-    if (url === MCP_URL) {
+    if (url === mcpUrl) {
       if (init?.method === 'DELETE') return new Response(null, { status: 204 });
       const body =
         typeof init?.body === 'string'
-          ? (JSON.parse(init.body) as { id?: number; method?: string; params?: { name?: string } })
+          ? (JSON.parse(init.body) as {
+              id?: number;
+              method?: string;
+              params?: { name?: string; arguments?: Record<string, unknown> };
+            })
           : {};
       if (body.method === 'initialize') {
         return Response.json(
@@ -592,37 +725,16 @@ function automationFetch(options: FetchOptions = {}) {
         return Response.json({
           jsonrpc: '2.0',
           id: body.id,
-          result: {
-            tools: [
-              {
-                name: 'create_note',
-                description: 'Create a note',
-                inputSchema: { type: 'object' },
-                annotations: { readOnlyHint: false, destructiveHint: false },
-              },
-              {
-                name: 'lookup',
-                description: 'Look up a note',
-                inputSchema: { type: 'object' },
-                annotations: { readOnlyHint: true },
-              },
-              {
-                name: 'not_reviewed',
-                description: 'Not exposed',
-                inputSchema: { type: 'object' },
-                annotations: { destructiveHint: true },
-              },
-            ],
-          },
+          result: { tools: mcpTools },
         });
       }
       if (body.method === 'tools/call') {
         const name = body.params?.name ?? '';
-        options.onToolCall?.(name);
+        options.onToolCall?.(name, body.params?.arguments);
         return Response.json({
           jsonrpc: '2.0',
           id: body.id,
-          result: { content: [{ type: 'text', text: 'Created EXAMPLE-1' }] },
+          result: { content: [{ type: 'text', text: options.toolText ?? 'Created EXAMPLE-1' }] },
         });
       }
       throw new Error(`Unexpected MCP request ${String(body.method)}`);
@@ -632,9 +744,9 @@ function automationFetch(options: FetchOptions = {}) {
   return { fetchMock, calls };
 }
 
-function methods(calls: FetchCall[]): string[] {
+function methods(calls: FetchCall[], mcpUrl = MCP_URL): string[] {
   return calls.map(({ url, init }) => {
-    if (url !== MCP_URL) return url;
+    if (url !== mcpUrl) return url;
     if (init?.method === 'DELETE') return 'DELETE';
     return typeof init?.body === 'string'
       ? ((JSON.parse(init.body) as { method?: string }).method ?? 'unknown')
@@ -1396,5 +1508,453 @@ describe('broker revocation', () => {
     const tool = await broker(t, run, { op: 'tool', name: LOOKUP_ALIAS, args: {} });
     expect(tool.status).toBe(200);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+async function rejectedCode(operation: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await operation;
+  } catch (error) {
+    if (error instanceof ConvexError) {
+      return (error.data as { code?: string }).code;
+    }
+  }
+  return undefined;
+}
+
+describe('reviewed issue automation', () => {
+  test('saves, previews, and enables only the exact approved catalog plan', async () => {
+    const t = newTest();
+    const seed = await seedTenant(t, { slug: 'reviewed-save' });
+    stubAutomationEnv(seed.orgId);
+    vi.stubEnv(MCP_SERVERS_ENV, JSON.stringify(ISSUE_ALLOWLIST));
+    const workspaceId = await seedWorkspace(t, seed.orgId);
+    const toolId = await seedConnection(t, {
+      workspaceId,
+      orgId: seed.orgId,
+      providerId: ISSUE_PROVIDER,
+      config: {},
+      secret: { token: MCP_TOKEN },
+    });
+    const caller = identityFor(t, seed);
+    await caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: seed.orgId,
+      revision: 0,
+      prompt: '',
+      toolIds: [],
+      connectionIds: [toolId],
+      reviewedIssue: true,
+    });
+
+    const overview = await caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: seed.orgId,
+    });
+    expect(overview?.draft).toMatchObject({
+      revision: 1,
+      prompt: '',
+      modelId: null,
+      toolIds: [toolId],
+      reviewedIssue: true,
+    });
+    expect(overview?.reviewedIssuePreview).toMatchObject({
+      connectionId: toolId,
+      destination: ISSUE_DESTINATION,
+      toolName: ISSUE_TOOL,
+      version: REVIEWED_ISSUE_ACTION_VERSION,
+      connectionName: ISSUE_PROVIDER,
+    });
+    const token = overview!.reviewedIssuePreview!.approvalToken;
+    expect(token).toMatch(/^r1\./);
+
+    // Missing approval never publishes the write.
+    expect(
+      await rejectedCode(
+        caller.mutation(api.sessionAutomation.enable, {
+          expectedOrgId: seed.orgId,
+          revision: 1,
+          expectedActiveRevision: null,
+        }),
+      ),
+    ).toBe('workflow_conflict');
+
+    // A changed connection pin invalidates the old exact approval.
+    await t.run(async (ctx) => {
+      await ctx.db.patch('integrations', toolId, { updatedAt: Date.now() + 10_000 });
+    });
+    expect(
+      await rejectedCode(
+        caller.mutation(api.sessionAutomation.enable, {
+          expectedOrgId: seed.orgId,
+          revision: 1,
+          expectedActiveRevision: null,
+          approvalToken: token,
+        }),
+      ),
+    ).toBe('workflow_conflict');
+
+    const refreshed = await caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: seed.orgId,
+    });
+    const freshToken = refreshed!.reviewedIssuePreview!.approvalToken;
+    expect(freshToken).not.toBe(token);
+    await caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: seed.orgId,
+      revision: 1,
+      expectedActiveRevision: null,
+      approvalToken: freshToken,
+    });
+
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', workspaceId))
+        .unique(),
+    );
+    expect(activation).toMatchObject({
+      workspaceId,
+      revision: 1,
+      prompt: '',
+      reviewedIssue: true,
+      reviewedIssuePlan: {
+        destination: ISSUE_DESTINATION,
+        toolName: ISSUE_TOOL,
+        version: REVIEWED_ISSUE_ACTION_VERSION,
+      },
+    });
+    expect(activation?.model).toBeUndefined();
+    expect(activation?.tools).toHaveLength(1);
+  });
+
+  test('rejects a reviewed draft without exactly one approved catalog connection', async () => {
+    const t = newTest();
+    const seed = await seedTenant(t, { slug: 'reviewed-invalid' });
+    stubAutomationEnv(seed.orgId);
+    vi.stubEnv(MCP_SERVERS_ENV, JSON.stringify(ISSUE_ALLOWLIST));
+    const workspaceId = await seedWorkspace(t, seed.orgId);
+    const toolId = await seedConnection(t, {
+      workspaceId,
+      orgId: seed.orgId,
+      providerId: ISSUE_PROVIDER,
+      config: {},
+      secret: { token: MCP_TOKEN },
+    });
+    const customId = await seedConnection(t, {
+      workspaceId,
+      orgId: seed.orgId,
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: MCP_URL, permission: 'write', maxWrites: '1' },
+      secret: { token: MCP_TOKEN },
+    });
+    const caller = identityFor(t, seed);
+
+    expect(
+      await rejectedCode(
+        caller.mutation(api.sessionAutomation.save, {
+          expectedOrgId: seed.orgId,
+          revision: 0,
+          prompt: '',
+          toolIds: [],
+          connectionIds: [toolId, toolId],
+          reviewedIssue: true,
+        }),
+      ),
+    ).toBe('invalid_workflow');
+    expect(
+      await rejectedCode(
+        caller.mutation(api.sessionAutomation.save, {
+          expectedOrgId: seed.orgId,
+          revision: 0,
+          prompt: '',
+          toolIds: [],
+          connectionIds: [customId],
+          reviewedIssue: true,
+        }),
+      ),
+    ).toBe('workflow_connections_required');
+    expect(
+      await rejectedCode(
+        caller.mutation(api.sessionAutomation.save, {
+          expectedOrgId: seed.orgId,
+          revision: 0,
+          prompt: 'model mode',
+          modelId: await seedConnection(t, {
+            workspaceId,
+            orgId: seed.orgId,
+            providerId: 'openai',
+            config: { defaultModel: 'gpt-test' },
+            secret: { apiKey: MODEL_KEY },
+          }),
+          toolIds: [],
+          connectionIds: [toolId],
+          reviewedIssue: true,
+        }),
+      ),
+    ).toBe('invalid_workflow');
+  });
+
+  test('enqueues reviewed runs only after the version 3 disclosure', async () => {
+    const t = newTest();
+    const fixture = await setupReviewedAutomation(t);
+    const activation = await t.run(async (ctx) =>
+      ctx.db.get('sessionAutomationActivations', fixture.activationId),
+    );
+    const afterActivation = activation!.enabledAt + 1_000;
+
+    const writeCapture = await seedQueuedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: afterActivation,
+      disclosure: 3,
+    });
+    expect(await recordProcessed(t, fixture.seed.orgId, writeCapture)).toBe(true);
+
+    const modelOnly = await seedQueuedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: afterActivation,
+      disclosure: 2,
+    });
+    expect(await recordProcessed(t, fixture.seed.orgId, modelOnly)).toBe(true);
+
+    const before = await seedQueuedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: afterActivation - 2_000,
+      disclosure: 3,
+    });
+    expect(await recordProcessed(t, fixture.seed.orgId, before)).toBe(true);
+
+    const runs = await runsFor(t, fixture.workspaceId);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ captureId: writeCapture.id, status: 'queued' });
+  });
+
+  test('keeps model automation working for the version 3 marker', async () => {
+    const t = newTest();
+    const fixture = await setupAutomation(t, 'model-v3');
+    const activation = await t.run(async (ctx) =>
+      ctx.db.get('sessionAutomationActivations', fixture.activationId),
+    );
+    const capture = await seedQueuedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 1_000,
+      disclosure: 3,
+    });
+    expect(await recordProcessed(t, fixture.seed.orgId, capture)).toBe(true);
+    const runs = await runsFor(t, fixture.workspaceId);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.status).toBe('queued');
+  });
+
+  test('dispatches the reviewed action without a model and signs the exact plan', async () => {
+    const t = newTest();
+    const fixture = await setupReviewedAutomation(t);
+    const activation = await t.run(async (ctx) =>
+      ctx.db.get('sessionAutomationActivations', fixture.activationId),
+    );
+    const capture = await seedQueuedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 1_000,
+      disclosure: 3,
+    });
+    await recordProcessed(t, fixture.seed.orgId, capture);
+    const [queued] = await runsFor(t, fixture.workspaceId);
+    if (queued === undefined) throw new Error('Expected a queued reviewed run');
+
+    const { fetchMock, calls } = automationFetch({
+      mcpUrl: ISSUE_URL,
+      mcpTools: ISSUE_TOOLS,
+      executor: () => Response.json({ status: 'completed', toolCalls: 1 }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await t.action(internal.sessionAutomationAction.run, { runId: queued._id });
+
+    const actionUrl = automationActionsUrl(EXECUTOR_URL);
+    const actionCalls = calls.filter(({ url }) => url === actionUrl);
+    expect(actionCalls).toHaveLength(1);
+    const body = JSON.parse(String(actionCalls[0]!.init?.body)) as {
+      runId: string;
+      permit: string;
+      actionId: string;
+      actionVersion: number;
+      destination: string;
+      input: string;
+      grant: {
+        version: number;
+        digest: string;
+        signature: string;
+        tools: Array<Record<string, unknown>>;
+      };
+    };
+    const recording = `${RECORDING_CAPTION}\nThe setting is still wrong after a reload.`;
+    const plan = reviewedIssueArgs(ISSUE_DESTINATION, recording);
+    expect(plan).not.toBeNull();
+    expect(body).toMatchObject({
+      runId: queued._id,
+      actionId: REVIEWED_ISSUE_ACTION.id,
+      actionVersion: REVIEWED_ISSUE_ACTION.version,
+      destination: ISSUE_DESTINATION,
+      input: plan!.body,
+    });
+    expect(body.grant.version).toBe(REVIEWED_ISSUE_GRANT_VERSION);
+    expect(body.grant.tools).toEqual([
+      {
+        name: REVIEWED_ISSUE_TOOL_NAME,
+        alias: ISSUE_ALIAS,
+        description: 'Create the reviewed issue.',
+        inputSchema: {
+          type: 'object',
+          properties: {},
+          additionalProperties: false,
+        },
+        readOnly: false,
+      },
+    ]);
+    const signed = await signReviewedIssueGrant(EXECUTOR_KEY, {
+      runId: queued._id,
+      permit: body.permit,
+      input: body.input,
+      destination: body.destination,
+      grant: {
+        version: REVIEWED_ISSUE_GRANT_VERSION,
+        tools: [{ name: REVIEWED_ISSUE_TOOL_NAME, alias: ISSUE_ALIAS, readOnly: false }],
+      },
+    });
+    expect(body.grant.digest).toBe(signed.digest);
+    expect(body.grant.signature).toBe(signed.signature);
+    expect(calls.some(({ url }) => url === OPENAI_URL)).toBe(false);
+    expect(methods(calls, ISSUE_URL)).not.toContain('tools/call');
+    const finished = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', queued._id));
+    expect(finished?.status).toBe('completed');
+    expect(finished?.allowedTools).toBeUndefined();
+  });
+
+  test('broker atomically enforces one write, exact keys, and the pinned destination', async () => {
+    const t = newTest();
+    const fixture = await setupReviewedAutomation(t, 'reviewed-broker');
+    const capture = await seedProcessedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+      disclosure: 3,
+    });
+    const run = await startRun(t, fixture, capture);
+    await grant(t, run, [ISSUE_ALIAS], { [ISSUE_ALIAS]: 'write' });
+
+    const toolCalls: Array<{ name: string; args?: Record<string, unknown> }> = [];
+    const { fetchMock, calls } = automationFetch({
+      mcpUrl: ISSUE_URL,
+      mcpTools: ISSUE_TOOLS,
+      toolText: 'Created acme/issues#42',
+      onToolCall: (name, args) => toolCalls.push({ name, args }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrongDestination = await broker(t, run, {
+      op: 'tool',
+      name: ISSUE_ALIAS,
+      args: { destination: 'acme/other', title: 'Title', body: 'Body' },
+    });
+    expect(await wrongDestination.json()).toEqual({ ok: false, uncertain: false });
+
+    const extraKey = await broker(t, run, {
+      op: 'tool',
+      name: ISSUE_ALIAS,
+      args: { destination: ISSUE_DESTINATION, title: 'Title', body: 'Body', extra: 'x' },
+    });
+    expect(await extraKey.json()).toEqual({ ok: false, uncertain: false });
+
+    const model = await broker(t, run, { op: 'model', input: {} });
+    expect(model.status).toBe(403);
+    expect(await model.json()).toEqual({ error: 'not_available' });
+    expect(toolCalls).toHaveLength(0);
+
+    const plan = reviewedIssueArgs(ISSUE_DESTINATION, RECORDING_CAPTION)!;
+    const created = await broker(t, run, {
+      op: 'tool',
+      name: ISSUE_ALIAS,
+      args: plan,
+    });
+    expect(created.status).toBe(200);
+    expect(await created.json()).toEqual({ ok: true, text: 'Created acme/issues#42' });
+    expect(toolCalls).toEqual([{ name: ISSUE_TOOL, args: plan }]);
+    expect(methods(calls, ISSUE_URL).filter((method) => method === 'tools/call')).toHaveLength(1);
+
+    const after = await runRow(t, run);
+    expect(after).toMatchObject({ status: 'running', toolCalls: 1 });
+    expect(after?.writeCounts).toEqual([{ connectionId: fixture.toolId, count: 1 }]);
+    expect(after?.pendingTool).toBeUndefined();
+
+    const second = await broker(t, run, {
+      op: 'tool',
+      name: ISSUE_ALIAS,
+      args: plan,
+    });
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual({ ok: false, uncertain: false });
+    expect(toolCalls).toHaveLength(1);
+    expect(methods(calls, ISSUE_URL).filter((method) => method === 'tools/call')).toHaveLength(1);
+  });
+
+  test('rejects a stale approval after the draft revision changes', async () => {
+    const t = newTest();
+    const seed = await seedTenant(t, { slug: 'reviewed-revision' });
+    stubAutomationEnv(seed.orgId);
+    vi.stubEnv(MCP_SERVERS_ENV, JSON.stringify(ISSUE_ALLOWLIST));
+    const workspaceId = await seedWorkspace(t, seed.orgId);
+    const toolId = await seedConnection(t, {
+      workspaceId,
+      orgId: seed.orgId,
+      providerId: ISSUE_PROVIDER,
+      config: {},
+      secret: { token: MCP_TOKEN },
+    });
+    const caller = identityFor(t, seed);
+    await caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: seed.orgId,
+      revision: 0,
+      prompt: '',
+      toolIds: [],
+      connectionIds: [toolId],
+      reviewedIssue: true,
+    });
+    const first = await caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: seed.orgId,
+    });
+    const staleToken = first!.reviewedIssuePreview!.approvalToken;
+
+    await caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: seed.orgId,
+      revision: 1,
+      prompt: '',
+      toolIds: [],
+      connectionIds: [toolId],
+      reviewedIssue: true,
+    });
+    expect(
+      await rejectedCode(
+        caller.mutation(api.sessionAutomation.enable, {
+          expectedOrgId: seed.orgId,
+          revision: 2,
+          expectedActiveRevision: null,
+          approvalToken: staleToken,
+        }),
+      ),
+    ).toBe('workflow_conflict');
+
+    const second = await caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: seed.orgId,
+    });
+    await caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: seed.orgId,
+      revision: 2,
+      expectedActiveRevision: null,
+      approvalToken: second!.reviewedIssuePreview!.approvalToken,
+    });
+    expect(
+      await t.run(async (ctx) =>
+        ctx.db
+          .query('sessionAutomationActivations')
+          .withIndex('by_workspace', (q) => q.eq('workspaceId', workspaceId))
+          .unique(),
+      ),
+    ).toMatchObject({ revision: 2, reviewedIssue: true });
   });
 });

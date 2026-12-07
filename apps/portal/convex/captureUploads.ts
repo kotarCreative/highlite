@@ -394,12 +394,13 @@ export const finalizeUpload = internalMutation({
     storageId: v.id('_storage'),
     /**
      * Versioned pre-recording disclosure opt-in from the upload request. Version
-     * 1 is the legacy automatic Jira-graph marker; version 2 is the current
-     * private session-automation marker. Only the first reserved→queued
-     * transition records it; an idempotent repeat never changes an already
-     * finalized row or upgrades its marker.
+     * 1 is the legacy automatic Jira-graph marker; version 2 is the
+     * model-driven session-automation marker; version 3 adds the reviewed
+     * issue-create disclosure. Only the first reserved→queued transition
+     * records it; an idempotent repeat never changes an already finalized row
+     * or upgrades its marker.
      */
-    workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2))),
+    workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2), v.literal(3))),
   },
   returns: finalizeResultValidator,
   handler: async (ctx, args) => {

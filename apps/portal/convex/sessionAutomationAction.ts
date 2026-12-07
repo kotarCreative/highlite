@@ -8,8 +8,22 @@ import {
   automationObject,
   toolAlias,
 } from './lib/automationExecutor';
-import { MCP_OAUTH_PROVIDER_ID, openMcpForAutomation } from './lib/mcp';
+import { MCP_OAUTH_PROVIDER_ID, mcpTargetFor, openMcpForAutomation } from './lib/mcp';
 import { mintMcpOAuthToken } from './lib/mcpOAuth';
+import {
+  MAX_REVIEWED_ISSUE_BODY,
+  MAX_REVIEWED_ISSUE_TITLE,
+  REVIEWED_ISSUE_ACTION_VERSION,
+  REVIEWED_ISSUE_GRANT_VERSION,
+  REVIEWED_ISSUE_TOOL_NAME,
+  reviewedIssueActionRef,
+  reviewedIssueTarget,
+} from './lib/reviewedIssue';
+import {
+  REVIEWED_ISSUE_ACTION,
+  reviewedIssueArgs,
+  signReviewedIssueGrant,
+} from './lib/reviewedActionPlan';
 import {
   decryptIntegrationSecret,
   encryptIntegrationSecret,
@@ -38,6 +52,11 @@ export async function automationSecrets(
   } catch {
     return null;
   }
+}
+
+/** The existing `/run` URL is validated by the executor config; derive its sibling. */
+export function automationActionsUrl(runUrl: string): string {
+  return new URL('/actions/run', runUrl).toString();
 }
 
 export const run = internalAction({
@@ -120,6 +139,112 @@ export const run = internalAction({
       if (discovered.some((entry) => !entry)) return null;
       const tools = discovered.flatMap((entry) => entry?.tools ?? []);
       const modes = Object.assign({}, ...discovered.map((entry) => entry?.modes ?? {}));
+
+      if (work.reviewedIssue) {
+        // Explicit reviewed issue-create: zero model calls, one exact write
+        // tool, one exact destination, and no retry after an uncertain result.
+        const issue = work.reviewedIssue;
+        if (
+          !reviewedIssueActionRef() ||
+          issue.version !== REVIEWED_ISSUE_ACTION_VERSION ||
+          REVIEWED_ISSUE_ACTION.id !== 'issue-create' ||
+          REVIEWED_ISSUE_ACTION.version !== REVIEWED_ISSUE_ACTION_VERSION ||
+          work.tools.length !== 1
+        )
+          return null;
+        const connection = work.tools[0]!;
+        const target = mcpTargetFor(connection.providerId, connection.config);
+        const pinned = target ? reviewedIssueTarget(target) : null;
+        if (
+          !pinned ||
+          pinned.destination !== issue.destination ||
+          pinned.toolName !== issue.toolName ||
+          pinned.version !== issue.version
+        )
+          return null;
+        const alias = toolAlias(0, pinned.toolName);
+        const descriptor = tools.find((entry) => entry.name === alias);
+        if (!descriptor || !Object.hasOwn(modes, alias) || modes[alias] !== 'write') return null;
+        const plan = reviewedIssueArgs(pinned.destination, recordingText);
+        if (
+          !plan ||
+          plan.destination !== pinned.destination ||
+          plan.title.length === 0 ||
+          plan.title.length > MAX_REVIEWED_ISSUE_TITLE ||
+          plan.body.length === 0 ||
+          plan.body.length > MAX_REVIEWED_ISSUE_BODY
+        )
+          return null;
+        // The executor derives the canonical title/body from this exact input
+        // string and signed destination, so the grant is bound to the plan.
+        const input = plan.body;
+        const signed = await signReviewedIssueGrant(executor.key, {
+          runId,
+          permit,
+          input,
+          destination: pinned.destination,
+          grant: {
+            version: REVIEWED_ISSUE_GRANT_VERSION,
+            tools: [{ name: REVIEWED_ISSUE_TOOL_NAME, alias, readOnly: false }],
+          },
+        });
+        if (!signed) return null;
+        if (
+          !(await ctx.runMutation(internal.sessionAutomation.grant, {
+            runId,
+            permitHash,
+            tools: [alias],
+            modes: { [alias]: 'write' },
+          }))
+        ) {
+          status = 'stopped';
+          return null;
+        }
+        const body = JSON.stringify({
+          runId,
+          permit,
+          actionId: REVIEWED_ISSUE_ACTION.id,
+          actionVersion: REVIEWED_ISSUE_ACTION.version,
+          destination: pinned.destination,
+          input,
+          grant: {
+            version: REVIEWED_ISSUE_GRANT_VERSION,
+            digest: signed.digest,
+            signature: signed.signature,
+            tools: [
+              {
+                name: REVIEWED_ISSUE_TOOL_NAME,
+                alias,
+                // Presentation metadata only. The executor renders the fixed
+                // reviewed template and the bridge replaces script arguments
+                // with the signed plan, so server metadata cannot widen it.
+                description: 'Create the reviewed issue.',
+                inputSchema: {
+                  type: 'object',
+                  properties: {},
+                  additionalProperties: false,
+                },
+                readOnly: false,
+              },
+            ],
+          },
+        });
+        if (new TextEncoder().encode(body).length > 96 * 1024) return null;
+        const response = await fetch(automationActionsUrl(executor.url), {
+          method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(240_000),
+          headers: { Authorization: `Bearer ${executor.key}`, 'Content-Type': 'application/json' },
+          body,
+        });
+        const outcome = response.ok && automationObject(await automationJson(response, 1_024));
+        if (outcome && outcome.status === 'completed') status = 'completed';
+        else if (outcome && (outcome.status === 'uncertain' || outcome.status === 'stopped'))
+          status = outcome.status;
+        return null;
+      }
+
+      if (!work.model) return null;
       const body = JSON.stringify({
         runId,
         permit,

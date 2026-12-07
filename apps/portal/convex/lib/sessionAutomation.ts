@@ -6,19 +6,42 @@ import { automationExecutorConfig } from './automationExecutor';
 import { mcpTargetFor } from './mcp';
 import { workflowRecordingConfig } from './workflowRecording';
 import { findWorkspaceByOrgId } from './workspaces';
-import { WORKFLOW_DISCLOSURE_VERSION } from './workflowDisclosure';
+import {
+  MODEL_AUTOMATION_DISCLOSURE_VERSION,
+  REVIEWED_ISSUE_DISCLOSURE_VERSION,
+  workflowDisclosureAllows,
+} from './workflowDisclosure';
 
 type ReadCtx = QueryCtx | MutationCtx;
 type Activation = Doc<'sessionAutomationActivations'>;
 type Pin = Activation['model'];
 
-const AUTOMATION_DISCLOSURE = WORKFLOW_DISCLOSURE_VERSION;
 export const MAX_AUTOMATION_PROMPT = 4_000;
 export const MAX_MCP_CONNECTIONS = 5;
 export const MAX_AUTOMATION_CALLS = 10;
 export const AUTOMATION_RUN_LIMIT = 20;
 export const AUTOMATION_DEADLINE_MS = 5 * 60 * 1_000;
 const AUTOMATION_WINDOW_MS = 60 * 60 * 1_000;
+
+/** Legacy activations are model-driven; only the explicit flag changes mode. */
+export function isReviewedIssueActivation(activation: Pick<Activation, 'reviewedIssue'>): boolean {
+  return activation.reviewedIssue === true;
+}
+
+export function automationDisclosureRequirement(
+  activation: Pick<Activation, 'reviewedIssue'>,
+): typeof MODEL_AUTOMATION_DISCLOSURE_VERSION | typeof REVIEWED_ISSUE_DISCLOSURE_VERSION {
+  return isReviewedIssueActivation(activation)
+    ? REVIEWED_ISSUE_DISCLOSURE_VERSION
+    : MODEL_AUTOMATION_DISCLOSURE_VERSION;
+}
+
+export function automationDisclosureAllows(
+  marker: Doc<'captureUploads'>['workflowDisclosure'],
+  activation: Pick<Activation, 'reviewedIssue'>,
+): boolean {
+  return workflowDisclosureAllows(marker, automationDisclosureRequirement(activation));
+}
 
 export function automationConfigured(orgId: string) {
   return (
@@ -54,7 +77,10 @@ function connectionScope(
   if (target.tools === null)
     return JSON.stringify(['custom', target.url, target.permission, target.maxWrites]);
   const tools = target.tools.map(({ name, mode }) => `${mode}:${name}`).sort();
-  return JSON.stringify([target.url, tools]);
+  const issue = target.issueAction
+    ? ['issue', target.issueAction.destination, target.issueAction.tool]
+    : [];
+  return JSON.stringify([target.url, tools, ...issue]);
 }
 
 export async function automationConnectionFor(
@@ -95,12 +121,22 @@ export async function automationConnectionFor(
 }
 
 export async function automationConnections(ctx: ReadCtx, activation: Activation) {
-  const { workspaceId, model, tools } = activation;
+  const { workspaceId, tools } = activation;
+  const reviewed = isReviewedIssueActivation(activation);
   const [modelConnection, ...toolConnections] = await Promise.all([
-    automationConnectionFor(ctx, workspaceId, model.id, 'model', model),
+    reviewed
+      ? Promise.resolve(null)
+      : activation.model
+        ? automationConnectionFor(ctx, workspaceId, activation.model.id, 'model', activation.model)
+        : Promise.resolve(null),
     ...tools.map((tool) => automationConnectionFor(ctx, workspaceId, tool.id, 'tool', tool)),
   ]);
-  if (!modelConnection || toolConnections.some((tool) => !tool)) return null;
+  if (toolConnections.some((tool) => !tool)) return null;
+  if (reviewed) {
+    if (tools.length !== 1) return null;
+    return { tools: toolConnections.flatMap((tool) => (tool ? [tool.connection] : [])) };
+  }
+  if (!modelConnection) return null;
   return {
     model: modelConnection.connection,
     tools: toolConnections.flatMap((tool) => (tool ? [tool.connection] : [])),
@@ -122,7 +158,7 @@ export async function liveAutomation(ctx: ReadCtx, run: Doc<'sessionAutomationRu
     capture.orgId !== workspace.orgId ||
     capture.sessionId !== run.sessionId ||
     capture.status !== 'processed' ||
-    capture.workflowDisclosure !== AUTOMATION_DISCLOSURE ||
+    !automationDisclosureAllows(capture.workflowDisclosure, activation) ||
     capture.createdAt <= activation.enabledAt ||
     capture.expiresAt <= Date.now() ||
     !automationConfigured(workspace.orgId) ||
@@ -151,14 +187,14 @@ export async function automationRateLimited(
 
 /** The authenticated processor's first terminal success is the only producer. */
 export async function enqueueSessionAutomation(ctx: MutationCtx, capture: Doc<'captureUploads'>) {
-  if (capture.workflowDisclosure !== AUTOMATION_DISCLOSURE || !automationConfigured(capture.orgId))
-    return;
+  if (!automationConfigured(capture.orgId)) return;
   const workspace = await findWorkspaceByOrgId(ctx, capture.orgId);
   if (!workspace) return;
   const activation = await automationActivationFor(ctx, workspace._id);
   const now = Date.now();
   if (
     !activation ||
+    !automationDisclosureAllows(capture.workflowDisclosure, activation) ||
     capture.createdAt <= activation.enabledAt ||
     (await automationRateLimited(ctx, workspace._id, now))
   )

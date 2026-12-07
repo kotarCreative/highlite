@@ -24,7 +24,7 @@ const RELAY_NOT_SUPPORTED_MESSAGE =
 
 const FINISH_LABEL = 'Stop & upload';
 const UPLOAD_DISCLOSURE =
-  "Stop & upload ends the recording and sends it to this site's private storage. If processing is enabled, workspace members can view selected frames and a transcript from any recorded narration. If automation is enabled, this recording's bounded captions and narration text may be sent to this site's configured model provider, and relevant recording details may be sent in tool calls to this site's configured integrations. Screenshots, audio, and the raw ZIP are not sent. Discard sends nothing.";
+  "Stop & upload ends the recording and sends it to this site's private storage. If processing is enabled, workspace members can view selected frames and a transcript from any recorded narration. If automation is enabled, bounded captions and narration text may be sent to this site's configured model provider or integrations. An approved automation can automatically create an issue containing that text in an external issue tracker, where it may be retained. Screenshots, audio, and the raw ZIP are not sent to those services. Discard sends nothing.";
 
 function failSetup(message: string): void {
   warnEmbed(message);

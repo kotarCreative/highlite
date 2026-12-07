@@ -26,6 +26,17 @@ supported.
 There are three ways to connect a remote MCP server. All appear under **MCP tools** on the
 Integrations page and share the same tool-permission and automation rules.
 
+All three use the official MCP TypeScript client (`@modelcontextprotocol/client`, the split stable
+package) inside Convex, wrapped by `apps/portal/convex/lib/mcp.ts`. The client owns JSON-RPC
+framing, session negotiation, protocol-version agreement, and SSE parsing; the wrapper keeps the
+broker's invariants: the exact configured HTTPS endpoint is the only destination, redirects are
+never followed and the optional server-initiated GET stream is not opened, request and streamed
+response bytes are bounded, the bearer or minted client-credentials token is the only credential
+sent, the MCP session id stays stable, and no request, notification, or tool call is retried.
+Version negotiation is pinned to the legacy 2025 `initialize` handshake (no discovery probe), and
+`mcp_oauth` still mints its token at the workspace's exact configured token endpoint rather than
+through OAuth discovery.
+
 ### Workspace-added servers (default)
 
 A workspace admin adds a server directly: choose **Custom MCP server**, enter the exact MCP
@@ -114,6 +125,26 @@ constraints on the server. Never list unrestricted fetch, shell, destructive too
 to existing issues. Names, endpoint, and modes are pinned to the enabled revision. Tool
 discovery is not authorization, and metadata advertised by the server cannot add tools. The
 connection test never calls a tool.
+
+A catalog entry may additionally expose the one reviewed issue-create action by pinning both its
+destination and the exact upstream tool:
+
+```json
+{
+  "id": "issues",
+  "label": "Issue tracker",
+  "url": "https://issues.example.com/mcp",
+  "tools": [{ "name": "create_issue", "mode": "automatic" }],
+  "issueAction": { "destination": "acme/issues", "tool": "create_issue" }
+}
+```
+
+`issueAction.tool` must be one of that entry's `automatic` tools. The destination is
+operator-owned and is the only value the reviewed action may pass; the workspace draft, embed,
+recording, and script cannot choose or widen it. The operator must verify that the tool creates
+one new non-offensive ticket from exactly `{ destination, title, body }` and cannot update,
+comment on, transition, delete, or route elsewhere. A workspace draft that selects a catalog
+entry without this pin cannot enable the reviewed write.
 
 The catalog remains the path for restricting egress to reviewed hosts. Use it when a workspace
 must be limited to operator-approved endpoints rather than any public HTTPS server an admin

@@ -66,6 +66,10 @@ function methods(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): string[] {
   ) as string[];
 }
 
+function header(init: RequestInit | undefined, name: string): string | null {
+  return new Headers(init?.headers).get(name);
+}
+
 function happyTransport(
   tools: unknown[] = [
     {
@@ -128,6 +132,33 @@ describe('MCP operator allowlist', () => {
     expect(getMcpServer('reviewed')).toBeNull();
     expect(getMcpServer('mcp_missing')).toBeNull();
     expect(getMcpServer('mcp_')).toBeNull();
+  });
+
+  test('pins an optional reviewed issue action to one automatic catalog tool', () => {
+    const server = {
+      ...SERVER,
+      issueAction: { destination: 'acme/issues', tool: 'create_note' },
+    };
+    setAllowlist([server]);
+    expect(listMcpServers()).toEqual([server]);
+    expect(mcpTargetFor('mcp_reviewed', {})).toMatchObject({
+      tools: SERVER.tools,
+      issueAction: { destination: 'acme/issues', tool: 'create_note' },
+    });
+  });
+
+  test.each([
+    ['unknown tool', { destination: 'acme/issues', tool: 'missing' }],
+    ['read-only tool', { destination: 'acme/issues', tool: 'lookup' }],
+    ['extra key', { destination: 'acme/issues', tool: 'create_note', mode: 'automatic' }],
+    ['blank destination', { destination: '   ', tool: 'create_note' }],
+    ['untrimmed destination', { destination: ' acme/issues', tool: 'create_note' }],
+    ['control destination', { destination: 'acme/\u0000issues', tool: 'create_note' }],
+    ['long destination', { destination: `d${'x'.repeat(200)}`, tool: 'create_note' }],
+    ['invalid tool shape', { destination: 'acme/issues', tool: 'create note' }],
+  ])('fails the allowlist closed for an invalid issue action (%s)', (_label, issueAction) => {
+    setAllowlist([{ ...SERVER, issueAction }]);
+    expect(listMcpServers()).toEqual([]);
   });
 
   test.each([
@@ -217,12 +248,11 @@ describe('MCP Streamable HTTP automation', () => {
     ]);
 
     const listInit = fetchMock.mock.calls[2]![1] as RequestInit;
-    const headers = listInit.headers as Record<string, string>;
     expect(listInit.method).toBe('POST');
     expect(listInit.redirect).toBe('error');
-    expect(headers.authorization).toBe(`Bearer ${TOKEN}`);
-    expect(headers['mcp-session-id']).toBe(SESSION);
-    expect(headers['mcp-protocol-version']).toBe('2025-06-18');
+    expect(header(listInit, 'authorization')).toBe(`Bearer ${TOKEN}`);
+    expect(header(listInit, 'mcp-session-id')).toBe(SESSION);
+    expect(header(listInit, 'mcp-protocol-version')).toBe('2025-06-18');
 
     expect(await session!.call('not_reviewed', {})).toEqual({ ok: false, uncertain: false });
     expect(methods(fetchMock)).toHaveLength(4);
@@ -275,12 +305,118 @@ describe('MCP Streamable HTTP automation', () => {
     expect(await session!.call('lookup', {})).toEqual({ ok: true, text: 'streamed result' });
   });
 
-  test('returns null for an invalid response id, unsupported version, or changed session', async () => {
+  test('rejects redirects and never opens the server-initiated GET stream', async () => {
     setAllowlist();
 
-    const badId = vi.fn<typeof fetch>(async (_input, init) => {
+    const redirectMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://evil.example.test/mcp' },
+        }),
+    );
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: redirectMock,
+      }),
+    ).toBeNull();
+    expect(redirectMock).toHaveBeenCalledTimes(1);
+    expect((redirectMock.mock.calls[0]![1] as RequestInit).redirect).toBe('error');
+
+    const fetchMock = happyTransport();
+    const session = await openMcpForAutomation({
+      providerId: 'mcp_reviewed',
+      config: {},
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+    expect(session).not.toBeNull();
+    expect(methods(fetchMock)).not.toContain('GET');
+  });
+
+  test('bounds a streamed response body even when no length is declared', async () => {
+    setAllowlist();
+    const chunk = new Uint8Array(64 * 1024).fill(0x78);
+    const oversized = vi.fn<typeof fetch>(async (_input, init) => {
       const body = rpcBody(init);
-      if (body.method === 'initialize') return initializeResponse(99);
+      if (body.method !== 'initialize') throw new Error('Unexpected request');
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let index = 0; index < 9; index += 1) controller.enqueue(chunk);
+            controller.close();
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    });
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: oversized,
+      }),
+    ).toBeNull();
+  });
+
+  test('never retries an auth rejection or step-up challenge', async () => {
+    setAllowlist();
+
+    const unauthorized = vi.fn<typeof fetch>(async () => new Response('denied', { status: 401 }));
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: unauthorized,
+      }),
+    ).toBeNull();
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+
+    const stepUp = vi.fn<typeof fetch>(
+      async () =>
+        new Response('forbidden', {
+          status: 403,
+          headers: {
+            'www-authenticate': 'Bearer error="insufficient_scope", scope="tools.write"',
+          },
+        }),
+    );
+    expect(
+      await openMcpForAutomation({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: stepUp,
+      }),
+    ).toBeNull();
+    expect(stepUp).toHaveBeenCalledTimes(1);
+    expect(
+      await testMcpServer({
+        providerId: 'mcp_reviewed',
+        config: {},
+        secrets: { token: TOKEN },
+        fetch: vi.fn<typeof fetch>(async () => new Response('denied', { status: 403 })),
+      }),
+    ).toEqual({ ok: false, code: 'credential_rejected' });
+  });
+
+  test('returns null for an error result, unsupported version, or changed session', async () => {
+    setAllowlist();
+
+    const rpcError = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = rpcBody(init);
+      if (body.method === 'initialize') {
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: body.id,
+          error: { code: -32000, message: 'failed' },
+        });
+      }
       throw new Error('Unexpected request');
     });
     expect(
@@ -288,7 +424,7 @@ describe('MCP Streamable HTTP automation', () => {
         providerId: 'mcp_reviewed',
         config: {},
         secrets: { token: TOKEN },
-        fetch: badId,
+        fetch: rpcError,
       }),
     ).toBeNull();
 
@@ -374,7 +510,7 @@ describe('MCP Streamable HTTP automation', () => {
   test('classifies tool-call failures without retrying', async () => {
     setAllowlist();
 
-    async function runCall(responder: () => Promise<Response>) {
+    async function runCall(responder: (id: unknown) => Promise<Response>) {
       const fetchMock = happyTransport();
       fetchMock.mockImplementation(async (_input, init) => {
         const body = rpcBody(init);
@@ -385,7 +521,7 @@ describe('MCP Streamable HTTP automation', () => {
             tools: [{ name: 'lookup', inputSchema: { type: 'object' } }],
           });
         }
-        if (body.method === 'tools/call') return await responder();
+        if (body.method === 'tools/call') return await responder(body.id);
         throw new Error('Unexpected request');
       });
       const session = await openMcpForAutomation({
@@ -408,25 +544,21 @@ describe('MCP Streamable HTTP automation', () => {
       ok: false,
       uncertain: false,
     });
+    expect(await runCall(async (id) => rpcResult(id, { isError: true, content: [] }))).toEqual({
+      ok: false,
+      uncertain: false,
+    });
     expect(
-      await runCall(async () => {
-        const id = 3;
-        return rpcResult(id, { isError: true, content: [] });
-      }),
-    ).toEqual({ ok: false, uncertain: false });
-    expect(
-      await runCall(async () => {
-        const id = 3;
-        return jsonResponse({ jsonrpc: '2.0', id, error: { code: -32000, message: 'failed' } });
-      }),
+      await runCall(async (id) =>
+        jsonResponse({ jsonrpc: '2.0', id, error: { code: -32000, message: 'failed' } }),
+      ),
     ).toEqual({ ok: false, uncertain: true });
     expect(
-      await runCall(async () => {
-        const id = 3;
-        return rpcResult(id, {
+      await runCall(async (id) =>
+        rpcResult(id, {
           content: [{ type: 'text', text: 'x'.repeat(65_537) }],
-        });
-      }),
+        }),
+      ),
     ).toEqual({ ok: false, uncertain: true });
   });
 
@@ -532,7 +664,7 @@ describe('workspace-supplied MCP endpoint', () => {
     expect(String(fetchMock.mock.calls[0]![0])).toBe(CUSTOM_URL);
     const callInit = fetchMock.mock.calls[3]![1] as RequestInit;
     expect(callInit.redirect).toBe('error');
-    expect((callInit.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
+    expect(header(callInit, 'authorization')).toBe(`Bearer ${TOKEN}`);
   });
 
   test('write hides destructive tools and admin exposes them', async () => {

@@ -16,6 +16,22 @@
  * every open and call. Convex remains the only egress point; there is still no
  * discovery, polling, retry, or redirect following.
  *
+ * Transport: the official `@modelcontextprotocol/client` package (the split,
+ * stable MCP TypeScript client; `Client` + `StreamableHTTPClientTransport`)
+ * owns JSON-RPC framing, session negotiation, protocol-version agreement, and
+ * SSE parsing. This module keeps the broker's invariants in small adapters
+ * around it:
+ * - the exact configured endpoint is the only destination;
+ * - redirects are never followed (`redirect: 'error'`, and any 3xx response is
+ *   rejected) and the optional server-initiated GET stream is not opened;
+ * - every request body is bounded before send, and every response body is
+ *   bounded while it streams, including error and SSE bodies;
+ * - the bearer token, or a caller-minted OAuth client-credentials token, is the
+ *   only credential sent;
+ * - the MCP session id stays stable for the life of the session;
+ * - a failed tool call is reported once and never retried, with the same
+ *   definite/uncertain classification as before.
+ *
  * Tool modes are pinned here, never accepted from a caller:
  * - `read` tools must not modify anything.
  * - `automatic` tools may create new resources only. They must never update or
@@ -26,6 +42,18 @@
  * `HIGHLITE_MCP_SERVERS` is server-only Convex deployment configuration. It is
  * never a `VITE_` value, Worker variable, browser input, DTO field, or log.
  */
+
+import {
+  Client,
+  InsufficientScopeError,
+  ProtocolError,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
+  StreamableHTTPClientTransport,
+  UnauthorizedError,
+} from '@modelcontextprotocol/client';
+import { z } from 'zod/v4';
 
 export const MCP_SERVERS_ENV = 'HIGHLITE_MCP_SERVERS';
 
@@ -42,11 +70,25 @@ export type McpServerTool = {
   mode: McpToolMode;
 };
 
+/**
+ * Operator-pinned reviewed issue-create binding for one catalog server.
+ *
+ * `destination` is the exact tracker destination the reviewed action may use,
+ * and `tool` must be one of this server's `automatic` tools. The operator is
+ * responsible for ensuring that tool honors the reviewed argument contract
+ * (`{ destination, title, body }` only) and creates a new non-offensive ticket.
+ */
+export type McpIssueAction = {
+  destination: string;
+  tool: string;
+};
+
 export type McpServer = {
   id: string;
   label: string;
   url: string;
   tools: readonly McpServerTool[];
+  issueAction?: McpIssueAction;
 };
 
 /**
@@ -61,6 +103,8 @@ export type McpConnectionTarget = {
   tools: readonly McpServerTool[] | null;
   permission: McpPermission;
   maxWrites: number;
+  /** Operator-pinned reviewed issue-create binding; catalog servers only. */
+  issueAction?: McpIssueAction;
 };
 
 export type McpPermission = 'read' | 'write' | 'admin';
@@ -104,6 +148,11 @@ export const MCP_LIMITS = {
   callTextBytes: 65_536,
   requestTimeoutMs: 10_000,
   sessionTimeoutMs: 30_000,
+  /**
+   * Retained in the exported limits for compatibility. The official SDK parser
+   * consumes SSE incrementally and the response-byte cap bounds the stream, so
+   * a separate event-count cap is no longer enforced here.
+   */
   sseEvents: 64,
 } as const;
 
@@ -115,11 +164,10 @@ export const MCP_WRITE_LIMITS: readonly number[] = [1, 3, 5, 10];
 
 export const MCP_DEFAULT_WRITE_LIMIT = 1;
 
-const MCP_PROTOCOL_VERSION = '2025-06-18';
-const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const SERVER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const SECRET_VALUE_PATTERN = /^[\x21-\x7E]+$/;
+const SESSION_ID_MAX_LENGTH = 256;
 /** A workspace-supplied endpoint may expose at most this many tools per run. */
 const MAX_CUSTOM_TOOLS = 20;
 
@@ -129,11 +177,28 @@ type RpcFailureCode =
   | 'provider_unavailable'
   | 'invalid_response';
 
-type RpcResponse =
-  | { ok: true; result: unknown; sessionId: string | null }
-  | { ok: false; code: RpcFailureCode };
-
 type OpenResult = { ok: true; session: McpAutomationSession } | { ok: false; code: RpcFailureCode };
+
+/**
+ * Envelope schemas kept deliberately permissive.
+ *
+ * Tool discovery and results are sanitized entry by entry below, so one
+ * malformed tool or content block cannot fail the whole list. The official
+ * client still owns JSON-RPC framing, transport, and session handling.
+ */
+const listToolsResultSchema = z.object({
+  tools: z.array(z.unknown()),
+});
+
+const callToolResultSchema = z.object({
+  content: z.array(z.unknown()),
+  isError: z.boolean().optional(),
+});
+
+/** Local marker for a bounded/redirected/failed transport invariant. */
+class McpTransportLimitError extends Error {}
+class McpRedirectError extends Error {}
+class McpSessionChangeError extends Error {}
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -219,9 +284,36 @@ function parseTool(input: unknown): McpServerTool | null {
   return { name, mode };
 }
 
+/**
+ * Parse an optional reviewed issue-create binding. It is deliberately strict:
+ * the destination is a bounded printable label, and the tool must already be a
+ * pinned `automatic` tool on the same server. A malformed binding fails the
+ * whole operator catalog closed, like every other malformed entry.
+ */
+function parseIssueAction(input: unknown, tools: readonly McpServerTool[]): McpIssueAction | null {
+  const action = record(input);
+  if (action === null || Object.keys(action).sort().join(',') !== 'destination,tool') return null;
+  const { destination, tool } = action;
+  if (typeof destination !== 'string') return null;
+  const trimmed = destination.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 200 ||
+    hasControlCharacters(trimmed) ||
+    trimmed !== destination
+  ) {
+    return null;
+  }
+  if (typeof tool !== 'string' || !TOOL_NAME_PATTERN.test(tool)) return null;
+  if (!tools.some((entry) => entry.name === tool && entry.mode === 'automatic')) return null;
+  return { destination: trimmed, tool };
+}
+
 function parseServer(input: unknown): McpServer | null {
   const server = record(input);
-  if (server === null || Object.keys(server).sort().join(',') !== 'id,label,tools,url') return null;
+  if (server === null) return null;
+  const keys = Object.keys(server).sort().join(',');
+  if (keys !== 'id,label,tools,url' && keys !== 'id,issueAction,label,tools,url') return null;
   const { id, label, url, tools } = server;
   if (typeof id !== 'string' || !SERVER_ID_PATTERN.test(id)) return null;
   if (
@@ -246,7 +338,19 @@ function parseServer(input: unknown): McpServer | null {
     parsedTools.push(tool);
   }
 
-  return { id, label: label.trim(), url: endpoint, tools: parsedTools };
+  const issueAction =
+    server.issueAction === undefined
+      ? undefined
+      : parseIssueAction(server.issueAction, parsedTools);
+  if (server.issueAction !== undefined && issueAction === null) return null;
+
+  return {
+    id,
+    label: label.trim(),
+    url: endpoint,
+    tools: parsedTools,
+    ...(issueAction ? { issueAction } : {}),
+  };
 }
 
 function parseServers(input: unknown): McpServer[] {
@@ -300,7 +404,13 @@ export function mcpTargetFor(
 ): McpConnectionTarget | null {
   const server = getMcpServer(providerId);
   if (server !== null)
-    return { url: server.url, tools: server.tools, permission: 'admin', maxWrites: 1 };
+    return {
+      url: server.url,
+      tools: server.tools,
+      permission: 'admin',
+      maxWrites: 1,
+      ...(server.issueAction ? { issueAction: server.issueAction } : {}),
+    };
   if (providerId !== MCP_CUSTOM_PROVIDER_ID && providerId !== MCP_OAUTH_PROVIDER_ID) return null;
   const url = normalizeMcpEndpoint(config.url ?? '');
   if (url === null) return null;
@@ -340,102 +450,7 @@ export function mcpTargetAllows(target: McpConnectionTarget, access: McpToolAcce
   return target.tools.some((tool) => (tool.mode === 'automatic' ? 'write' : 'read') === access);
 }
 
-function readSessionHeader(
-  response: Response,
-  expected: string | null,
-): { ok: true; value: string | null } | { ok: false } {
-  const value = response.headers.get('mcp-session-id');
-  if (value === null) return { ok: true, value: expected };
-  if (value.length === 0 || value.length > 256 || !SECRET_VALUE_PATTERN.test(value)) {
-    return { ok: false };
-  }
-  if (expected !== null && value !== expected) return { ok: false };
-  return { ok: true, value };
-}
-
-async function readBoundedBody(response: Response, maxBytes: number): Promise<string | null> {
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    await response.body?.cancel().catch(() => undefined);
-    return null;
-  }
-  if (response.body === null) return '';
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let total = 0;
-  let text = '';
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        return null;
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-    text += decoder.decode();
-    return text;
-  } catch {
-    return null;
-  }
-}
-
-async function cancelBody(response: Response): Promise<void> {
-  await response.body?.cancel().catch(() => undefined);
-}
-
-function parseSsePayloads(text: string): unknown[] {
-  const events = text.split(/\r?\n\r?\n/);
-  if (events.length > MCP_LIMITS.sseEvents) return [];
-  const payloads: unknown[] = [];
-  for (const event of events) {
-    const dataLines: string[] = [];
-    for (const line of event.split(/\r?\n/)) {
-      if (line.startsWith(':')) continue;
-      if (!line.startsWith('data:')) continue;
-      dataLines.push(line.slice('data:'.length).replace(/^ /, ''));
-    }
-    if (dataLines.length === 0) continue;
-    try {
-      payloads.push(JSON.parse(dataLines.join('\n')));
-    } catch {
-      // Ignore a malformed event; a response with no matching valid event fails.
-    }
-  }
-  return payloads;
-}
-
-function extractResponsePayload(
-  text: string,
-  contentType: string,
-  id: number,
-): Record<string, unknown> | null {
-  const candidates: unknown[] = [];
-  if (contentType.includes('text/event-stream')) {
-    candidates.push(...parseSsePayloads(text));
-  } else {
-    try {
-      const parsed: unknown = JSON.parse(text);
-      candidates.push(...(Array.isArray(parsed) ? parsed : [parsed]));
-    } catch {
-      candidates.push(...parseSsePayloads(text));
-    }
-  }
-
-  let match: Record<string, unknown> | null = null;
-  for (const candidate of candidates) {
-    const entry = record(candidate);
-    if (entry === null || entry.jsonrpc !== '2.0' || entry.id !== id) continue;
-    if (match !== null) return null;
-    match = entry;
-  }
-  return match;
-}
-
-function failureCodeForStatus(status: number): RpcFailureCode {
+function failureCodeForStatus(status: number | undefined): RpcFailureCode {
   if (status === 401 || status === 403) return 'credential_rejected';
   if (status === 429) return 'rate_limited';
   if (status === 400 || status === 404 || status === 405 || status === 406)
@@ -443,87 +458,166 @@ function failureCodeForStatus(status: number): RpcFailureCode {
   return 'provider_unavailable';
 }
 
-type RpcRequestInput = {
-  url: string;
-  token: string;
-  sessionId: string | null;
-  protocolVersion: string | null;
-  id: number | null;
-  method: string;
-  params?: Record<string, unknown>;
-  expectResponse: boolean;
-  deadline: number;
-  fetch: typeof fetch;
-};
-
-async function rpcRequest(input: RpcRequestInput): Promise<RpcResponse> {
-  const remaining = input.deadline - Date.now();
-  if (remaining <= 0) return { ok: false, code: 'provider_unavailable' };
-
-  const body: Record<string, unknown> = { jsonrpc: '2.0', method: input.method };
-  if (input.id !== null) body.id = input.id;
-  if (input.params !== undefined) body.params = input.params;
-
-  let encoded: string;
-  try {
-    encoded = JSON.stringify(body);
-  } catch {
-    return { ok: false, code: 'invalid_response' };
+/**
+ * Map an official-client failure to the broker's stable failure vocabulary.
+ *
+ * Only HTTP status and JSON-RPC error codes are inspected; upstream text is
+ * never surfaced. Timeouts and transport loss are `provider_unavailable`
+ * (potentially uncertain for a write), while malformed or rejected payloads
+ * stay `invalid_response`.
+ */
+function failureCodeFor(error: unknown): RpcFailureCode {
+  if (error instanceof McpTransportLimitError) return 'invalid_response';
+  if (error instanceof McpRedirectError) return 'provider_unavailable';
+  if (error instanceof McpSessionChangeError) return 'invalid_response';
+  if (error instanceof SdkHttpError) return failureCodeForStatus(error.status);
+  if (error instanceof UnauthorizedError || error instanceof InsufficientScopeError) {
+    return 'credential_rejected';
   }
-  if (new TextEncoder().encode(encoded).byteLength > MCP_LIMITS.requestBytes) {
-    return { ok: false, code: 'invalid_response' };
+  if (error instanceof ProtocolError) return 'invalid_response';
+  if (error instanceof SdkError) {
+    if (
+      error.code === SdkErrorCode.RequestTimeout ||
+      error.code === SdkErrorCode.ConnectionClosed ||
+      error.code === SdkErrorCode.SendFailed ||
+      error.code === SdkErrorCode.NotConnected
+    ) {
+      return 'provider_unavailable';
+    }
+    return 'invalid_response';
   }
+  return 'provider_unavailable';
+}
 
-  const headers: Record<string, string> = {
-    accept: 'application/json, text/event-stream',
-    'content-type': 'application/json',
-    authorization: `Bearer ${input.token}`,
+function requestWindow(deadline: number): number {
+  return Math.max(1, Math.min(MCP_LIMITS.requestTimeoutMs, deadline - Date.now()));
+}
+
+/**
+ * Enforce a streamed response cap without buffering it.
+ *
+ * The official client reads JSON and SSE bodies through `Response.body`; this
+ * wrapper keeps the bytes bounded for successful, error, and streamed responses
+ * alike, and releases the request timeout when the body settles.
+ */
+function boundedResponse(response: Response, release: () => void): Response {
+  if (response.body === null) {
+    release();
+    return response;
+  }
+  const reader = response.body.getReader();
+  let total = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          release();
+          controller.close();
+          return;
+        }
+        total += value.byteLength;
+        if (total > MCP_LIMITS.responseBytes) {
+          release();
+          await reader.cancel().catch(() => undefined);
+          controller.error(new McpTransportLimitError());
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        release();
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      release();
+      return reader.cancel(reason).catch(() => undefined);
+    },
+  });
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+/**
+ * Wrap the injected fetch for the official transport.
+ *
+ * - POST/DELETE keep `redirect: 'error'`; any residual 3xx is rejected.
+ * - The optional server-initiated GET stream is answered locally as 405 so an
+ *   automation run stays request/response and opens no long-lived connection.
+ * - Request bodies and streamed response bodies are bounded.
+ * - The MCP session id must stay stable, matching the previous transport.
+ */
+function createBoundedFetch(fetchImpl: typeof fetch, deadline: number): typeof fetch {
+  let sessionId: string | null = null;
+  return async (input, init) => {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'GET') return new Response(null, { status: 405 });
+
+    const requestBody = init?.body;
+    if (
+      typeof requestBody === 'string' &&
+      new TextEncoder().encode(requestBody).byteLength > MCP_LIMITS.requestBytes
+    ) {
+      throw new McpTransportLimitError();
+    }
+
+    if (deadline - Date.now() <= 0) throw new McpTransportLimitError();
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), requestWindow(deadline));
+    const upstreamSignal = init?.signal ?? null;
+    const onAbort = () => controller.abort();
+    upstreamSignal?.addEventListener('abort', onAbort, { once: true });
+    const release = () => {
+      clearTimeout(timer);
+      upstreamSignal?.removeEventListener('abort', onAbort);
+    };
+
+    let handled = false;
+    try {
+      const response = await fetchImpl(input, { ...init, signal: controller.signal });
+      if (response.status >= 300 && response.status < 400) {
+        release();
+        await response.body?.cancel().catch(() => undefined);
+        throw new McpRedirectError();
+      }
+
+      const header = response.headers.get('mcp-session-id');
+      if (response.ok && header !== null) {
+        if (
+          header.length === 0 ||
+          header.length > SESSION_ID_MAX_LENGTH ||
+          !SECRET_VALUE_PATTERN.test(header)
+        ) {
+          release();
+          await response.body?.cancel().catch(() => undefined);
+          throw new McpSessionChangeError();
+        }
+        if (sessionId !== null && header !== sessionId) {
+          release();
+          await response.body?.cancel().catch(() => undefined);
+          throw new McpSessionChangeError();
+        }
+        sessionId = header;
+      }
+
+      const declaredLength = Number(response.headers.get('content-length'));
+      if (Number.isFinite(declaredLength) && declaredLength > MCP_LIMITS.responseBytes) {
+        release();
+        await response.body?.cancel().catch(() => undefined);
+        throw new McpTransportLimitError();
+      }
+
+      const bounded = boundedResponse(response, release);
+      handled = true;
+      return bounded;
+    } finally {
+      if (!handled) release();
+    }
   };
-  if (input.sessionId !== null) headers['mcp-session-id'] = input.sessionId;
-  if (input.protocolVersion !== null) headers['mcp-protocol-version'] = input.protocolVersion;
-
-  let response: Response;
-  try {
-    response = await input.fetch(input.url, {
-      method: 'POST',
-      redirect: 'error',
-      headers,
-      body: encoded,
-      signal: AbortSignal.timeout(Math.max(1, Math.min(MCP_LIMITS.requestTimeoutMs, remaining))),
-    });
-  } catch {
-    return { ok: false, code: 'provider_unavailable' };
-  }
-
-  if (!response.ok) {
-    await cancelBody(response);
-    return { ok: false, code: failureCodeForStatus(response.status) };
-  }
-
-  const session = readSessionHeader(response, input.sessionId);
-  if (!session.ok) {
-    await cancelBody(response);
-    return { ok: false, code: 'invalid_response' };
-  }
-
-  if (!input.expectResponse) {
-    await cancelBody(response);
-    return { ok: true, result: null, sessionId: session.value };
-  }
-
-  const text = await readBoundedBody(response, MCP_LIMITS.responseBytes);
-  if (text === null) return { ok: false, code: 'invalid_response' };
-
-  const payload = extractResponsePayload(
-    text,
-    response.headers.get('content-type')?.toLowerCase() ?? '',
-    input.id as number,
-  );
-  if (payload === null) return { ok: false, code: 'invalid_response' };
-  if ('error' in payload) return { ok: false, code: 'invalid_response' };
-  if (!('result' in payload)) return { ok: false, code: 'invalid_response' };
-
-  return { ok: true, result: payload.result, sessionId: session.value };
 }
 
 function normalizeToken(secrets: Record<string, string>): string | null {
@@ -597,72 +691,64 @@ async function openSession(input: {
 }): Promise<OpenResult> {
   const server = input.target;
   const token = input.token;
-
   const deadline = Date.now() + MCP_LIMITS.sessionTimeoutMs;
-  const initialize = await rpcRequest({
-    url: server.url,
-    token,
-    sessionId: null,
-    protocolVersion: null,
-    id: 1,
-    method: 'initialize',
-    params: {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: 'highlite-portal', version: '1.0.0' },
+
+  const transport = new StreamableHTTPClientTransport(new URL(server.url), {
+    // The official static-bearer path. Without `onUnauthorized`, a 401 throws
+    // `UnauthorizedError` instead of retrying, and step-up authorization is
+    // disabled for a client-credentials/bearer broker.
+    authProvider: { token: async () => token },
+    fetch: createBoundedFetch(input.fetch, deadline),
+    requestInit: { redirect: 'error' },
+    onInsufficientScope: 'throw',
+    // The transport only retries its optional SSE stream; keep that off, and no
+    // request, notification, or tool call is ever retried here.
+    reconnectionOptions: {
+      initialReconnectionDelay: 1_000,
+      maxReconnectionDelay: 1_000,
+      reconnectionDelayGrowFactor: 1,
+      maxRetries: 0,
     },
-    expectResponse: true,
-    deadline,
-    fetch: input.fetch,
   });
-  if (!initialize.ok) return initialize;
+  const client = new Client(
+    { name: 'highlite-portal', version: '1.0.0' },
+    {
+      capabilities: {},
+      // 'legacy' is the 2025 initialize handshake the broker has always used:
+      // no discovery probe and no 2026-era headers.
+      versionNegotiation: { mode: 'legacy' },
+    },
+  );
 
-  const initializeResult = record(initialize.result);
-  const protocolVersion = initializeResult?.protocolVersion;
-  if (typeof protocolVersion !== 'string' || !SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) {
-    return { ok: false, code: 'invalid_response' };
+  const fail = async (error: unknown): Promise<OpenResult> => {
+    await client.close().catch(() => undefined);
+    return { ok: false, code: failureCodeFor(error) };
+  };
+
+  try {
+    await client.connect(transport, { timeout: requestWindow(deadline) });
+  } catch (error) {
+    return await fail(error);
   }
 
-  const initialized = await rpcRequest({
-    url: server.url,
-    token,
-    sessionId: initialize.sessionId,
-    protocolVersion,
-    id: null,
-    method: 'notifications/initialized',
-    expectResponse: false,
-    deadline,
-    fetch: input.fetch,
-  });
-  if (!initialized.ok) return initialized;
-
-  const listed = await rpcRequest({
-    url: server.url,
-    token,
-    sessionId: initialize.sessionId,
-    protocolVersion,
-    id: 2,
-    method: 'tools/list',
-    params: {},
-    expectResponse: true,
-    deadline,
-    fetch: input.fetch,
-  });
-  if (!listed.ok) return listed;
-
-  const listedResult = record(listed.result);
-  if (listedResult === null || !Array.isArray(listedResult.tools)) {
-    return { ok: false, code: 'invalid_response' };
+  let listed: { tools: unknown[] };
+  try {
+    listed = await client.request({ method: 'tools/list', params: {} }, listToolsResultSchema, {
+      timeout: requestWindow(deadline),
+    });
+  } catch (error) {
+    return await fail(error);
   }
-  if (listedResult.tools.length > MCP_LIMITS.listedTools) {
-    return { ok: false, code: 'invalid_response' };
+
+  if (listed.tools.length > MCP_LIMITS.listedTools) {
+    return await fail(new McpTransportLimitError());
   }
 
   const allowed =
     server.tools === null ? null : new Map(server.tools.map((tool) => [tool.name, tool.mode]));
   const tools: McpAutomationTool[] = [];
   const exposed = new Set<string>();
-  for (const rawTool of listedResult.tools) {
+  for (const rawTool of listed.tools) {
     const entry = record(rawTool);
     if (entry === null || typeof entry.name !== 'string') continue;
     if (allowed === null) {
@@ -697,28 +783,15 @@ async function openSession(input: {
   }
 
   let closed = false;
-  let nextRequestId = 3;
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
-    if (initialize.sessionId === null) return;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return;
     try {
-      const response = await input.fetch(server.url, {
-        method: 'DELETE',
-        redirect: 'error',
-        headers: {
-          authorization: `Bearer ${token}`,
-          'mcp-session-id': initialize.sessionId,
-          'mcp-protocol-version': protocolVersion,
-        },
-        signal: AbortSignal.timeout(Math.max(1, Math.min(MCP_LIMITS.requestTimeoutMs, remaining))),
-      });
-      await cancelBody(response);
+      await transport.terminateSession();
     } catch {
       // Closing a session is best-effort and never retried.
     }
+    await client.close().catch(() => undefined);
   };
 
   const call = async (name: string, args: Record<string, unknown>): Promise<McpCallResult> => {
@@ -755,33 +828,25 @@ async function openSession(input: {
     }
     if (argsBytes > MCP_LIMITS.requestBytes) return { ok: false, uncertain: false };
 
-    const id = nextRequestId;
-    nextRequestId += 1;
-    const response = await rpcRequest({
-      url: server.url,
-      token,
-      sessionId: initialize.sessionId,
-      protocolVersion,
-      id,
-      method: 'tools/call',
-      params: { name, arguments: args },
-      expectResponse: true,
-      deadline,
-      fetch: input.fetch,
-    });
-    if (!response.ok) {
+    let response: { content: unknown[]; isError?: boolean };
+    try {
+      response = await client.request(
+        { method: 'tools/call', params: { name, arguments: args } },
+        callToolResultSchema,
+        { timeout: requestWindow(deadline) },
+      );
+    } catch (error) {
       // A rejected request is definite; a lost, timed-out, oversized, or
-      // server-failed response may still have executed the tool.
+      // server-failed response may still have executed the tool. Never retry.
+      const code = failureCodeFor(error);
       return {
         ok: false,
-        uncertain: response.code === 'provider_unavailable' || response.code === 'invalid_response',
+        uncertain: code === 'provider_unavailable' || code === 'invalid_response',
       };
     }
 
-    const result = record(response.result);
-    if (result === null) return { ok: false, uncertain: true };
-    if (result.isError === true) return { ok: false, uncertain: false };
-    const text = toolText(result);
+    if (response.isError === true) return { ok: false, uncertain: false };
+    const text = toolText(response as unknown as Record<string, unknown>);
     if (text === null) return { ok: false, uncertain: true };
     return { ok: true, text };
   };

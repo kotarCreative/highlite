@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery_experimental } from 'convex/react';
-import { Check, LockKeyhole, Pause, Play, Plug, Save, Workflow } from 'lucide-react';
+import { ArrowRight, Check, LockKeyhole, Pause, Play, Plug, Save, Workflow } from 'lucide-react';
 import { useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
@@ -38,7 +38,19 @@ import {
   toolSelectionLabel,
 } from './automation-model';
 import type { RunStatusTone } from './automation-model';
+import {
+  REVIEWED_ISSUE_DISCLOSURE,
+  REVIEWED_ISSUE_FLOW_STEPS,
+  reviewedIssueConnections,
+  reviewedIssueDraftDirty,
+  reviewedIssuePreviewFor,
+  reviewedIssueSavedConnectionIds,
+  reviewedIssueSelectionReady,
+  savedAutomationMode,
+} from './reviewed-issue-model';
+import type { AutomationMode } from './reviewed-issue-model';
 import type {
+  ReviewedIssuePreview,
   SessionAutomationDraft,
   SessionAutomationOverview,
   SessionAutomationRun,
@@ -121,6 +133,332 @@ function FixedTrigger() {
         </div>
       </Card>
     </section>
+  );
+}
+
+const AUTOMATION_MODES: {
+  id: AutomationMode;
+  title: string;
+  description: string;
+}[] = [
+  {
+    id: 'prompt',
+    title: 'Prompt with a model',
+    description: 'Run an AI prompt with optional MCP tools after each processed recording.',
+  },
+  {
+    id: 'reviewed',
+    title: 'Reviewed issue creation',
+    description: 'Create one issue with a reviewed Code Mode action. No model is called.',
+  },
+];
+
+function AutomationModePicker({
+  mode,
+  disabled,
+  onChange,
+}: {
+  mode: AutomationMode;
+  disabled: boolean;
+  onChange: (mode: AutomationMode) => void;
+}) {
+  return (
+    <Card className="gap-4">
+      <CardHeader className="gap-2">
+        <h2 id="automation-mode-heading" className="font-serif text-xl font-semibold">
+          Mode
+        </h2>
+        <CardDescription>
+          Each enabled revision uses exactly one mode. Saving replaces the other mode’s saved
+          fields.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <fieldset disabled={disabled} aria-describedby="automation-mode-heading">
+          <legend className="sr-only">Automation mode</legend>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {AUTOMATION_MODES.map((option) => {
+              const checked = option.id === mode;
+              return (
+                <label
+                  key={option.id}
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors',
+                    checked ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted/40',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="automation-mode"
+                    value={option.id}
+                    checked={checked}
+                    onChange={() => onChange(option.id)}
+                    className="mt-0.5 size-4 shrink-0 accent-primary"
+                  />
+                  <span className="min-w-0 flex-1 space-y-1">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{option.title}</span>
+                      {option.id === 'reviewed' ? (
+                        <Badge variant="outline" className="font-normal">
+                          No model
+                        </Badge>
+                      ) : null}
+                    </span>
+                    <span className="block text-xs leading-5 text-muted-foreground">
+                      {option.description}
+                    </span>
+                  </span>
+                  {checked ? (
+                    <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+                  ) : null}
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      </CardContent>
+    </Card>
+  );
+}
+
+export function ReviewedIssueFlowchart() {
+  return (
+    <Card className="gap-4">
+      <CardHeader className="gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="automation-reviewed-flow-heading" className="font-serif text-xl font-semibold">
+            Reviewed issue flow
+          </h2>
+          <Badge variant="outline" className="font-normal">
+            Fixed steps
+          </Badge>
+        </div>
+        <CardDescription id="automation-reviewed-flow-summary">
+          Every processed capture follows the same three steps. The connector, tool, and destination
+          are fixed in the saved revision and shown in the approval preview.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <figure
+          aria-labelledby="automation-reviewed-flow-heading"
+          aria-describedby="automation-reviewed-flow-summary"
+        >
+          <figcaption className="sr-only">
+            Processed capture, then a blank check over bounded captions and narration, then one
+            issue created through the exact reviewed connector, tool, and pinned destination.
+          </figcaption>
+          <ol className="grid gap-3 md:grid-cols-3">
+            {REVIEWED_ISSUE_FLOW_STEPS.map((step, index) => (
+              <li
+                key={step.title}
+                className="relative rounded-lg border border-border bg-background p-3"
+              >
+                <span
+                  aria-hidden="true"
+                  className="grid size-6 place-items-center rounded-full bg-highlight text-xs font-semibold text-highlight-foreground"
+                >
+                  {index + 1}
+                </span>
+                <p className="mt-2 text-sm font-medium">{step.title}</p>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">{step.detail}</p>
+                {index < REVIEWED_ISSUE_FLOW_STEPS.length - 1 ? (
+                  <ArrowRight
+                    aria-hidden="true"
+                    className="absolute top-1/2 -right-2.5 hidden size-4 -translate-y-1/2 text-muted-foreground md:block"
+                  />
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        </figure>
+
+        <div className="rounded-lg border border-border bg-muted/30 p-4">
+          <p className="text-sm font-medium">What leaves Highlite</p>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+            {REVIEWED_ISSUE_DISCLOSURE}
+          </p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function ReviewedIssueConnector({
+  connections,
+  providers,
+  connectionId,
+  disabled,
+  onChange,
+}: {
+  connections: readonly IntegrationConnection[];
+  providers: readonly IntegrationProvider[];
+  connectionId: Id<'integrations'> | null;
+  disabled: boolean;
+  onChange: (id: Id<'integrations'>) => void;
+}) {
+  const mcp = reviewedIssueConnections(connections);
+  const selected = mcp.find((connection) => connection._id === connectionId) ?? null;
+  const missing = connectionId !== null && selected === null;
+
+  return (
+    <Card className="gap-4">
+      <CardHeader className="gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2
+            id="automation-reviewed-connection-heading"
+            className="font-serif text-xl font-semibold"
+          >
+            Issue connector
+          </h2>
+          <Badge variant="outline" className="font-normal">
+            Exactly one
+          </Badge>
+        </div>
+        <CardDescription id="automation-reviewed-connection-description">
+          The reviewed action calls only this connection. The exact tool and pinned destination
+          appear in the approval preview after saving.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {mcp.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No operator-pinned issue connector yet. Ask the operator to pin an MCP server with a
+            reviewed issue action, then test the connection in Integrations.
+          </p>
+        ) : (
+          <fieldset
+            disabled={disabled}
+            aria-labelledby="automation-reviewed-connection-heading"
+            aria-describedby="automation-reviewed-connection-description"
+          >
+            <legend className="sr-only">Issue connector</legend>
+            <ul className="divide-y rounded-lg border">
+              {mcp.map((connection) => {
+                const checked = connection._id === connectionId;
+                const connected = isConnected(connection);
+                return (
+                  <li key={connection._id}>
+                    <label
+                      className={cn(
+                        'flex items-start gap-3 p-3',
+                        disabled || !connected ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="automation-reviewed-connection"
+                        value={connection._id}
+                        checked={checked}
+                        disabled={!connected}
+                        onChange={() => onChange(connection._id)}
+                        className="mt-0.5 size-4 shrink-0 accent-primary"
+                      />
+                      <span className="min-w-0 flex-1 space-y-1">
+                        <span className="block truncate text-sm font-medium">
+                          {connection.label}
+                        </span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {providerName(providers, connection.providerId)}
+                        </span>
+                      </span>
+                      <ConnectionStateBadge connection={connection} />
+                    </label>
+                    {!connected ? (
+                      <p className="px-3 pb-3 text-xs text-muted-foreground">
+                        Reconnect in Integrations first.
+                      </p>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </fieldset>
+        )}
+
+        {missing ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            The saved connector is no longer available. Choose a connected MCP connection and save
+            the reviewed action again.
+          </p>
+        ) : null}
+
+        <p className="text-sm text-muted-foreground">
+          <Link
+            to="/integrations"
+            className="font-medium text-foreground underline underline-offset-4"
+          >
+            Manage connections
+          </Link>
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+export function ReviewedIssueApproval({
+  preview,
+  revision,
+  confirmed,
+  disabled,
+  onConfirm,
+}: {
+  preview: ReviewedIssuePreview;
+  revision: number;
+  confirmed: boolean;
+  disabled: boolean;
+  onConfirm: (confirmed: boolean) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-labelledby="automation-reviewed-approval-heading"
+      className="space-y-3 rounded-lg border border-primary/30 bg-primary/5 p-4"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id="automation-reviewed-approval-heading" className="font-serif text-lg font-semibold">
+          Exact action preview
+        </h3>
+        <Badge variant="outline" className="font-normal">
+          Revision {revision}
+        </Badge>
+      </div>
+      <p className="text-sm text-muted-foreground">
+        This preview belongs to the saved revision. Edit anything and save again to issue a new
+        preview.
+      </p>
+      <dl className="grid gap-2 text-sm sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-4">
+        <dt className="text-muted-foreground">Connection</dt>
+        <dd className="font-medium break-words">{preview.connectionName}</dd>
+        <dt className="text-muted-foreground">Pinned destination</dt>
+        <dd className="font-mono text-xs break-all">{preview.destination}</dd>
+        <dt className="text-muted-foreground">Tool</dt>
+        <dd className="font-mono text-xs break-all">{preview.toolName}</dd>
+        <dt className="text-muted-foreground">Action version</dt>
+        <dd className="font-mono text-xs">v{preview.version}</dd>
+      </dl>
+      <label
+        className={cn(
+          'flex items-start gap-2.5 rounded-md border border-border bg-background p-3',
+          disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+        )}
+      >
+        <input
+          type="checkbox"
+          checked={confirmed}
+          disabled={disabled}
+          onChange={(event) => onConfirm(event.target.checked)}
+          className="mt-0.5 size-4 shrink-0 accent-primary"
+          aria-describedby="automation-reviewed-approval-help"
+        />
+        <span className="min-w-0 text-sm">
+          I approve creating one issue with exactly this connector, tool, and destination for
+          revision {revision}.
+        </span>
+      </label>
+      <p id="automation-reviewed-approval-help" className="text-xs text-muted-foreground">
+        Approval applies only while this saved revision stays unchanged.
+      </p>
+    </div>
   );
 }
 
@@ -411,6 +749,28 @@ function RecentRuns({ runs }: { runs: readonly SessionAutomationRun[] }) {
   );
 }
 
+/**
+ * The reviewed-mode fields are part of the backend contract in progress. These
+ * narrow shapes keep the page on those documented fields while generated
+ * Convex types catch up; no other value shape is accepted.
+ */
+type SaveAutomationArgs = {
+  expectedOrgId: string;
+  revision: number;
+  prompt: string;
+  modelId: Id<'integrations'> | null;
+  toolIds: Id<'integrations'>[];
+  reviewedIssue?: boolean;
+  connectionIds?: Id<'integrations'>[];
+};
+
+type EnableAutomationArgs = {
+  expectedOrgId: string;
+  revision: number;
+  expectedActiveRevision: number | null;
+  approvalToken?: string;
+};
+
 function AutomationEditor({
   expectedOrgId,
   initial,
@@ -422,27 +782,75 @@ function AutomationEditor({
   overview: SessionAutomationOverview;
   integrations: IntegrationsOverview;
 }) {
-  const save = useMutation(api.sessionAutomation.save);
-  const enable = useMutation(api.sessionAutomation.enable);
+  const saveMutation = useMutation(api.sessionAutomation.save);
+  const enableMutation = useMutation(api.sessionAutomation.enable);
   const pause = useMutation(api.sessionAutomation.pause);
 
+  const save = saveMutation as unknown as (
+    args: SaveAutomationArgs,
+  ) => Promise<SessionAutomationDraft>;
+  const enable = enableMutation as unknown as (args: EnableAutomationArgs) => Promise<null>;
+
   const [saved, setSaved] = useState<SessionAutomationDraft>(initial);
+  const [mode, setMode] = useState<AutomationMode>(() => savedAutomationMode(initial));
   const [prompt, setPrompt] = useState(initial.prompt);
   const [modelId, setModelId] = useState<Id<'integrations'> | null>(initial.modelId);
-  const [toolIds, setToolIds] = useState<Id<'integrations'>[]>(initial.toolIds);
+  const [toolIds, setToolIds] = useState<Id<'integrations'>[]>(
+    initial.reviewedIssue === true ? [] : initial.toolIds,
+  );
+  const [reviewedConnectionId, setReviewedConnectionId] = useState<Id<'integrations'> | null>(
+    initial.reviewedIssue === true ? (reviewedIssueSavedConnectionIds(initial)[0] ?? null) : null,
+  );
+  const [confirmedApprovalToken, setConfirmedApprovalToken] = useState<string | null>(null);
   const [pending, setPending] = useState<'save' | 'enable' | 'pause' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const remoteChanged = overview.draft.revision > saved.revision;
-  const dirty =
-    prompt !== saved.prompt || modelId !== saved.modelId || !sameIdSet(toolIds, saved.toolIds);
+  const savedMode = savedAutomationMode(saved);
+  const modeChanged = mode !== savedMode;
+  const reviewedConnectionIds: Id<'integrations'>[] =
+    reviewedConnectionId === null ? [] : [reviewedConnectionId];
+  const reviewedReady = reviewedIssueSelectionReady(
+    reviewedConnectionIds,
+    integrations.connections,
+  );
+  const promptDraftReady = automationDraftReady(prompt, modelId, toolIds, integrations.connections);
   const promptReady = prompt.trim().length > 0;
-  const draftReady = automationDraftReady(prompt, modelId, toolIds, integrations.connections);
+  const dirty =
+    mode === 'reviewed'
+      ? modeChanged || reviewedIssueDraftDirty(reviewedConnectionIds, saved)
+      : modeChanged ||
+        prompt !== saved.prompt ||
+        modelId !== saved.modelId ||
+        !sameIdSet(toolIds, saved.toolIds);
+  const saveReady = mode === 'reviewed' ? reviewedReady : promptReady;
   const activeSame = overview.activeRevision !== null && overview.activeRevision === saved.revision;
   const activeNeedsAttention = overview.activeRevision !== null && !overview.ready;
   const showEnable = !(activeSame && overview.ready);
+  const preview =
+    mode === 'reviewed'
+      ? reviewedIssuePreviewFor({
+          draft: saved,
+          preview: overview.reviewedIssuePreview ?? null,
+          connectionIds: reviewedConnectionIds,
+          observedRevision: overview.draft.revision,
+          dirty,
+          remoteChanged,
+          connections: integrations.connections,
+        })
+      : null;
+  const approvalConfirmed = preview !== null && confirmedApprovalToken === preview.approvalToken;
   const canEnable =
-    overview.configured && !pending && !dirty && !remoteChanged && (draftReady || activeSame);
+    overview.configured &&
+    !pending &&
+    !dirty &&
+    !remoteChanged &&
+    (mode === 'reviewed' ? preview !== null && approvalConfirmed : promptDraftReady || activeSame);
+
+  function markEdited() {
+    setConfirmedApprovalToken(null);
+    setError(null);
+  }
 
   function describeFailure(failure: unknown): string {
     const problem = toPortalError(failure);
@@ -450,34 +858,54 @@ function AutomationEditor({
       case 'workspace_changed':
         return 'Workspace changed. Nothing was written.';
       case 'workflow_conflict':
-        return 'Newer draft exists. Reload first.';
+        return mode === 'reviewed'
+          ? 'The saved revision or its approval changed. Reload it and approve again.'
+          : 'Newer draft exists. Reload first.';
       case 'workflow_connections_required':
-        return 'Select a connected connection.';
+        return mode === 'reviewed'
+          ? 'Select one operator-approved issue connection from this workspace.'
+          : 'Select a connected connection.';
       case 'workflow_not_configured':
         return 'Operator setup required.';
       case 'invalid_workflow':
-        return 'Check the prompt and MCP connections.';
+        return mode === 'reviewed'
+          ? 'Choose one approved issue connection and no model.'
+          : 'Check the prompt and MCP connections.';
       default:
         return problem.message;
     }
   }
 
   async function saveDraft() {
-    if (!dirty || pending || remoteChanged || !promptReady) return;
+    if (!dirty || pending || remoteChanged || !saveReady) return;
     setPending('save');
     setError(null);
+    setConfirmedApprovalToken(null);
     try {
-      const next = await save({
+      const args: SaveAutomationArgs = {
         expectedOrgId,
         revision: saved.revision,
-        prompt,
-        modelId,
-        toolIds,
-      });
-      setSaved(next);
-      setPrompt(next.prompt);
-      setModelId(next.modelId);
-      setToolIds(next.toolIds);
+        prompt: mode === 'reviewed' ? '' : prompt,
+        modelId: mode === 'reviewed' ? null : modelId,
+        toolIds: mode === 'reviewed' ? [] : toolIds,
+        reviewedIssue: mode === 'reviewed',
+        connectionIds: mode === 'reviewed' ? reviewedConnectionIds : [],
+      };
+      const next = (await save(args)) as SessionAutomationDraft;
+      const applied: SessionAutomationDraft = {
+        ...next,
+        reviewedIssue: next.reviewedIssue ?? args.reviewedIssue,
+        connectionIds: next.connectionIds ?? args.connectionIds,
+      };
+      setSaved(applied);
+      setPrompt(applied.prompt);
+      setModelId(applied.modelId);
+      setToolIds(applied.reviewedIssue === true ? [] : applied.toolIds);
+      setReviewedConnectionId(
+        applied.reviewedIssue === true
+          ? (reviewedIssueSavedConnectionIds(applied)[0] ?? null)
+          : reviewedConnectionId,
+      );
     } catch (failure) {
       setError(describeFailure(failure));
     } finally {
@@ -487,14 +915,19 @@ function AutomationEditor({
 
   async function enableRevision() {
     if (!canEnable) return;
+    const approvalToken = mode === 'reviewed' ? preview?.approvalToken : undefined;
+    if (mode === 'reviewed' && !approvalToken) return;
     setPending('enable');
     setError(null);
     try {
-      await enable({
+      const args: EnableAutomationArgs = {
         expectedOrgId,
         revision: saved.revision,
         expectedActiveRevision: overview.activeRevision,
-      });
+      };
+      if (approvalToken) args.approvalToken = approvalToken;
+      await enable(args);
+      setConfirmedApprovalToken(null);
     } catch (failure) {
       setError(describeFailure(failure));
     } finally {
@@ -511,6 +944,7 @@ function AutomationEditor({
         expectedOrgId,
         expectedActiveRevision: overview.activeRevision,
       });
+      setConfirmedApprovalToken(null);
     } catch (failure) {
       setError(describeFailure(failure));
     } finally {
@@ -522,7 +956,14 @@ function AutomationEditor({
     setSaved(overview.draft);
     setPrompt(overview.draft.prompt);
     setModelId(overview.draft.modelId);
-    setToolIds(overview.draft.toolIds);
+    setToolIds(overview.draft.reviewedIssue === true ? [] : overview.draft.toolIds);
+    setMode(savedAutomationMode(overview.draft));
+    setReviewedConnectionId(
+      overview.draft.reviewedIssue === true
+        ? (reviewedIssueSavedConnectionIds(overview.draft)[0] ?? null)
+        : null,
+    );
+    setConfirmedApprovalToken(null);
     setError(null);
   }
 
@@ -536,9 +977,13 @@ function AutomationEditor({
       ? 'Newer draft saved'
       : dirty
         ? 'Unsaved changes'
-        : saved.revision > 0
-          ? 'Draft saved'
-          : 'Not saved yet';
+        : savedMode === 'reviewed' && saved.revision > 0
+          ? showEnable
+            ? 'Reviewed action saved · approval required'
+            : 'Reviewed action enabled'
+          : saved.revision > 0
+            ? 'Draft saved'
+            : 'Not saved yet';
 
   const activation = activeSame
     ? overview.ready
@@ -555,13 +1000,21 @@ function AutomationEditor({
 
   const readinessMessage = !overview.configured
     ? null
-    : activeSame && !overview.ready
-      ? 'A connection changed. Re-enable to resume.'
-      : activeNeedsAttention
-        ? 'A connection changed. Enable a saved revision.'
-        : !draftReady
-          ? 'Choose a connected AI provider.'
-          : null;
+    : mode === 'reviewed'
+      ? !reviewedReady
+        ? 'Choose exactly one connected MCP connection.'
+        : savedMode !== 'reviewed'
+          ? 'Save the reviewed action to generate its exact preview.'
+          : !dirty && !remoteChanged && preview === null
+            ? 'Exact approval preview isn’t available for this connector. The operator must pin its issue action, or choose another reviewed connector.'
+            : null
+      : activeSame && !overview.ready
+        ? 'A connection changed. Re-enable to resume.'
+        : activeNeedsAttention
+          ? 'A connection changed. Enable a saved revision.'
+          : !promptDraftReady
+            ? 'Choose a connected AI provider.'
+            : null;
 
   return (
     <div className="space-y-5">
@@ -594,65 +1047,90 @@ function AutomationEditor({
       >
         <FixedTrigger />
 
-        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
-          <Card className="gap-4">
-            <CardHeader className="gap-2">
-              <h2 id="automation-prompt-heading" className="font-serif text-xl font-semibold">
-                Prompt
-              </h2>
-              <CardDescription id="automation-prompt-description">
-                The model sees captions and narration, not screenshots or audio.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Label htmlFor="automation-prompt" className="sr-only">
-                Automation prompt
-              </Label>
-              <Textarea
-                id="automation-prompt"
-                value={prompt}
-                rows={9}
-                maxLength={MAX_AUTOMATION_PROMPT}
-                disabled={pending !== null}
-                onChange={(event) => {
-                  setPrompt(event.target.value);
-                  setError(null);
-                }}
-                aria-labelledby="automation-prompt-heading"
-                aria-describedby="automation-prompt-description"
-                placeholder="Describe what the AI should produce from each processed session."
-              />
-              {!promptReady ? (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  Enter a prompt before saving this automation.
-                </p>
-              ) : null}
-            </CardContent>
-          </Card>
+        <AutomationModePicker
+          mode={mode}
+          disabled={pending !== null}
+          onChange={(next) => {
+            setMode(next);
+            markEdited();
+          }}
+        />
 
-          <div className="grid min-w-0 gap-5">
-            <AiConnectionPicker
+        {mode === 'prompt' ? (
+          <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
+            <Card className="gap-4">
+              <CardHeader className="gap-2">
+                <h2 id="automation-prompt-heading" className="font-serif text-xl font-semibold">
+                  Prompt
+                </h2>
+                <CardDescription id="automation-prompt-description">
+                  The model sees captions and narration, not screenshots or audio.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Label htmlFor="automation-prompt" className="sr-only">
+                  Automation prompt
+                </Label>
+                <Textarea
+                  id="automation-prompt"
+                  value={prompt}
+                  rows={9}
+                  maxLength={MAX_AUTOMATION_PROMPT}
+                  disabled={pending !== null}
+                  onChange={(event) => {
+                    setPrompt(event.target.value);
+                    markEdited();
+                  }}
+                  aria-labelledby="automation-prompt-heading"
+                  aria-describedby="automation-prompt-description"
+                  placeholder="Describe what the AI should produce from each processed session."
+                />
+                {!promptReady ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Enter a prompt before saving this automation.
+                  </p>
+                ) : null}
+              </CardContent>
+            </Card>
+
+            <div className="grid min-w-0 gap-5">
+              <AiConnectionPicker
+                connections={integrations.connections}
+                providers={integrations.providers}
+                modelId={modelId}
+                disabled={pending !== null}
+                onChange={(id) => {
+                  setModelId(id);
+                  markEdited();
+                }}
+              />
+              <McpToolList
+                connections={integrations.connections}
+                providers={integrations.providers}
+                toolIds={toolIds}
+                disabled={pending !== null}
+                onChange={(ids) => {
+                  setToolIds(ids);
+                  markEdited();
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(20rem,1fr)]">
+            <ReviewedIssueFlowchart />
+            <ReviewedIssueConnector
               connections={integrations.connections}
               providers={integrations.providers}
-              modelId={modelId}
+              connectionId={reviewedConnectionId}
               disabled={pending !== null}
               onChange={(id) => {
-                setModelId(id);
-                setError(null);
-              }}
-            />
-            <McpToolList
-              connections={integrations.connections}
-              providers={integrations.providers}
-              toolIds={toolIds}
-              disabled={pending !== null}
-              onChange={(ids) => {
-                setToolIds(ids);
-                setError(null);
+                setReviewedConnectionId(id);
+                markEdited();
               }}
             />
           </div>
-        </div>
+        )}
 
         <Card className="gap-4">
           <CardHeader className="gap-2">
@@ -663,7 +1141,9 @@ function AutomationEditor({
               </Badge>
             </div>
             <CardDescription>
-              Saving a draft doesn’t change what runs. Enable it when you’re ready.
+              {mode === 'reviewed'
+                ? 'Saving a reviewed action doesn’t change what runs. Approve its exact preview and enable it when ready.'
+                : 'Saving a draft doesn’t change what runs. Enable it when you’re ready.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -684,22 +1164,40 @@ function AutomationEditor({
               <p className="text-sm text-muted-foreground">Hourly run limit reached.</p>
             ) : null}
 
+            {mode === 'reviewed' && showEnable && preview ? (
+              <ReviewedIssueApproval
+                preview={preview}
+                revision={saved.revision}
+                confirmed={approvalConfirmed}
+                disabled={pending !== null}
+                onConfirm={(checked) =>
+                  setConfirmedApprovalToken(checked ? preview.approvalToken : null)
+                }
+              />
+            ) : null}
+
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="submit"
-                disabled={!dirty || !promptReady || pending !== null || remoteChanged}
+                disabled={!dirty || !saveReady || pending !== null || remoteChanged}
               >
                 <Save aria-hidden="true" />
-                Save draft
+                {mode === 'reviewed' ? 'Save reviewed action' : 'Save draft'}
               </Button>
               {showEnable ? (
                 <Button type="button" disabled={!canEnable} onClick={() => void enableRevision()}>
                   <Play aria-hidden="true" />
                   {activeSame
-                    ? 'Re-enable saved revision'
+                    ? mode === 'reviewed'
+                      ? 'Re-approve & enable saved revision'
+                      : 'Re-enable saved revision'
                     : overview.activeRevision === null
-                      ? 'Enable automation'
-                      : 'Enable saved revision'}
+                      ? mode === 'reviewed'
+                        ? 'Approve & enable reviewed action'
+                        : 'Enable automation'
+                      : mode === 'reviewed'
+                        ? 'Approve & enable saved revision'
+                        : 'Enable saved revision'}
                 </Button>
               ) : null}
               {overview.activeRevision !== null ? (
@@ -719,7 +1217,11 @@ function AutomationEditor({
             </div>
 
             {dirty && !remoteChanged ? (
-              <p className="text-xs text-muted-foreground">Save the draft first.</p>
+              <p className="text-xs text-muted-foreground">
+                {mode === 'reviewed'
+                  ? 'Save the reviewed action first; its exact preview appears after saving.'
+                  : 'Save the draft first.'}
+              </p>
             ) : null}
             {overview.activeRevision !== null && !activeSame ? (
               <p className="text-xs text-muted-foreground">
@@ -812,7 +1314,7 @@ export function WorkflowsPage({
       <PageHeading
         eyebrow={workspaceName}
         title="Automations"
-        description="Run a prompt after each processed recording."
+        description="Run a prompt or create one reviewed issue after each processed recording."
         actions={
           isAdmin ? (
             <Button variant="outline" asChild>
