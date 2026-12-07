@@ -17,6 +17,11 @@ its placeholder names and relay configuration are not the production topology.
 | Landing trial compiler    | **Homebox**, user unit `highlite-landing-trial.service` bound to `127.0.0.1:8790`; same host as the processor                                      |
 | Landing trial ingress     | Homebox user unit `highlite-landing-trial-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8790`                                           |
 
+**Temporary test override (2026-12-06):** production Convex dispatch currently points at a
+loopback workerd instance exposed through a Quick Tunnel; see
+[Local executor production trial](#local-executor-production-trial--2026-12-06). The Cloudflare
+Worker above remains the rollback target.
+
 The browser uploads raw captures directly to Convex. Homebox polls the production queue,
 runs the canonical compiler and local Parakeet, and serves authenticated recording artifacts
 to the Worker. The legacy relay is not in this path.
@@ -65,6 +70,54 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   the endpoint. The endpoint is an anonymous public compile surface; do not raise its bounds
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
+
+## Local executor production trial — 2026-12-06
+
+- **Commit:** `f37a75c`. This is the reviewed CodeMode issue-creation release. The Convex
+  backend and portal were published from that exact clean tree. No app routing, billing plan,
+  or deployment target changed.
+- **Convex:** production `useful-salamander-394` deployed from `f37a75c`. No schema, index,
+  cron, or unrelated variable changed. The deploy regenerated Better Auth client bindings; the
+  generator's formatting-only diff was not included in the release tree.
+- **Portal Worker:** `5bc3a09c-0214-4a40-9bfe-6df311c51acb` at 100%. Previous version for
+  rollback: `dfbd34fe-08dc-4ae0-b682-5df2d4f85fea` (`988c55e`). No Worker secret, binding,
+  domain, or capture path changed; the release script preserved dashboard settings.
+- **Automation executor:** the Cloudflare Worker could not be redeployed because this account
+  is not on a Workers Paid plan and Dynamic Workers rejected the upload (`code: 10195`). No
+  plan or billing change was made. Instead, the existing production executor key was reused
+  and the real committed executor is served locally by Miniflare/workerd on Homebox at
+  `127.0.0.1:8791`, exposed through a Cloudflare Quick Tunnel at
+  `https://campbell-estimate-hydraulic-peter.trycloudflare.com`. Both `POST /run` and
+  `POST /actions/run` share that single origin; no code or route changed. Production Convex
+  `HIGHLITE_AUTOMATION_EXECUTOR_URL` is set to
+  `https://campbell-estimate-hydraulic-peter.trycloudflare.com/run`.
+  - Rollback URL (the previously deployed public Worker):
+    `https://highlite-automation-executor.kotarcreative.workers.dev/run`.
+  - Temporary user units, manual start only: `highlite-automation-executor-local.service` and
+    `highlite-automation-executor-tunnel.service`. Configuration is the protected
+    `~/.local/share/highlite-automation-executor-local/executor.env` (mode `0600`); the key is
+    not recorded here.
+  - Treat the tunnel as expiring **2026-12-13**. Stop the units and restore the rollback URL
+    to end the trial. A tunnel restart changes the hostname and requires updating the Convex
+    URL.
+- **Verification:** local `automation-executor` tests passed (49/49), and both the `/run` and
+  `/actions/run` Miniflare smokes passed against a loopback synthetic broker, including the
+  reviewed one-write action; no live model, MCP, or issue call was made. On the public tunnel,
+  `GET /run` and `GET /actions/run` returned 405, wrong-or-missing bearer returned 401,
+  well-formed bearer requests with malformed bodies returned 400, and unknown paths plus
+  inspector probes returned 404. The old executor returned 405/401 as the rollback target. `/`
+  redirected to `/sessions` with 307; `/sessions`, `/sign-in`, `/admin`, `/integrations`, and
+  `/workflows` returned 200. The unauthenticated Convex broker returned 401. The live
+  `/embed/v2.js` SHA-256 is
+  `1d7ab8ca458e30d0b4607c35d25c0cc42f9b9caba7983290f2e887844ebace59`; the standalone
+  `/embed/compiler-v2.wasm` SHA-256 is
+  `9de3c4d737a4c6029ae3e779de33007728517116ecdea190cffac047cad6aa6c`.
+- **Not exercised:** signed-in portal flows, a real automation dispatch, a live model turn, a
+  live MCP call, and any issue creation. Production data was not uploaded and no automation is
+  enabled by this change.
+- **Exposure:** the Quick Tunnel is anonymous and public, but only the two
+  bearer-authenticated POST routes answer; there is no inspector or dev proxy on the tunneled
+  port. The local executor has no SLA.
 
 ## Landing trial release — 2026-12-06
 
