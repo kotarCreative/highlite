@@ -141,6 +141,7 @@ export async function readWorkflowRecording(
   sessionId: string,
   fetchImpl: RecordingFetch = (input, init) => globalThis.fetch(input, init),
   timeoutMs?: number,
+  allowEmpty = false,
 ): Promise<string | null> {
   const config = workflowRecordingConfig(orgId);
   if (config === null || !isCaptureSessionId(sessionId)) return null;
@@ -150,5 +151,6 @@ export async function readWorkflowRecording(
 
   const artifact = result.value;
   const text = recordingText([...artifact.frames].sort((left, right) => left.index - right.index));
-  return text.length === 0 ? null : text;
+  if (text.length > 0) return text;
+  return allowEmpty ? '' : null;
 }

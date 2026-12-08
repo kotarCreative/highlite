@@ -8,6 +8,11 @@
  * @module
  */
 
+import type {
+  ApiFromModules,
+  FilterApi,
+  FunctionReference,
+} from "convex/server";
 import type * as auth from "../auth.js";
 import type * as bootstrapOwner from "../bootstrapOwner.js";
 import type * as captureUploadHttp from "../captureUploadHttp.js";
@@ -20,6 +25,7 @@ import type * as integrations from "../integrations.js";
 import type * as lib_authUrls from "../lib/authUrls.js";
 import type * as lib_automationExecutor from "../lib/automationExecutor.js";
 import type * as lib_automationModel from "../lib/automationModel.js";
+import type * as lib_automationSecrets from "../lib/automationSecrets.js";
 import type * as lib_captureCapability from "../lib/captureCapability.js";
 import type * as lib_captureConfig from "../lib/captureConfig.js";
 import type * as lib_capturePolicy from "../lib/capturePolicy.js";
@@ -35,15 +41,16 @@ import type * as lib_mcpOAuth from "../lib/mcpOAuth.js";
 import type * as lib_recordingArtifactConfig from "../lib/recordingArtifactConfig.js";
 import type * as lib_recordingArtifacts from "../lib/recordingArtifacts.js";
 import type * as lib_recordingContract from "../lib/recordingContract.js";
-import type * as lib_reviewedActionPlan from "../lib/reviewedActionPlan.js";
-import type * as lib_reviewedIssue from "../lib/reviewedIssue.js";
 import type * as lib_sessionAutomation from "../lib/sessionAutomation.js";
 import type * as lib_sessionAutomationValidators from "../lib/sessionAutomationValidators.js";
 import type * as lib_sessionMetadata from "../lib/sessionMetadata.js";
 import type * as lib_tenant from "../lib/tenant.js";
 import type * as lib_validation from "../lib/validation.js";
+import type * as lib_workflowAuthoring from "../lib/workflowAuthoring.js";
 import type * as lib_workflowDisclosure from "../lib/workflowDisclosure.js";
 import type * as lib_workflowOutput from "../lib/workflowOutput.js";
+import type * as lib_workflowPlan from "../lib/workflowPlan.js";
+import type * as lib_workflowPlanApproval from "../lib/workflowPlanApproval.js";
 import type * as lib_workflowPolicy from "../lib/workflowPolicy.js";
 import type * as lib_workflowRecording from "../lib/workflowRecording.js";
 import type * as lib_workflowRunValidators from "../lib/workflowRunValidators.js";
@@ -55,12 +62,14 @@ import type * as sessionAutomationHttp from "../sessionAutomationHttp.js";
 import type * as workflows from "../workflows.js";
 import type * as workspaces from "../workspaces.js";
 
-import type {
-  ApiFromModules,
-  FilterApi,
-  FunctionReference,
-} from "convex/server";
-
+/**
+ * A utility for referencing Convex functions in your app's API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = api.myModule.myFunction;
+ * ```
+ */
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   bootstrapOwner: typeof bootstrapOwner;
@@ -74,6 +83,7 @@ declare const fullApi: ApiFromModules<{
   "lib/authUrls": typeof lib_authUrls;
   "lib/automationExecutor": typeof lib_automationExecutor;
   "lib/automationModel": typeof lib_automationModel;
+  "lib/automationSecrets": typeof lib_automationSecrets;
   "lib/captureCapability": typeof lib_captureCapability;
   "lib/captureConfig": typeof lib_captureConfig;
   "lib/capturePolicy": typeof lib_capturePolicy;
@@ -89,15 +99,16 @@ declare const fullApi: ApiFromModules<{
   "lib/recordingArtifactConfig": typeof lib_recordingArtifactConfig;
   "lib/recordingArtifacts": typeof lib_recordingArtifacts;
   "lib/recordingContract": typeof lib_recordingContract;
-  "lib/reviewedActionPlan": typeof lib_reviewedActionPlan;
-  "lib/reviewedIssue": typeof lib_reviewedIssue;
   "lib/sessionAutomation": typeof lib_sessionAutomation;
   "lib/sessionAutomationValidators": typeof lib_sessionAutomationValidators;
   "lib/sessionMetadata": typeof lib_sessionMetadata;
   "lib/tenant": typeof lib_tenant;
   "lib/validation": typeof lib_validation;
+  "lib/workflowAuthoring": typeof lib_workflowAuthoring;
   "lib/workflowDisclosure": typeof lib_workflowDisclosure;
   "lib/workflowOutput": typeof lib_workflowOutput;
+  "lib/workflowPlan": typeof lib_workflowPlan;
+  "lib/workflowPlanApproval": typeof lib_workflowPlanApproval;
   "lib/workflowPolicy": typeof lib_workflowPolicy;
   "lib/workflowRecording": typeof lib_workflowRecording;
   "lib/workflowRunValidators": typeof lib_workflowRunValidators;
@@ -109,28 +120,10 @@ declare const fullApi: ApiFromModules<{
   workflows: typeof workflows;
   workspaces: typeof workspaces;
 }>;
-
-/**
- * A utility for referencing Convex functions in your app's public API.
- *
- * Usage:
- * ```js
- * const myFunctionReference = api.myModule.myFunction;
- * ```
- */
 export declare const api: FilterApi<
   typeof fullApi,
   FunctionReference<any, "public">
 >;
-
-/**
- * A utility for referencing Convex functions in your app's internal API.
- *
- * Usage:
- * ```js
- * const myFunctionReference = internal.myModule.myFunction;
- * ```
- */
 export declare const internal: FilterApi<
   typeof fullApi,
   FunctionReference<any, "internal">

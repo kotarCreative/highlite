@@ -1,5 +1,7 @@
 /** Shared, serializable types for the executor host and its sandbox entry. */
 
+import type { WorkflowPlan } from '../../convex/lib/workflowPlan';
+
 export type ProviderId = 'openai' | 'anthropic';
 
 export type AutomationTool = {
@@ -53,10 +55,10 @@ export type SandboxEntrypoint = {
 };
 
 /**
- * One tool in an approved action grant. The logical `name` is the only
+ * One tool in an approved plan grant. The logical `name` is the only
  * identifier the script sees; `alias` is the Convex-discovered tool name and
- * stays in the host/broker. Read actions require `readOnly: true`; the one
- * reviewed write action requires `readOnly: false` and is signed separately.
+ * stays in the host/broker. Read steps require `readOnly: true`; write steps
+ * require `readOnly: false` and are signed as part of the plan grant.
  */
 export type CodeModeToolGrant = {
   name: string;
@@ -67,13 +69,12 @@ export type CodeModeToolGrant = {
 };
 
 /**
- * A versioned, digest-bound set of tools for one action run.
+ * A versioned, digest-bound set of tools for one plan run.
  *
- * `signature` is an HMAC-SHA256 over the canonical authority with the shared
- * executor key. It proves the grant came from the Convex action holder; the
- * key itself never enters the sandbox. Read grants keep the original authority
- * basis. The reviewed write grant binds the action, destination, and
- * run/permit/input in `convex/lib/reviewedActionPlan.ts`.
+ * `signature` is an HMAC-SHA256 over the canonical plan authority with the
+ * shared executor key. It proves the grant came from the Convex action holder;
+ * the key itself never enters the sandbox. The generic plan grant binds the
+ * plan, destination text, run/permit/input, and tool authority.
  */
 export type CodeModeGrant = {
   version: number;
@@ -82,32 +83,28 @@ export type CodeModeGrant = {
   tools: CodeModeToolGrant[];
 };
 
-/** The exact read-action body accepted by `POST /actions/run`. */
-export type CodeModeReadRunInput = {
-  mode: 'read';
+/** The exact generic-plan body accepted by `POST /actions/run`. */
+export type WorkflowPlanRunInput = {
+  mode: 'plan';
   runId: string;
   permit: string;
   actionId: string;
   actionVersion: number;
-  input: Record<string, unknown>;
-  grant: CodeModeGrant;
-  maxToolCalls: number;
-};
-
-/** The exact reviewed write-action body accepted by `POST /actions/run`. */
-export type CodeModeWriteRunInput = {
-  mode: 'write';
-  runId: string;
-  permit: string;
-  actionId: string;
-  actionVersion: number;
-  destination: string;
   input: string;
+  plan: WorkflowPlan;
   grant: CodeModeGrant;
   maxToolCalls: number;
 };
 
-export type CodeModeRunInput = CodeModeReadRunInput | CodeModeWriteRunInput;
+/** One terminal outcome of a generic plan run. */
+export type WorkflowPlanStatus = 'completed' | 'skipped' | 'failed' | 'uncertain' | 'stopped';
+
+export type JudgeDecision = {
+  decision: boolean;
+  reason: string;
+};
+
+export type JudgeResult = { ok: true; decision: JudgeDecision } | { ok: false };
 
 /** Tool metadata handed to the sandbox. It deliberately has no alias/grant. */
 export type CodeModeToolDescriptor = {
@@ -132,7 +129,7 @@ export type CodeModeSandboxEntrypoint = {
 };
 
 export type CodeModeSandboxOutcome =
-  | { ok: true; toolCalls: number }
+  | { ok: true; toolCalls: number; status?: WorkflowPlanStatus }
   | {
       ok: false;
       kind: 'script' | 'tool' | 'limit' | 'host';
@@ -140,24 +137,27 @@ export type CodeModeSandboxOutcome =
       toolCalls: number;
     };
 
-/**
- * Props reachable only from the host WorkerEntrypoint, never from the child.
- * A write run carries the signed destination and recording text so the bridge
- * can derive-and-replace the connector arguments host-side.
- */
+/** Props reachable only from the host WorkerEntrypoint, never from the child. */
 export type CodeModeBrokerProps = {
   runId: string;
   permit: string;
   grant: CodeModeGrant;
-  write?: {
-    destination: string;
-    input: string;
-  };
+  plan?: WorkflowPlan;
+  input?: string;
 };
 
 export type CodeModeBrokerBinding = {
   tool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
+  judge(input: { step: string; text: string; context: string }): Promise<JudgeResult>;
   live(): Promise<LiveResult>;
+};
+
+export type WorkflowPlanBrokerProps = {
+  runId: string;
+  permit: string;
+  grant: CodeModeGrant;
+  plan: WorkflowPlan;
+  input: string;
 };
 
 export type ResourceLimits = {
@@ -198,8 +198,7 @@ export type ExecutionContext = {
   waitUntil(promise: Promise<unknown>): void;
   passThroughOnException(): void;
   exports: {
-    AutomationBroker(input: { props: BrokerProps }): BrokerBinding;
-    CodeModeBroker(input: { props: CodeModeBrokerProps }): CodeModeBrokerBinding;
+    WorkflowPlanBroker(input: { props: WorkflowPlanBrokerProps }): CodeModeBrokerBinding;
   };
 };
 

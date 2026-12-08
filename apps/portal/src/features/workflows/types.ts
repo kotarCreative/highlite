@@ -1,39 +1,33 @@
 import type { Id } from '@/features/backend/api';
+import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/lib/workflowPlan';
 
 /**
- * Nullable snapshots returned by `sessionAutomation.overview`.
+ * DTOs returned by the named-automation queries.
  *
- * The page treats this DTO as the only source of saved configuration. Draft
- * fields are never pre-filled with examples or workspace data.
+ * The list and detail queries are the only source of saved configuration.
+ * Draft fields are never pre-filled with examples or workspace data, and one
+ * automation's runs never appear on another.
  */
 export type SessionAutomationDraft = {
   revision: number;
   prompt: string;
   modelId: Id<'integrations'> | null;
   toolIds: Id<'integrations'>[];
-  /**
-   * Reviewed Code Mode mode. Optional while the backend contract is being
-   * rolled out; a missing value means the existing prompt mode.
-   */
-  reviewedIssue?: boolean;
-  /** Exactly one connection when `reviewedIssue` is true. */
-  connectionIds?: Id<'integrations'>[];
+  /** Canonical generic plan for the current draft. Absent on retired rows. */
+  plan?: WorkflowPlan;
 };
 
-/**
- * Server-issued approval for one exact reviewed issue action.
- *
- * The token is bound to the saved revision's connector, tool, and pinned
- * destination. It is never constructed in the browser; the page only displays
- * the returned details and passes the token back on enable.
- */
-export type ReviewedIssuePreview = {
-  connectionId: Id<'integrations'>;
-  destination: string;
-  toolName: string;
-  version: number;
-  connectionName: string;
+export type WorkflowPlanPreview = {
+  revision: number;
+  steps: WorkflowPlanFlowStep[];
+  /** Server-issued, automation/revision/connection-pin-bound approval. */
   approvalToken: string;
+};
+
+export type WorkflowPlanConnectionTools = {
+  connectionId: Id<'integrations'>;
+  connectionName: string;
+  tools: Array<{ name: string; mode: 'read' | 'write' }>;
 };
 
 export type SessionAutomationRunStatus =
@@ -42,7 +36,8 @@ export type SessionAutomationRunStatus =
   | 'completed'
   | 'failed'
   | 'uncertain'
-  | 'stopped';
+  | 'stopped'
+  | 'skipped';
 
 export type SessionAutomationRun = {
   id: Id<'sessionAutomationRuns'>;
@@ -52,6 +47,56 @@ export type SessionAutomationRun = {
   createdAt: number;
 };
 
+export type AutomationLifecycle = 'draft' | 'enabled' | 'paused';
+
+export type SessionAutomationSummary = {
+  id: Id<'sessionAutomations'>;
+  name: string;
+  status: AutomationLifecycle;
+  activeRevision: number | null;
+  ready: boolean;
+  runInProgress: boolean;
+  lastRunAt: number | null;
+  updatedAt: number | null;
+};
+
+export type SessionAutomationList = {
+  configured: boolean;
+  automations: SessionAutomationSummary[];
+};
+
+export type SessionAutomationCanvas = {
+  source: 'active' | 'draft';
+  plan: WorkflowPlan;
+  steps: WorkflowPlanFlowStep[];
+};
+
+export type SessionAutomationDetail = {
+  id: Id<'sessionAutomations'>;
+  name: string;
+  status: AutomationLifecycle;
+  activeRevision: number | null;
+  ready: boolean;
+  rateLimited: boolean;
+  runInProgress: boolean;
+  updatedAt: number | null;
+  draft: SessionAutomationDraft;
+  planPreview?: WorkflowPlanPreview;
+  planConnections: WorkflowPlanConnectionTools[];
+  canvas?: SessionAutomationCanvas;
+  runs: SessionAutomationRun[];
+};
+
+export type SessionAutomationSaved = {
+  id: Id<'sessionAutomations'>;
+  name: string;
+  status: AutomationLifecycle;
+  revision: number;
+  plan?: WorkflowPlan;
+  planPreview?: WorkflowPlanPreview;
+};
+
+/** Compatibility shape for the pre-multi-automation singleton overview. */
 export type SessionAutomationOverview = {
   configured: boolean;
   draft: SessionAutomationDraft;
@@ -59,9 +104,6 @@ export type SessionAutomationOverview = {
   ready: boolean;
   rateLimited: boolean;
   runs: SessionAutomationRun[];
-  /**
-   * Present only for the current saved reviewed draft when the backend can
-   * issue an exact approval. Optional while the backend contract lands.
-   */
-  reviewedIssuePreview?: ReviewedIssuePreview | null;
+  planConnections: WorkflowPlanConnectionTools[];
+  planPreview?: WorkflowPlanPreview;
 };

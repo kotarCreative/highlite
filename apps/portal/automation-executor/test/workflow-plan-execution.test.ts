@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { CodeMode, Tool } from '@opencode/codemode';
+import { Effect } from 'effect';
+
+import { compileWorkflowPlanSource, validateWorkflowPlan } from '../../convex/lib/workflowPlan.ts';
+
+type ToolCall = { name: string; args: Record<string, unknown> };
+
+const TEXT_OUTPUT = {
+  type: 'object',
+  properties: { text: { type: 'string' } },
+  required: ['text'],
+  additionalProperties: false,
+} as const;
+
+function makeTool(name: string, onCall: (args: Record<string, unknown>) => void, text: string) {
+  return Tool.make({
+    description: name,
+    input: { type: 'object', additionalProperties: true } as never,
+    output: TEXT_OUTPUT as never,
+    execute: (args: unknown) => {
+      onCall((args ?? {}) as Record<string, unknown>);
+      return Effect.succeed({ text });
+    },
+  } as never);
+}
+
+async function execute(plan: unknown, options: { judgeDecisions: boolean[]; calls: ToolCall[] }) {
+  const validated = validateWorkflowPlan(plan);
+  assert.equal(validated.ok, true, validated.ok ? '' : validated.message);
+  if (!validated.ok) return null;
+  const used = validated.value.steps.filter((step) => step.type === 'mcp');
+  const tools: Record<string, unknown> = { step: {}, agent: {} };
+  const stepTools = tools.step as Record<string, unknown>;
+  for (const step of used) {
+    stepTools[step.id] = makeTool(
+      step.toolName,
+      (args) => options.calls.push({ name: step.id, args }),
+      'read text',
+    );
+  }
+  let judgeIndex = 0;
+  (tools.agent as Record<string, unknown>).judge = Tool.make({
+    description: 'judge',
+    input: { type: 'object', additionalProperties: true } as never,
+    output: TEXT_OUTPUT as never,
+    execute: (args: unknown) => {
+      const decision = options.judgeDecisions[judgeIndex] ?? false;
+      judgeIndex += 1;
+      options.calls.push({
+        name: 'judge',
+        args: (args ?? {}) as Record<string, unknown>,
+      });
+      return Effect.succeed({
+        text: JSON.stringify({ decision, reason: decision ? 'ok' : 'declined' }),
+      });
+    },
+  } as never);
+
+  const runtime = CodeMode.make({
+    tools: tools as never,
+    limits: { timeoutMs: 5_000, maxToolCalls: 10, maxOutputBytes: 8_192 },
+  });
+  const outcome = await Effect.runPromise(
+    runtime.execute(compileWorkflowPlanSource(validated.value), {
+      input: { text: 'A nonempty recording.' },
+    }) as unknown as Effect.Effect<CodeMode.Result>,
+  );
+  assert.equal(outcome.ok, true);
+  return outcome.ok ? (outcome.value as { status?: string }) : null;
+}
+
+const branchPlan = {
+  version: 1,
+  start: 's0',
+  steps: [
+    {
+      id: 's0',
+      type: 'mcp',
+      connectionId: 'read-1',
+      toolName: 'search_records',
+      mode: 'read',
+      arguments: [{ name: 'query', source: { kind: 'input' } }],
+      next: 's1',
+    },
+    {
+      id: 's1',
+      type: 'mcp',
+      connectionId: 'read-2',
+      toolName: 'read_doc',
+      mode: 'read',
+      arguments: [{ name: 'id', source: { kind: 'literal', value: 'doc-1' } }],
+      next: 's2',
+    },
+    {
+      id: 's2',
+      type: 'judge',
+      connectionId: 'judge-model',
+      instruction: 'First judgment.',
+      contextStepId: 's0',
+      next: 's3',
+    },
+    {
+      id: 's3',
+      type: 'condition',
+      sourceStepId: 's2',
+      path: 'decision',
+      equals: true,
+      trueNext: 's4',
+      falseNext: 's6',
+    },
+    {
+      id: 's4',
+      type: 'judge',
+      connectionId: 'judge-model',
+      instruction: 'Second judgment.',
+      contextStepId: 's1',
+      next: 's5',
+    },
+    {
+      id: 's5',
+      type: 'condition',
+      sourceStepId: 's4',
+      path: 'decision',
+      equals: true,
+      trueNext: 's7',
+      falseNext: 's6',
+    },
+    { id: 's6', type: 'stop', outcome: 'skipped', reason: 'Branch declined.' },
+    {
+      id: 's7',
+      type: 'mcp',
+      connectionId: 'write-1',
+      toolName: 'create_record',
+      mode: 'write',
+      arguments: [
+        { name: 'title', source: { kind: 'input' } },
+        { name: 'body', source: { kind: 'result_text', stepId: 's1' } },
+      ],
+      next: 's8',
+    },
+    {
+      id: 's8',
+      type: 'mcp',
+      connectionId: 'write-2',
+      toolName: 'append_note',
+      mode: 'write',
+      arguments: [{ name: 'text', source: { kind: 'judge_reason', stepId: 's4' } }],
+      next: 's9',
+    },
+    { id: 's9', type: 'stop', outcome: 'completed', reason: 'Completed.' },
+  ],
+};
+
+const noJudgePlan = {
+  version: 1,
+  start: 's0',
+  steps: [
+    {
+      id: 's0',
+      type: 'mcp',
+      connectionId: 'read-1',
+      toolName: 'search_records',
+      mode: 'read',
+      arguments: [{ name: 'query', source: { kind: 'input' } }],
+      next: 's1',
+    },
+    {
+      id: 's1',
+      type: 'mcp',
+      connectionId: 'read-2',
+      toolName: 'read_doc',
+      mode: 'read',
+      arguments: [{ name: 'id', source: { kind: 'literal', value: 'doc-1' } }],
+      next: 's2',
+    },
+    { id: 's2', type: 'stop', outcome: 'completed', reason: 'Read done.' },
+  ],
+};
+
+test('real CodeMode execution: two reads, two judgments, and a separate branch', async () => {
+  const completedCalls: ToolCall[] = [];
+  const completed = await execute(branchPlan, {
+    judgeDecisions: [true, true],
+    calls: completedCalls,
+  });
+  assert.equal(completed?.status, 'completed');
+  assert.deepEqual(
+    completedCalls.map((call) => call.name),
+    ['s0', 's1', 'judge', 'judge', 's7', 's8'],
+  );
+  assert.deepEqual(
+    completedCalls.filter((call) => call.name === 'judge').map((call) => call.args.step),
+    ['s2', 's4'],
+  );
+
+  const skippedCalls: ToolCall[] = [];
+  const skipped = await execute(branchPlan, {
+    judgeDecisions: [true, false],
+    calls: skippedCalls,
+  });
+  assert.equal(skipped?.status, 'skipped');
+  assert.deepEqual(
+    skippedCalls.map((call) => call.name),
+    ['s0', 's1', 'judge', 'judge'],
+  );
+});
+
+test('real CodeMode execution: a deterministic plan makes no judge call', async () => {
+  const calls: ToolCall[] = [];
+  const outcome = await execute(noJudgePlan, { judgeDecisions: [], calls });
+  assert.equal(outcome?.status, 'completed');
+  assert.deepEqual(
+    calls.map((call) => call.name),
+    ['s0', 's1'],
+  );
+  assert.equal(
+    calls.some((call) => call.name === 'judge'),
+    false,
+  );
+});

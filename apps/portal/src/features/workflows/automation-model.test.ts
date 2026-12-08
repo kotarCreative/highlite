@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Id } from '@/features/backend/api';
-import type { IntegrationConnection } from '@/features/integrations/types';
+import type { IntegrationConnection, IntegrationProvider } from '@/features/integrations/types';
 import {
+  aiConnectionChoices,
   automationDraftReady,
   connectedAiConnections,
+  connectionChoiceText,
+  connectionChoices,
   isAiProviderId,
   isMcpProviderId,
+  mcpConnectionChoices,
   mcpConnections,
   RUN_STATUS,
   sameIdSet,
@@ -153,5 +157,109 @@ describe('automation selection helpers', () => {
     expect(toolSelectionLabel(0)).toBe('No MCP connections allowed');
     expect(toolSelectionLabel(1)).toBe('1 MCP connection allowed');
     expect(toolSelectionLabel(2)).toBe('2 MCP connections allowed');
+  });
+});
+
+function provider(id: string, name: string): IntegrationProvider {
+  return {
+    id,
+    name,
+    category: 'ai',
+    description: '',
+    docsUrl: '',
+    authKind: 'api-key',
+    allowCustomLabel: true,
+    connectable: true,
+    allowMultiple: true,
+    capabilities: ['text.generate'],
+    secretFields: [],
+    configFields: [],
+  };
+}
+
+function labeled(
+  id: string,
+  providerId: string,
+  label: string,
+  config: Record<string, string> = {},
+  state: IntegrationConnection['state'] = 'connected',
+): IntegrationConnection {
+  return { ...connection(id, providerId, state), label, config };
+}
+
+describe('connection label choices', () => {
+  const providers = [provider('openai', 'OpenAI'), provider('anthropic', 'Anthropic')];
+
+  it('keeps admin labels verbatim instead of substituting provider or model names', () => {
+    const choices = aiConnectionChoices(
+      [
+        labeled('one', 'openai', 'Tax reviewer', { defaultModel: 'gpt-4.1-mini' }),
+        labeled('two', 'anthropic', 'Scene summarizer', { defaultModel: 'workspace/custom-v1' }),
+      ],
+      providers,
+    );
+
+    expect(choices.map(({ label }) => label)).toEqual(['Tax reviewer', 'Scene summarizer']);
+    expect(choices.map(connectionChoiceText)).toEqual(['Tax reviewer', 'Scene summarizer']);
+  });
+
+  it('adds provider detail only when visible labels collide', () => {
+    const choices = connectionChoices(
+      [
+        labeled('one', 'openai', 'Reviewer'),
+        labeled('two', 'anthropic', 'Reviewer'),
+        labeled('three', 'openai', 'Solo'),
+      ],
+      providers,
+    );
+
+    expect(choices[0]).toMatchObject({ label: 'Reviewer', detail: 'OpenAI' });
+    expect(choices[1]).toMatchObject({ label: 'Reviewer', detail: 'Anthropic' });
+    expect(choices[2]).toMatchObject({ label: 'Solo', detail: null });
+    expect(choices.map(connectionChoiceText)).toEqual([
+      'Reviewer (OpenAI)',
+      'Reviewer (Anthropic)',
+      'Solo',
+    ]);
+  });
+
+  it('falls back to the configured custom model id to separate same-provider labels', () => {
+    const choices = connectionChoices(
+      [
+        labeled('one', 'openai', 'Tuned model', { defaultModel: 'workspace/custom-a' }),
+        labeled('two', 'openai', 'Tuned model', { defaultModel: 'workspace/custom-b' }),
+      ],
+      providers,
+    );
+
+    expect(choices.map(connectionChoiceText)).toEqual([
+      'Tuned model (OpenAI · workspace/custom-a)',
+      'Tuned model (OpenAI · workspace/custom-b)',
+    ]);
+  });
+
+  it('offers only connected AI connections, including a custom configured model', () => {
+    const connections = [
+      labeled('ready', 'anthropic', 'Custom model', { defaultModel: 'vendor/custom-id' }),
+      labeled('broken', 'openai', 'Needs setup', {}, 'error'),
+      labeled('tool', 'mcp_custom', 'Search'),
+    ];
+
+    expect(aiConnectionChoices(connections, providers).map(({ label }) => label)).toEqual([
+      'Custom model',
+    ]);
+  });
+
+  it('keeps disconnected MCP rows visible and returns nothing when no models exist', () => {
+    const connections = [
+      labeled('tool', 'mcp_custom', 'Tracker'),
+      labeled('offline', 'mcp_custom', 'Archive', {}, 'error'),
+    ];
+
+    expect(mcpConnectionChoices(connections, providers).map(({ label }) => label)).toEqual([
+      'Tracker',
+      'Archive',
+    ]);
+    expect(aiConnectionChoices(connections, providers)).toEqual([]);
   });
 });

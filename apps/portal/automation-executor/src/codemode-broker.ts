@@ -1,24 +1,16 @@
 /**
- * CodeMode broker bridge.
+ * Generic plan broker bridge.
  *
- * Read actions name only a logical tool (`issues.search`). This bridge resolves
- * that name against the grant held in host-side props, requires `readOnly`, and
- * only then forwards the Convex-discovered alias (`mcp_0_search_issues`) to the
- * existing operator broker.
+ * The sandbox names only a logical step tool (`step.s0`). This bridge resolves
+ * that name against the signed grant held in host-side props, then forwards the
+ * Convex-discovered MCP alias. The Convex broker independently revalidates the
+ * plan step, argument key/type shape, live connection, and write budget.
  *
- * The reviewed write action has a different contract: the script may call only
- * `issues.create`, and this bridge ignores its arguments. It derives the
- * canonical destination/title/body from the signed destination and recording
- * text in host-side props, then forwards that fixed payload through the grant's
- * alias. A script cannot change the destination, title, body, alias, or tool.
- *
- * There is deliberately no `model` method: neither action can make a provider
- * request even if a script tries. A transport failure is uncertain. A rejected
- * or unknown tool is a clean failure because the host rejected it before the
- * broker saw a write.
+ * There is no model path here; the plan broker's `judge` method is the only
+ * model capability and it carries no tools.
  */
 
-import { REVIEWED_ISSUE_ACTION, reviewedIssueArgs } from '../../convex/lib/reviewedActionPlan';
+import { workflowPlanToolName } from '../../convex/lib/workflowPlan';
 import { isPlainRecord } from './protocol';
 import { toolFromBroker } from './broker';
 import type { CodeModeBrokerProps, ExecutorEnv, ToolResult } from './types';
@@ -29,22 +21,19 @@ export async function codeModeToolFromBroker(
   name: unknown,
   args: unknown,
 ): Promise<ToolResult> {
-  if (typeof name !== 'string' || !isPlainRecord(args)) {
+  if (typeof name !== 'string' || !isPlainRecord(args) || !props.plan) {
     return { ok: false, uncertain: false };
   }
-
-  if (props.write) {
-    if (name !== REVIEWED_ISSUE_ACTION.tool) return { ok: false, uncertain: false };
-    const tool = props.grant.tools.find((entry) => entry.name === name);
-    if (!tool || tool.readOnly !== false) return { ok: false, uncertain: false };
-
-    // Replace every script-supplied argument with the signed canonical plan.
-    const canonical = reviewedIssueArgs(props.write.destination, props.write.input);
-    if (canonical === null) return { ok: false, uncertain: false };
-    return toolFromBroker(env, props, tool.alias, canonical);
-  }
-
+  const stepId = name.startsWith('step.') ? name.slice('step.'.length) : '';
+  const step = props.plan.steps.find((entry) => entry.id === stepId);
+  if (!step || step.type !== 'mcp') return { ok: false, uncertain: false };
+  if (workflowPlanToolName(step.id) !== name) return { ok: false, uncertain: false };
   const tool = props.grant.tools.find((entry) => entry.name === name);
-  if (!tool || tool.readOnly !== true) return { ok: false, uncertain: false };
-  return toolFromBroker(env, props, tool.alias, args);
+  if (!tool) return { ok: false, uncertain: false };
+  if (step.mode === 'read' ? tool.readOnly !== true : tool.readOnly !== false) {
+    return { ok: false, uncertain: false };
+  }
+  // The Convex broker sees the logical step name and resolves the live MCP
+  // alias itself; the alias never crosses back into the sandbox.
+  return toolFromBroker(env, props, name, args);
 }

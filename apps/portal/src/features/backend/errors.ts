@@ -20,7 +20,11 @@ export type PortalErrorCode =
   | 'invalid_workflow'
   | 'workflow_conflict'
   | 'workflow_not_configured'
-  | 'workflow_connections_required';
+  | 'workflow_connections_required'
+  | 'workflow_authoring_failed'
+  | 'automation_not_found'
+  | 'automation_limit_reached'
+  | 'invalid_automation_name';
 
 export interface PortalError {
   code?: PortalErrorCode;
@@ -52,6 +56,11 @@ const COPY: Record<PortalErrorCode, string> = {
     'Another editor saved this workflow first. Reload the saved draft to continue.',
   workflow_not_configured: 'An operator must configure live workflows for this workspace.',
   workflow_connections_required: 'Test both selected connections before enabling this workflow.',
+  workflow_authoring_failed:
+    'The authoring model could not produce a valid plan. Try a clearer prompt or another model.',
+  automation_not_found: 'That automation no longer exists.',
+  automation_limit_reached: 'This workspace has reached its automation limit.',
+  invalid_automation_name: 'Enter a name of 1 to 80 characters.',
 };
 
 const GENERIC_MESSAGE = 'Something went wrong. Try again.';

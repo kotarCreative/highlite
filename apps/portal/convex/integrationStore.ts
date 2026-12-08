@@ -47,6 +47,14 @@ export const connectionForAction = internalQuery({
   },
   returns: v.object({
     orgId: v.string(),
+    workspaceId: v.id('workspaces'),
+    label: v.string(),
+    state: v.union(
+      v.literal('unverified'),
+      v.literal('connected'),
+      v.literal('error'),
+      v.literal('disabled'),
+    ),
     providerId: v.string(),
     config: configValidator,
     secret: v.union(v.null(), encryptedSecretValidator),
@@ -70,6 +78,9 @@ export const connectionForAction = internalQuery({
 
     return {
       orgId: tenant.orgId,
+      workspaceId: workspace._id,
+      label: integration.label,
+      state: integration.state,
       providerId: integration.providerId,
       config: integration.config,
       secret:

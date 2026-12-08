@@ -180,6 +180,17 @@ test('toolFromBroker preserves clean results and treats transport failure as unc
     },
   );
 
+  // Logical plan names contain a dot and must still reach the broker.
+  await withFetch(
+    async () => jsonResponse({ ok: true, text: 'read' }),
+    async () => {
+      assert.deepEqual(await toolFromBroker(env, props, 'step.s0', {}), {
+        ok: true,
+        text: 'read',
+      });
+    },
+  );
+
   // Invalid child input never reaches the broker.
   assert.deepEqual(await toolFromBroker(env, props, 'bad name', {}), {
     ok: false,

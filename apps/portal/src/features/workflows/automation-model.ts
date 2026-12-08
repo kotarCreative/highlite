@@ -25,6 +25,7 @@ export const RUN_STATUS: Record<SessionAutomationRunStatus, RunStatusPresentatio
   failed: { label: 'Failed', tone: 'danger' },
   uncertain: { label: 'Needs review', tone: 'warning' },
   stopped: { label: 'Stopped', tone: 'neutral' },
+  skipped: { label: 'Skipped', tone: 'neutral' },
 };
 
 export function isAiProviderId(providerId: string): boolean {
@@ -74,6 +75,63 @@ export function providerName(
   providerId: string,
 ): string {
   return providers.find((provider) => provider.id === providerId)?.name ?? providerId;
+}
+
+export type ConnectionChoice = {
+  connection: IntegrationConnection;
+  /** The admin-supplied label, preserved exactly as stored. */
+  label: string;
+  /** Provider/model context, shown only when another visible label collides. */
+  detail: string | null;
+};
+
+function connectionDetail(
+  connection: IntegrationConnection,
+  providers: readonly IntegrationProvider[],
+): string | null {
+  const provider = providerName(providers, connection.providerId);
+  const model = connection.config.defaultModel?.trim();
+  if (model && model !== connection.label && model !== provider) {
+    return `${provider} · ${model}`;
+  }
+  return provider !== connection.label ? provider : null;
+}
+
+/** Keep labels verbatim, adding provider/model detail only for collisions. */
+export function connectionChoices(
+  connections: readonly IntegrationConnection[],
+  providers: readonly IntegrationProvider[],
+): ConnectionChoice[] {
+  const labelCounts = new Map<string, number>();
+  for (const connection of connections) {
+    labelCounts.set(connection.label, (labelCounts.get(connection.label) ?? 0) + 1);
+  }
+  return connections.map((connection) => ({
+    connection,
+    label: connection.label,
+    detail:
+      (labelCounts.get(connection.label) ?? 0) > 1 ? connectionDetail(connection, providers) : null,
+  }));
+}
+
+export function connectionChoiceText(choice: ConnectionChoice): string {
+  return choice.detail ? `${choice.label} (${choice.detail})` : choice.label;
+}
+
+/** Connected model connections offered as the authoring or runtime choice. */
+export function aiConnectionChoices(
+  connections: readonly IntegrationConnection[],
+  providers: readonly IntegrationProvider[],
+): ConnectionChoice[] {
+  return connectionChoices(connectedAiConnections(connections), providers);
+}
+
+/** All MCP rows stay visible so a stale saved selection is explainable. */
+export function mcpConnectionChoices(
+  connections: readonly IntegrationConnection[],
+  providers: readonly IntegrationProvider[],
+): ConnectionChoice[] {
+  return connectionChoices(mcpConnections(connections), providers);
 }
 
 /**

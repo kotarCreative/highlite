@@ -615,43 +615,86 @@ patterns.
 
 ## Automations
 
-In the workspace navigation, open **Automations**. The trigger is fixed: a new portal recording
-finishes processing successfully. Choose a connected OpenAI or Anthropic model, enter a prompt,
-and optionally select the workspace MCP connections it can use. Save and enable the revision.
-For example: “Look for a duplicate of this report. If it is a new, reproducible bug, file a ticket.
-Otherwise do nothing.” The prompt cannot grant permissions or enable tools. Pause stops new
-dispatch and revokes further requests from active runs, but cannot undo a request already sent.
-Editing or retesting a connection requires re-enabling the automation.
+In the workspace navigation, open **Automations**. The list shows the workspace's named
+automations with `Enabled`, `Paused`, or `Draft` status; an in-progress run is shown separately.
+Each row opens a dedicated detail page with that automation's active exact workflow canvas and
+only its own recent runs. **Edit** reopens the same guided editor with the saved name, prompt,
+models, connections, and latest plan.
 
-For a predictable write without a per-run model call, choose **Reviewed issue creation**.
-Select an operator-reviewed issue tracker connection, save the draft, and review the flowchart.
-It shows the exact tool and fixed destination. On eligible recordings, the action skips empty
-text and can create at most one issue containing bounded captions and narration. The issue
-tracker may retain that text after the recording expires. Confirm the saved revision, then
-choose **Approve & enable**. Workspace-added MCP connections are not eligible for this mode.
+Choose **New automation** to start the three-step walkthrough: **Name & prompt**, **Models &
+tools**, then **Generate, review & save**. The step title and description sit beside one form card
+for the current step on wide screens and stack on narrow ones; Back and Continue validate the
+current step. The trigger is fixed: a new portal recording finishes processing successfully.
+Choose an authoring model, select the MCP connections it may use, and choose whether to allow an
+optional runtime judgment model. Choose **Generate**. The authoring model sees only the prompt and
+eligible MCP tool metadata (names, descriptions, modes, and input schemas); it never sees a
+recording. It proposes a bounded plan; the server validates the exact tools, argument mappings,
+and live connection pins, then shows the executable flowchart. Regenerate after edits, save an
+inactive draft, or explicitly approve the exact saved revision and choose **Approve & enable**.
+Saving never enables implicitly, and enabling a new revision never silently replaces the active
+one without the explicit approval.
 
-Only recordings uploaded with the current disclosure after activation qualify. Old drafts are
-not converted or replayed, and failed or legacy relay sessions do not trigger runs. The model
-receives bounded captions and narration; selected MCP tools may receive relevant details in their
-arguments. Screenshots, audio, the raw ZIP, and host labels are excluded. The run can make up to
-ten tool calls. Custom MCP connections choose Read-only, Read and write, or Admin, with a
-per-run change limit of 1, 3, 5, or 10 successful writes; Admin can use destructive tools. The
-operator catalog keeps its pinned modes and one-write limit. An uncertain write is never retried.
-Run status expires with the recording, not with data stored on third-party sites.
+A workspace can keep up to **20** named automations, with at most **5** enabled. One processed
+capture fans out to at most **5** enabled automations, deduplicated per capture and automation.
+The existing **20 runs per hour** workspace-wide cap applies across all automations; exhausted
+capacity skips remaining dispatch rather than exceeding the limit. Each automation's runs, status,
+and approval are isolated from every other automation. An older unnamed singleton keeps a clear
+display name and remains compatible without conversion, replay, or implicit activation.
 
-MCP servers are either added by a workspace admin, which is trusted at workspace level and is
-not reviewed by the deployment operator, or pinned in the optional operator catalog. Workspace
-MCP connections use either a bearer token or OAuth client credentials. OAuth access tokens are
-minted at run start, stored encrypted with the run, and never sent to the isolated executor.
-Every call still transits Convex; the isolated executor never contacts an MCP server directly.
+A generated plan is a bounded, versioned graph. It may contain many ordered,
+reachable MCP steps, conditions, judgments, and writes, with these step types:
+
+- an empty-input guard that stops before any model or tool call;
+- read-only MCP tool calls, with typed arguments sourced from the recording text, a literal, or an
+  earlier read result;
+- optional tool-free model judgments that return a typed boolean decision and a short reason;
+- deterministic conditions on judgment decisions, with separate true/false branches;
+- approved non-destructive write MCP tool calls, pinned by the operator as `automatic`
+  (create-only), with typed arguments sourced from the recording text, an earlier read result, an
+  earlier judgment reason, or a literal;
+- terminal stop steps.
+
+The graph is forward-only and every step must be reachable from the start. A data source must be
+guaranteed on every path to the step that uses it. Graph size and run budgets are separate: up to
+64 steps, but at most **20 shared broker calls** (MCP + judgment), **8 judgments**, and **10 write
+steps** per run. Exceeding a shared budget is rejected with a clear error rather than silently
+truncating or executing an oversized plan. Per-connection write policy still applies, and each
+write step is granted once atomically; an uncertain write is never retried. Plans execute in one
+sandbox; there is no checkpointing or multi-worker segmentation, so a slow run can still hit the
+single-worker timeout and end without a retry.
+
+If no runtime judgment model is selected, the plan is deterministic and makes **no model call at
+runtime**, even with multiple reads and branches. The authoring model is used only for Generate,
+never as an implicit runtime step. The model never chooses tools outside the selected eligible list
+or widens arguments. Catalog tools use their operator-pinned modes. Workspace custom/OAuth MCP
+connections are eligible for safe read tools only; custom writes are rejected instead of guessed.
+
+Editing the prompt, authoring/judgment model, or MCP connections requires regenerating and
+re-approving the plan. Saving a draft changes nothing; **Approve & enable** publishes the exact
+saved revision and its connection pins. Pausing stops new dispatch and revokes further broker
+requests.
+
+Only recordings uploaded with the current disclosure after activation qualify. Failed processing,
+prior uploads, and the legacy relay never trigger runs. The model receives bounded captions and
+narration plus optional read output; selected MCP tools may receive relevant details in their
+arguments. Screenshots, audio, the raw ZIP, and host labels are excluded. The run may make many
+ordered MCP and judgment calls within the shared budgets above. An uncertain write is never
+retried. Run status expires with the recording, not with data stored on third-party sites.
+
+MCP servers are either added by a workspace admin, which is trusted at workspace level and is not
+reviewed by the deployment operator, or pinned in the optional operator catalog. Generate uses
+operator-reviewed catalog connections plus safe custom reads. Workspace MCP connections use either
+a bearer token or OAuth client credentials. OAuth access tokens are minted at run start, stored
+encrypted with the run, and never sent to the isolated executor. Every call still transits Convex;
+the isolated executor never contacts an MCP server directly.
 
 ### Isolated executor setup
 
-The [executor Worker](automation-executor/) runs the prompt loop in a fresh Dynamic Worker with
-outbound network access disabled. Its only binding is a per-run broker interface for the model
-and granted MCP tools. The sandbox does not receive model keys, MCP tokens, the executor key, or
-Convex database bindings. Convex is the credential broker and checks the live authorization for
-each request. There is no built-in web access. Production requires a Cloudflare
+The [executor Worker](automation-executor/) runs the approved plan in a fresh Dynamic Worker with
+outbound network access disabled. Its only binding is a per-run broker interface for the tool-free
+judgment and granted MCP tools. The sandbox does not receive model keys, MCP tokens, the executor
+key, or Convex database bindings. Convex is the credential broker and checks the live authorization
+for each request. There is no built-in web access. Production requires a Cloudflare
 [Workers Paid plan](https://developers.cloudflare.com/dynamic-workers/pricing/).
 
 On **Convex**, configure the existing processor artifact reader

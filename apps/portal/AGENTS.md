@@ -372,13 +372,65 @@ connection for execution.
 
 ## Session automations
 
-Owners and admins configure one prompt with a model and selected MCP connections. Saving a draft
-stays side-effect-free. Enabling publishes a revision with tested, same-workspace connections.
-Connection changes invalidate the active grants. Never activate or replay legacy graph drafts.
+Owners and admins manage a bounded set of **named** automations per workspace. Each one has its own
+guided editor, saved draft revision, active revision, status, and run history; the list is a real
+tenant-scoped index, not a client-side view over a singleton. Owners and admins enter a name and
+prompt, choose an authoring model, select MCP connections, and generate a provider-agnostic
+workflow. The authoring model sees only the prompt and eligible MCP tool metadata; it never sees a
+recording or invokes a tool. Saving a draft stays side-effect-free and never enables it. Enabling
+publishes an exact, approved revision with tested, same-workspace connections. Connection changes
+invalidate the active grants. Never activate or replay legacy graph or automation drafts.
 
-- Only the authenticated **processed** outcome may schedule a workflow, once per capture, for
-  uploads after activation that carry the current embed disclosure marker. The marker is not
-  authorization. Failed processing, prior uploads, and the legacy relay never trigger runs.
+- The workspace list and each detail read are admin-only and tenant-checked through
+  `convex/lib/tenant.ts`. A detail request verifies the named automation belongs to the caller's
+  workspace; unknown and cross-tenant identifiers share the same `automation_not_found`/null
+  result. A run is bound to its own `automationId`, activation, and capture, so histories and
+  statuses never cross automations.
+- Status is `Enabled`, `Paused`, or `Draft`, with an in-progress run shown as a separate operation
+  state. A paused automation is not the same as a never-enabled draft. Legacy unnamed singletons
+  keep a clear display name and remain compatible without conversion, replay, or implicit
+  activation.
+- The guided editor has three steps (name & prompt, models & tools, generate/review/save) with
+  Back/Continue and current-step validation. On wide screens the step title/description sits at the
+  left and one form card for the current step at the right; narrow screens stack. Enabling requires
+  an explicit checkbox approval of the exact saved preview; creating an inactive draft stays
+  available and never enables implicitly. An approval token binds the workspace, automation id,
+  saved revision, plan digest, and every model/MCP connection pin.
+- Enabling is capped at **5 enabled automations** per workspace. One processed capture fans out to
+  at most **5** enabled automations, deduplicated by the `(captureId, automationId)` index, and the
+  existing **20 runs/hour** workspace-wide cap applies across all automations. Exhausted capacity
+  skips remaining dispatch rather than exceeding the limit or retrying implicitly.
+- A generated plan is a bounded, versioned graph. It may contain many ordered, reachable MCP
+  steps, conditions, judgments, and writes, with these step types: an empty-input guard, read-only
+  MCP calls, optional explicit tool-free model judgments, deterministic conditions with separate
+  branches, approved non-destructive write MCP calls, and stops. Arguments are typed sources:
+  recording text, literal, read result text, or judgment reason.
+- Graph size and run budgets are separate. Validate reachable plans up to 64 steps, but enforce a
+  shared per-run budget of 20 MCP/judgment broker calls, 8 judgments, and 10 write steps, plus a
+  serialized-plan byte budget. Reject an oversized plan with a clear error; never silently drop
+  steps, truncate, or segment it. Every step must be reachable, the graph moves forward only, and a
+  data source or condition source must be guaranteed on every path to the step that uses it.
+- Per-connection write policy stays authoritative. Each write step is additionally tracked and
+  claimed once atomically by logical node, so multiple separately granted writes cannot be
+  replayed; an uncertain write is never retried.
+- The authoring model is one-time and distinct from runtime steps. It receives only the prompt and
+  eligible tool names/descriptions/schemas (`tools/list` metadata, never `tools/call` results or
+  recordings), and returns a strict bounded JSON draft. The server revalidates the draft against
+  live connections and the exact schemas before building the canonical plan.
+- Catalog tools use their operator-pinned `read`/`automatic` modes. Workspace custom/OAuth MCP
+  endpoints are eligible for safe read tools only; custom writes and destructive tools are rejected
+  visibly rather than guessed. A plan may contain no judge step; in that case it is deterministic
+  and makes zero model calls at runtime.
+- The written plan, not a model turn, decides tools, arguments, branches, and writes. A generated
+  plan is rendered as the exact flowchart and compiled by the canonical `convex/lib/workflowPlan.ts`
+  into a confined `@opencode/codemode` script. The request never supplies runner source. An
+  optional judge step has no tools and returns a bounded typed decision; it cannot rewrite the
+  plan.
+- Only the authenticated **processed** outcome may schedule a workflow, once per capture and enabled
+  automation, for uploads after activation that carry the current embed disclosure marker. The
+  marker is not authorization. The `(captureId, automationId)` index prevents duplicate dispatch.
+  Failed processing, prior uploads, and the legacy relay never trigger runs. Fan-out and the
+  workspace-wide hourly run cap fail closed.
 - The workspace is server-derived from the processed upload and must match both processor pins
   and a live Better Auth organization. This background action uses workspace activation as its
   authority, not a stored user session. Activation and pausing use live Better Auth admin
@@ -388,36 +440,22 @@ Connection changes invalidate the active grants. Never activate or replay legacy
   reach AI. Selected MCP tools can receive relevant details; disclose this before recording.
   Never store or log evidence, model conversation, or tool arguments/results. Store only run
   metadata and temporary authorization state, expiring with the recording.
-- Run the prompt in a fresh Dynamic Worker with `globalOutbound: null`. Its only binding is a
+- Run the plan in a fresh Dynamic Worker with `globalOutbound: null`. Its only binding is a
   per-run broker interface. Keep every key and database binding outside the child. Convex checks
-  each request under live tenant, capture, activation, connection, and tool grants. No in-process
-  fallback or general web access.
-- Tools default to Read-only. A custom MCP connection chooses Read-only, Read and write, or
-  Admin; Admin can update existing resources and destructive tools. Each custom connection has
-  a per-run change limit (1, 3, 5, or 10 successful writes), and total tool calls are capped at 10. The operator catalog pins reviewed tools and modes and remains limited to one write per
-  run. Atomically claim a write and never retry after uncertainty. Pause revokes future broker
-  calls, not requests already in flight.
-- **Reviewed issue-create is an explicit second mode.** A workspace admin may save a reviewed
-  issue draft instead of a prompt/model: exactly one operator-reviewed catalog connection whose
-  `HIGHLITE_MCP_SERVERS` entry carries the exact `issueAction: { destination, tool }` pin. The
-  tool must be one of that server's `automatic` tools. The destination comes only from the
-  operator pin, never from the draft, embed, or recording.
-- The overview returns `reviewedIssuePreview` with the destination, upstream tool, action
-  version, connection name, and an exact `approvalToken` bound to the current draft revision and
-  connection scope/credential/update pin. Enabling a reviewed draft requires that token and
-  revalidates it against the current draft; a changed revision, connection, label/credential, or
-  destination requires a fresh preview. The token is never stored in Convex.
-- A reviewed activation has no model. `convex/lib/reviewedActionPlan.ts` derives one fixed title
-  and a bounded body from the processed captions/narration; Convex signs the exact
-  run/permit/input/destination and the one logical `issues.create` grant for
-  `/actions/run`. The executor re-derives the same plan against its signed destination.
-- The broker has no model path for a reviewed run. It atomically claims one write, requires the
-  exact `{ destination, title, body }` string keys, requires the destination to equal the
-  activation pin, and rejects a second call. There is no automatic retry after uncertainty.
-- **Disclosure is mode-specific.** Model automation requires marker version 2 or newer. Reviewed
-  issue creation requires marker version 3, which explicitly discloses that an approved
-  automation can create a ticket containing captions/narration-derived text in an external
-  tracker. Version 2 must never authorize the reviewed write.
+  each request under live tenant, capture, activation, connection, plan step, argument shape, and
+  tool grants. No in-process fallback or general web access.
+- Read tools must be pinned read-only. Write tools must be pinned `automatic` (create-only, never
+  update/destructive) and are limited to one successful write per run. Atomically claim a write
+  and never retry after uncertainty. Pause revokes future broker calls, not requests already in
+  flight.
+- The overview returns an exact `approvalToken` bound to the saved draft revision, plan digest,
+  and every model/MCP connection scope, credential, and update pin. Enabling requires that token
+  and revalidates it; a changed revision, plan, connection, or credential requires a fresh
+  preview. The token is never stored in Convex.
+- **Disclosure is mode-specific.** A plan with a write step requires marker version 3, which
+  explicitly discloses that an approved automation can create content in an external service
+  where it may be retained. A read/judgment-only plan requires marker version 2. Version 2 must
+  never authorize a write.
 
 ## Stack and tooling
 

@@ -1,67 +1,54 @@
 /**
- * Isolated automation executor.
+ * Isolated workflow executor.
  *
- * `POST /run` is a bearer-authenticated, server-to-server dispatch from the
- * operator's Convex action. Each request loads a fresh, reviewed sandbox bundle
- * with `globalOutbound: null`; the sandbox receives only a credential-free
- * broker capability whose props carry the run id and permit. The executor key
- * and the exact broker URL stay in the host environment and are never passed
- * into the child.
+ * `POST /actions/run` is a bearer-authenticated, server-to-server dispatch from
+ * the operator's Convex action. The request names the canonical `workflow-plan`
+ * action and carries a validated, signed plan plus a digest-bound tool grant.
+ * The host compiles the plan to a confined script; the request never supplies
+ * source. Each run loads a fresh Dynamic Worker with `globalOutbound: null`.
  *
- * The response is only `{ status }`. No provider output, prompt, recording
- * text, permit, or error detail is returned.
+ * The sandbox receives only logical tool names and the bounded recording text.
+ * Its only capability is a per-run broker with `tool`, `judge`, and `live`.
+ * Provider credentials, MCP tokens, the executor key, the broker URL, the run
+ * id, and the permit stay in the host.
  */
 
 import { WorkerEntrypoint } from 'cloudflare:workers';
 
-import {
-  REVIEWED_ISSUE_ACTION,
-  REVIEWED_ISSUE_TOOL_TEMPLATE,
-  reviewedIssueGrantMatches,
-} from '../../convex/lib/reviewedActionPlan';
-import { liveFromBroker, modelFromBroker, toolFromBroker } from './broker';
+import { compileWorkflowPlanSource, workflowPlanGrantMatches } from '../../convex/lib/workflowPlan';
+import { judgeFromBroker, liveFromBroker } from './broker';
 import { codeModeToolFromBroker } from './codemode-broker';
 import {
   CODEMODE_LIMITS,
   CODEMODE_RUN_PATH,
-  codemodeGrantDigestMatches,
-  codemodeGrantSignatureMatches,
   parseCodeModeOutcome,
   parseCodeModeRunInput,
 } from './codemode-protocol';
-import { approvedAction } from './codemode-actions';
 import {
-  LIMITS,
   authorized,
   isConfiguredExecutorKey,
   normalizeBrokerUrl,
-  parseRunInput,
   readBoundedJson,
-  sanitizeModelBody,
-  toRunStatus,
 } from './protocol';
-import { SANDBOX_BUNDLE } from './sandbox-bundle';
 import CODEMODE_BUNDLE from './codemode-runtime.txt';
 import type {
-  ActionStatus,
-  BrokerProps,
-  CodeModeBrokerProps,
-  CodeModeRunInput,
-  ExecutorEnv,
+  CodeModeBrokerBinding,
   ExecutionContext,
+  ExecutorEnv,
   LiveResult,
-  ModelBindingResult,
-  RunInput,
-  RunStatus,
   ToolResult,
   WorkerStub,
+  WorkflowPlanBrokerProps,
+  WorkflowPlanRunInput,
+  WorkflowPlanStatus,
 } from './types';
 
-const SANDBOX_MODULE = 'sandbox.js';
-const SANDBOX_ENTRYPOINT = 'Sandbox';
 const CODEMODE_MODULE = 'codemode.js';
 const CODEMODE_ENTRYPOINT = 'ScriptRunner';
 const SANDBOX_COMPATIBILITY_DATE = '2026-11-25';
+const MAX_JUDGE_TEXT = 12_000;
+const MAX_JUDGE_CONTEXT = 8_000;
+const MAX_JUDGE_REASON = 300;
 
 function noStore(headers: Record<string, string> = {}): Record<string, string> {
   return {
@@ -75,15 +62,7 @@ function emptyResponse(status: number, headers?: Record<string, string>): Respon
   return new Response(null, { status, headers: noStore(headers) });
 }
 
-function statusResponse(status: RunStatus): Response {
-  return new Response(JSON.stringify({ status }), {
-    status: 200,
-    headers: noStore({ 'content-type': 'application/json' }),
-  });
-}
-
-/** Actions return only a terminal status and a bounded call count. */
-function actionStatusResponse(status: ActionStatus, toolCalls: number): Response {
+function actionStatusResponse(status: WorkflowPlanStatus, toolCalls: number): Response {
   return new Response(JSON.stringify({ status, toolCalls }), {
     status: 200,
     headers: noStore({ 'content-type': 'application/json' }),
@@ -98,119 +77,55 @@ function isJsonRequest(request: Request): boolean {
   );
 }
 
-/**
- * Load a fresh sandbox and run exactly one model session. A load failure cannot
- * have side effects and is `failed`; any later throw, timeout, or malformed
- * result is `uncertain` so the caller never retries automatically.
- */
-async function execute(
+async function executeWorkflowPlan(
   env: ExecutorEnv,
   ctx: ExecutionContext,
-  input: RunInput,
-): Promise<RunStatus> {
-  let worker: WorkerStub;
-  try {
-    const broker = ctx.exports.AutomationBroker({
-      props: { runId: input.runId, permit: input.permit },
-    });
-    worker = env.LOADER.load({
-      compatibilityDate: SANDBOX_COMPATIBILITY_DATE,
-      mainModule: SANDBOX_MODULE,
-      modules: { [SANDBOX_MODULE]: SANDBOX_BUNDLE },
-      env: { BROKER: broker },
-      globalOutbound: null,
-      limits: {
-        cpuMs: LIMITS.sandboxCpuMs,
-        subRequests: LIMITS.sandboxSubRequests,
-      },
-    });
-  } catch {
-    return 'failed';
-  }
+  input: WorkflowPlanRunInput,
+): Promise<{ status: WorkflowPlanStatus; toolCalls: number }> {
+  const props: WorkflowPlanBrokerProps = {
+    runId: input.runId,
+    permit: input.permit,
+    grant: input.grant,
+    plan: input.plan,
+    input: input.input,
+  };
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const entrypoint = worker.getEntrypoint(SANDBOX_ENTRYPOINT, {
-      limits: {
-        cpuMs: LIMITS.sandboxCpuMs,
-        subRequests: LIMITS.sandboxSubRequests,
-      },
-    });
-    const result = await Promise.race([
-      entrypoint.run({
-        model: input.model,
-        prompt: input.prompt,
-        recordingText: input.recordingText,
-        tools: input.tools,
-      }),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('run timeout')), LIMITS.runTimeoutMs);
-      }),
-    ]);
-    return toRunStatus(result);
-  } catch {
-    return 'uncertain';
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-/**
- * Run one reviewed CodeMode action in a fresh no-egress sandbox.
- *
- * The sandbox gets the approved source, logical tool metadata, and bounded
- * input only. It gets no model selection, provider credential, grant alias,
- * run id, or permit. Every tool call is checked against the grant in host-side
- * broker props. A read action is read-only; the one write action carries the
- * signed destination/text in host props and the bridge replaces its arguments
- * with the canonical issue plan. There is no model operation on this path.
- */
-async function executeCodeMode(
-  env: ExecutorEnv,
-  ctx: ExecutionContext,
-  input: CodeModeRunInput,
-): Promise<{ status: ActionStatus; toolCalls: number }> {
-  const action = approvedAction(input.actionId, input.actionVersion);
-  if (!action) return { status: 'failed', toolCalls: 0 };
-
-  const props: CodeModeBrokerProps =
-    input.mode === 'write'
-      ? {
-          runId: input.runId,
-          permit: input.permit,
-          grant: input.grant,
-          write: { destination: input.destination, input: input.input },
-        }
-      : {
-          runId: input.runId,
-          permit: input.permit,
-          grant: input.grant,
-        };
-
-  // Stop before loading a sandbox if activation or the capture grant is gone.
+  // Stop before loading a sandbox if the activation or capture grant is gone.
   const live = await liveFromBroker(env, props);
   if (!live.ok) return { status: 'stopped', toolCalls: 0 };
 
-  // A write action exposes only the fixed reviewed template; request-provided
-  // descriptions/schemas cannot broaden what the script sees.
-  const descriptors =
-    input.mode === 'write'
-      ? [
-          {
-            name: REVIEWED_ISSUE_TOOL_TEMPLATE.name,
-            description: REVIEWED_ISSUE_TOOL_TEMPLATE.description,
-            inputSchema: { ...REVIEWED_ISSUE_TOOL_TEMPLATE.inputSchema } as Record<string, unknown>,
-          },
-        ]
-      : input.grant.tools.map(({ name, description, inputSchema }) => ({
-          name,
-          description,
-          inputSchema,
-        }));
+  let source: string;
+  try {
+    source = compileWorkflowPlanSource(input.plan);
+  } catch {
+    return { status: 'failed', toolCalls: 0 };
+  }
+
+  const descriptors = [
+    ...input.grant.tools.map(({ name, description, inputSchema }) => ({
+      name,
+      description,
+      inputSchema,
+    })),
+    {
+      name: 'agent.judge',
+      description: 'Tool-free model judgment. Returns a typed boolean decision and a short reason.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          step: { type: 'string' },
+          text: { type: 'string' },
+          context: { type: 'string' },
+        },
+        required: ['step', 'text', 'context'],
+        additionalProperties: false,
+      },
+    },
+  ];
 
   let worker: WorkerStub;
   try {
-    const broker = ctx.exports.CodeModeBroker({ props });
+    const broker = ctx.exports.WorkflowPlanBroker({ props });
     worker = env.LOADER.load({
       compatibilityDate: SANDBOX_COMPATIBILITY_DATE,
       mainModule: CODEMODE_MODULE,
@@ -236,9 +151,9 @@ async function executeCodeMode(
     });
     const result = await Promise.race([
       entrypoint.run({
-        source: action.source,
+        source,
         tools: descriptors,
-        bindings: { input: input.mode === 'write' ? {} : input.input },
+        bindings: { input: { text: input.input } },
         limits: {
           timeoutMs: CODEMODE_LIMITS.timeoutMs,
           maxToolCalls: input.maxToolCalls,
@@ -252,7 +167,12 @@ async function executeCodeMode(
 
     const outcome = parseCodeModeOutcome(result);
     if (outcome === null) return { status: 'uncertain', toolCalls: 0 };
-    if (outcome.ok) return { status: 'completed', toolCalls: outcome.toolCalls };
+    if (outcome.ok) {
+      return {
+        status: outcome.status ?? 'completed',
+        toolCalls: outcome.toolCalls,
+      };
+    }
     return {
       status: outcome.uncertain ? 'uncertain' : 'failed',
       toolCalls: outcome.toolCalls,
@@ -267,53 +187,7 @@ async function executeCodeMode(
 export default {
   async fetch(request: Request, env: ExecutorEnv, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-
-    if (url.pathname === CODEMODE_RUN_PATH) {
-      if (request.method !== 'POST') return emptyResponse(405, { allow: 'POST' });
-
-      const key = env.HIGHLITE_AUTOMATION_EXECUTOR_KEY;
-      if (!isConfiguredExecutorKey(key)) return emptyResponse(503);
-      if (!(await authorized(request.headers.get('authorization'), key))) return emptyResponse(401);
-      if (normalizeBrokerUrl(env.HIGHLITE_AUTOMATION_BROKER_URL) === null)
-        return emptyResponse(503);
-      if (!isJsonRequest(request)) return emptyResponse(415);
-
-      const body = await readBoundedJson(request, CODEMODE_LIMITS.runBodyBytes);
-      const input = parseCodeModeRunInput(body);
-      if (input === null) return emptyResponse(400);
-      if (input.mode === 'write') {
-        // The write grant binds the fixed action id/version, destination, and
-        // this exact run/permit/input. Changing any field invalidates both tags.
-        const signed = await reviewedIssueGrantMatches(
-          key,
-          {
-            runId: input.runId,
-            permit: input.permit,
-            input: input.input,
-            destination: input.destination,
-            grant: {
-              version: input.grant.version,
-              tools: input.grant.tools.map(({ name, alias, readOnly }) => ({
-                name,
-                alias,
-                readOnly,
-              })),
-            },
-          },
-          input.grant.digest,
-          input.grant.signature,
-        );
-        if (!signed) return emptyResponse(400);
-      } else {
-        if (!(await codemodeGrantDigestMatches(input.grant))) return emptyResponse(400);
-        if (!(await codemodeGrantSignatureMatches(input.grant, key))) return emptyResponse(400);
-      }
-
-      const result = await executeCodeMode(env, ctx, input);
-      return actionStatusResponse(result.status, result.toolCalls);
-    }
-
-    if (url.pathname !== '/run') return emptyResponse(404);
+    if (url.pathname !== CODEMODE_RUN_PATH) return emptyResponse(404);
     if (request.method !== 'POST') return emptyResponse(405, { allow: 'POST' });
 
     const key = env.HIGHLITE_AUTOMATION_EXECUTOR_KEY;
@@ -322,68 +196,98 @@ export default {
     if (normalizeBrokerUrl(env.HIGHLITE_AUTOMATION_BROKER_URL) === null) return emptyResponse(503);
     if (!isJsonRequest(request)) return emptyResponse(415);
 
-    const body = await readBoundedJson(request, LIMITS.runBodyBytes);
-    const input = parseRunInput(body);
+    const body = await readBoundedJson(request, CODEMODE_LIMITS.runBodyBytes);
+    const input = parseCodeModeRunInput(body);
     if (input === null) return emptyResponse(400);
 
-    return statusResponse(await execute(env, ctx, input));
+    // The grant binds the exact plan, recording text, run/permit, and tool
+    // authority. Any changed field invalidates both tags.
+    const signed = await workflowPlanGrantMatches(
+      key,
+      {
+        runId: input.runId,
+        permit: input.permit,
+        input: input.input,
+        plan: input.plan,
+        grant: {
+          version: input.grant.version,
+          tools: input.grant.tools.map(({ name, alias, readOnly }) => ({
+            name,
+            alias,
+            readOnly,
+          })),
+        },
+      },
+      input.grant.digest,
+      input.grant.signature,
+    );
+    if (!signed) return emptyResponse(400);
+
+    const result = await executeWorkflowPlan(env, ctx, input);
+    return actionStatusResponse(result.status, result.toolCalls);
   },
 };
 
 /**
- * The only capability the sandbox can call. The methods are intentionally
- * narrow: no generic RPC, no target URL, and no method that accepts a run id,
- * permit, credential, or header map.
+ * The only capability a plan sandbox can call. It exposes logical tools, a
+ * tool-free judgment, and liveness. There is no generic RPC, target URL, model
+ * selection, run id, permit, alias, credential, or header map.
  */
-export class AutomationBroker extends WorkerEntrypoint<ExecutorEnv, BrokerProps> {
-  async model(input: Record<string, unknown>): Promise<ModelBindingResult> {
-    const body = sanitizeModelBody(input);
-    if (body === null) return { ok: false };
-    return modelFromBroker(this.env, this.ctx.props, body);
-  }
-
-  async tool(name: unknown, args: unknown): Promise<ToolResult> {
-    return toolFromBroker(this.env, this.ctx.props, name, args);
-  }
-
-  async live(): Promise<LiveResult> {
-    return liveFromBroker(this.env, this.ctx.props);
-  }
-}
-
-/**
- * The only capability an action sandbox can call. It has no model method, no
- * target URL, and no method that accepts a run id, permit, alias, credential,
- * or header map. Read-only, write-once, and call-count checks are repeated here
- * even though the sandbox and the Convex broker also enforce them.
- */
-export class CodeModeBroker extends WorkerEntrypoint<ExecutorEnv, CodeModeBrokerProps> {
+export class WorkflowPlanBroker extends WorkerEntrypoint<ExecutorEnv, WorkflowPlanBrokerProps> {
   private calls = 0;
-  private writes = 0;
+  private writeNodes = new Set<string>();
+  private judgedSteps = new Set<string>();
 
   async tool(name: unknown, args: unknown): Promise<ToolResult> {
     if (this.calls >= CODEMODE_LIMITS.toolCalls) return { ok: false, uncertain: false };
     if (typeof name !== 'string') return { ok: false, uncertain: false };
-
-    if (this.ctx.props.write) {
-      // Exactly one write per run, with no retry after a clean or uncertain
-      // failure. The bridge supplies the signed canonical arguments.
-      if (this.writes >= 1) return { ok: false, uncertain: false };
-      if (name !== REVIEWED_ISSUE_ACTION.tool) return { ok: false, uncertain: false };
-      const tool = this.ctx.props.grant.tools.find((entry) => entry.name === name);
-      if (!tool || tool.readOnly !== false) return { ok: false, uncertain: false };
-      this.calls += 1;
-      this.writes += 1;
-      return codeModeToolFromBroker(this.env, this.ctx.props, name, args);
+    const stepId = name.startsWith('step.') ? name.slice('step.'.length) : '';
+    const step = this.ctx.props.plan.steps.find((entry) => entry.id === stepId);
+    if (!step || step.type !== 'mcp') return { ok: false, uncertain: false };
+    if (step.mode === 'write') {
+      if (this.writeNodes.has(name)) return { ok: false, uncertain: false };
+      this.writeNodes.add(name);
     }
-
-    const tool = this.ctx.props.grant.tools.find((entry) => entry.name === name);
-    if (!tool || tool.readOnly !== true) return { ok: false, uncertain: false };
     this.calls += 1;
     return codeModeToolFromBroker(this.env, this.ctx.props, name, args);
+  }
+
+  async judge(input: unknown): Promise<import('./types').JudgeResult> {
+    const value =
+      typeof input === 'object' && input !== null && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : null;
+    if (
+      !value ||
+      typeof value.step !== 'string' ||
+      value.step.length > 64 ||
+      typeof value.text !== 'string' ||
+      value.text.length > MAX_JUDGE_TEXT ||
+      typeof value.context !== 'string' ||
+      value.context.length > MAX_JUDGE_CONTEXT
+    )
+      return { ok: false };
+    if (this.judgedSteps.has(value.step)) return { ok: false };
+    const judge = this.ctx.props.plan.steps.find(
+      (step) => step.type === 'judge' && step.id === value.step,
+    );
+    if (!judge || judge.type !== 'judge') return { ok: false };
+    this.judgedSteps.add(value.step);
+    const result = await judgeFromBroker(this.env, this.ctx.props, {
+      instruction: judge.instruction,
+      text: value.text,
+      context: value.context,
+    });
+    if (!result.ok) return result;
+    if (result.decision.reason.length > MAX_JUDGE_REASON) return { ok: false };
+    return result;
   }
 
   async live(): Promise<LiveResult> {
     return liveFromBroker(this.env, this.ctx.props);
   }
 }
+
+// Keep the type import local to the class body above without widening the
+// public sandbox binding.
+export type WorkflowPlanBrokerBinding = CodeModeBrokerBinding;

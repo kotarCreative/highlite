@@ -9,8 +9,11 @@ import {
   automationOAuthToken,
   automationPendingTool,
   automationRunStatus,
+  automationState,
   automationToolAccess,
   reviewedIssueActivation,
+  workflowPlanConnectionPin,
+  workflowPlanValidator,
 } from './lib/sessionAutomationValidators';
 
 /**
@@ -183,24 +186,41 @@ const workflowRuns = defineTable({
 
 const sessionAutomations = defineTable({
   workspaceId: v.id('workspaces'),
+  /** A clear admin-supplied name. Absent only on the pre-multi-automation singleton. */
+  name: v.optional(v.string()),
+  /** Persisted lifecycle label so a paused automation is distinct from a never-enabled draft. */
+  status: v.optional(automationState),
+  createdAt: v.optional(v.number()),
+  updatedAt: v.optional(v.number()),
   ...automationDraftFields,
-}).index('by_workspace', ['workspaceId']);
+})
+  .index('by_workspace', ['workspaceId'])
+  .index('by_workspace_created', ['workspaceId', 'createdAt']);
 
 const sessionAutomationActivations = defineTable({
   workspaceId: v.id('workspaces'),
+  /** Absent only on activations created before automations were named records. */
+  automationId: v.optional(v.id('sessionAutomations')),
   revision: v.number(),
   prompt: v.string(),
-  /** Absent for an explicitly reviewed issue-create activation. */
+  /** Present for a generic plan activation; absent on retired legacy rows. */
+  plan: v.optional(workflowPlanValidator),
+  planConnections: v.optional(v.array(workflowPlanConnectionPin)),
+  /** Retired model mode pin; only legacy rows carry it. */
   model: v.optional(automationConnectionPin),
   tools: v.array(automationConnectionPin),
-  /** Explicit reviewed issue-create mode. Absent on legacy activations. */
+  /** Explicit reviewed issue-create mode. Retired; legacy rows only. */
   reviewedIssue: v.optional(v.boolean()),
   reviewedIssuePlan: v.optional(reviewedIssueActivation),
   enabledAt: v.number(),
-}).index('by_workspace', ['workspaceId']);
+})
+  .index('by_workspace', ['workspaceId'])
+  .index('by_automation', ['automationId']);
 
 const sessionAutomationRuns = defineTable({
   workspaceId: v.id('workspaces'),
+  /** The owning named automation. Absent only on runs from the old singleton model. */
+  automationId: v.optional(v.id('sessionAutomations')),
   activationId: v.id('sessionAutomationActivations'),
   captureId: v.id('captureUploads'),
   sessionId: v.string(),
@@ -208,9 +228,15 @@ const sessionAutomationRuns = defineTable({
   permitHash: v.optional(v.string()),
   allowedTools: v.optional(v.array(v.string())),
   toolModes: v.optional(v.record(v.string(), automationToolAccess)),
+  /** Generic plan only: logical tool name -> discovered MCP alias. */
+  planToolAliases: v.optional(v.record(v.string(), v.string())),
+  /** Generic plan only: logical tool name -> selected workspace connection. */
+  planToolConnections: v.optional(v.record(v.string(), v.id('integrations'))),
   writeCounts: v.optional(
     v.array(v.object({ connectionId: v.id('integrations'), count: v.number() })),
   ),
+  /** Logical write-step names already claimed; each node is write-once. */
+  claimedWriteNodes: v.optional(v.array(v.string())),
   oauthTokens: v.optional(v.array(automationOAuthToken)),
   modelCalls: v.number(),
   toolCalls: v.number(),
@@ -221,6 +247,8 @@ const sessionAutomationRuns = defineTable({
   expiresAt: v.number(),
 })
   .index('by_capture', ['captureId'])
+  .index('by_capture_automation', ['captureId', 'automationId'])
+  .index('by_automation_created', ['automationId', 'createdAt'])
   .index('by_workspace_created', ['workspaceId', 'createdAt'])
   .index('by_expires', ['expiresAt']);
 

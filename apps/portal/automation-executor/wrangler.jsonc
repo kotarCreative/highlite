@@ -10,9 +10,9 @@
       "invocation_logs": false,
     },
   },
-  // The sandbox bundle is generated from sandbox/entry.ts by build.mjs. The
-  // command runs on dev/deploy/dry-run so the checked-in artifact never drifts
-  // from the reviewed source and the canonical automation model module.
+  // The CodeMode sandbox is generated from sandbox/codemode.ts by build.mjs.
+  // The command runs on dev/deploy/dry-run so the checked-in artifact never
+  // drifts from the reviewed source and the pinned interpreter.
   "build": {
     "command": "node build.mjs",
   },

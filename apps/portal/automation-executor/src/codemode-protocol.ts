@@ -1,17 +1,18 @@
 /**
- * Validation for reviewed CodeMode action runs.
+ * Validation for generic workflow-plan action runs.
  *
- * `POST /actions/run` accepts only an approved action id/version and a
- * read-only, digest-bound tool grant. It never accepts runner source, a model
- * selection, a provider credential, or a write-capable tool.
- *
- * The source code for an action lives in `codemode-actions.ts`; it is resolved
- * on the host from the id/version pair. The sandbox receives only that source,
- * bounded input data, and logical tool metadata.
+ * `POST /actions/run` accepts only the canonical `workflow-plan` action, a
+ * validated versioned plan, and a digest-bound tool grant. It never accepts
+ * runner source, a model selection, a provider credential, or arbitrary tool
+ * authority. The source is compiled on the host from the validated plan.
  */
 
-import { reviewedIssueArgs } from '../../convex/lib/reviewedActionPlan';
-import { approvedAction } from './codemode-actions';
+import {
+  WORKFLOW_PLAN_ACTION,
+  validateWorkflowPlan,
+  workflowPlanToolName,
+} from '../../convex/lib/workflowPlan';
+import type { WorkflowPlan } from '../../convex/lib/workflowPlan';
 import {
   PERMIT_PATTERN,
   RUN_ID_PATTERN,
@@ -20,87 +21,64 @@ import {
 } from './protocol';
 import type {
   CodeModeGrant,
-  CodeModeReadRunInput,
-  CodeModeRunInput,
   CodeModeSandboxOutcome,
   CodeModeToolGrant,
-  CodeModeWriteRunInput,
+  WorkflowPlanRunInput,
+  WorkflowPlanStatus,
 } from './types';
 
 export const CODEMODE_RUN_PATH = '/actions/run';
 
 /** Single owner of the action runner's bounds. */
 export const CODEMODE_LIMITS = {
-  runBodyBytes: 65_536,
+  runBodyBytes: 524_288,
   inputBytes: 12_000,
-  inputKeys: 32,
-  inputDepth: 6,
-  inputStringChars: 8_000,
-  grantTools: 8,
+  inputStringChars: 12_000,
+  grantTools: 32,
   toolNameChars: 64,
   toolDescriptionChars: 500,
   toolSchemaChars: 8_192,
   grantVersion: 1_000_000,
   actionVersion: 1_000,
-  toolCalls: 10,
-  timeoutMs: 20_000,
-  runTimeoutMs: 45_000,
-  cpuMs: 3_000,
+  toolCalls: 24,
+  timeoutMs: 45_000,
+  runTimeoutMs: 60_000,
+  cpuMs: 5_000,
   subRequests: 24,
   maxOutputBytes: 8_192,
 } as const;
 
-const ACTION_ID_PATTERN = /^[a-z][a-z0-9-]{1,48}$/;
-const TOOL_NAME_PATTERN = /^[a-z][A-Za-z0-9]{0,31}(?:\.[a-z][A-Za-z0-9]{0,31}){1,2}$/;
 const TOOL_ALIAS_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const LOGICAL_TOOL_PATTERN = /^step\.[a-z][a-z0-9]{0,31}$/;
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isBoundedInputValue(value: unknown, depth: number): boolean {
-  if (depth > CODEMODE_LIMITS.inputDepth) return false;
+  if (depth > 6) return false;
   if (value === null) return true;
   const kind = typeof value;
-  if (typeof value === 'string') return value.length <= CODEMODE_LIMITS.inputStringChars;
+  if (kind === 'string') return (value as string).length <= CODEMODE_LIMITS.inputStringChars;
   if (kind === 'number') return Number.isFinite(value);
   if (kind === 'boolean') return true;
   if (kind !== 'object') return false;
   if (Array.isArray(value)) {
-    if (value.length > CODEMODE_LIMITS.inputKeys) return false;
+    if (value.length > 32) return false;
     return value.every((entry) => isBoundedInputValue(entry, depth + 1));
   }
   if (!isPlainRecord(value)) return false;
-  const record = value;
-  const keys = Object.keys(record);
-  if (keys.length > CODEMODE_LIMITS.inputKeys) return false;
+  const keys = Object.keys(value);
+  if (keys.length > 32) return false;
   for (const key of keys) {
     if (key.length === 0 || key.length > 64 || RESERVED_KEYS.has(key)) return false;
-    if (!isBoundedInputValue(record[key], depth + 1)) return false;
+    if (!isBoundedInputValue(value[key], depth + 1)) return false;
   }
   return true;
-}
-
-function parseInput(value: unknown): Record<string, unknown> | null {
-  if (!isPlainRecord(value) || !isBoundedInputValue(value, 0)) return null;
-  let serialized: string;
-  try {
-    serialized = JSON.stringify(value);
-  } catch {
-    return null;
-  }
-  if (new TextEncoder().encode(serialized).byteLength > CODEMODE_LIMITS.inputBytes) return null;
-  return value;
-}
-
-/** Shared bounded-input check for an action selection or a direct action run. */
-export function parseActionInput(value: unknown): Record<string, unknown> | null {
-  return parseInput(value);
 }
 
 function parseTool(value: unknown): CodeModeToolGrant | null {
   if (!isPlainRecord(value)) return null;
   const { name, alias, description, inputSchema, readOnly } = value;
-  if (typeof name !== 'string' || name.length > CODEMODE_LIMITS.toolNameChars) return null;
-  if (!TOOL_NAME_PATTERN.test(name)) return null;
+  if (typeof name !== 'string' || !LOGICAL_TOOL_PATTERN.test(name)) return null;
   if (typeof alias !== 'string' || !TOOL_ALIAS_PATTERN.test(alias)) return null;
   if (typeof readOnly !== 'boolean') return null;
   if (typeof description !== 'string') return null;
@@ -137,7 +115,7 @@ function parseTool(value: unknown): CodeModeToolGrant | null {
   };
 }
 
-function parseGrant(value: unknown, mode: 'read' | 'write'): CodeModeGrant | null {
+function parseGrant(value: unknown): CodeModeGrant | null {
   if (!isPlainRecord(value)) return null;
   const { version, digest, signature, tools } = value;
   if (
@@ -156,93 +134,59 @@ function parseGrant(value: unknown, mode: 'read' | 'write'): CodeModeGrant | nul
 
   const parsed: CodeModeToolGrant[] = [];
   const names = new Set<string>();
-  const aliases = new Set<string>();
   for (const raw of tools) {
     const tool = parseTool(raw);
-    if (!tool || names.has(tool.name) || aliases.has(tool.alias)) return null;
-    if (mode === 'read' ? tool.readOnly !== true : tool.readOnly !== false) return null;
+    if (!tool || names.has(tool.name)) return null;
     names.add(tool.name);
-    aliases.add(tool.alias);
     parsed.push(tool);
   }
   return { version, digest, signature, tools: parsed };
 }
 
 /**
- * Parse the exact `/actions/run` body. Unknown top-level keys are ignored, as
- * on `/run`; action source, model settings, and unreviewed writes are
- * impossible to express.
- *
- * Read actions keep the original object `input` and read-only grant. The one
- * reviewed write action uses a top-level `destination` plus string `input`
- * (recording text) and a single `readOnly: false` tool grant.
+ * Parse the exact `/actions/run` body. Tool authority must match the plan's MCP
+ * steps one-for-one: read steps get read-only grants, write steps get write
+ * grants, and no extra or missing tool is accepted.
  */
-export function parseCodeModeRunInput(value: unknown): CodeModeRunInput | null {
+export function parseCodeModeRunInput(value: unknown): WorkflowPlanRunInput | null {
   if (!isPlainRecord(value)) return null;
-  const { runId, permit, actionId, actionVersion, input, destination, grant } = value;
+  const { runId, permit, mode, actionId, actionVersion, input, plan, grant } = value;
 
+  if (mode !== 'plan') return null;
   if (typeof runId !== 'string' || !RUN_ID_PATTERN.test(runId)) return null;
   if (typeof permit !== 'string' || !PERMIT_PATTERN.test(permit)) return null;
-  if (typeof actionId !== 'string' || !ACTION_ID_PATTERN.test(actionId)) return null;
-  if (
-    typeof actionVersion !== 'number' ||
-    !Number.isInteger(actionVersion) ||
-    actionVersion < 1 ||
-    actionVersion > CODEMODE_LIMITS.actionVersion
-  ) {
+  if (actionId !== WORKFLOW_PLAN_ACTION.id || actionVersion !== WORKFLOW_PLAN_ACTION.version) {
     return null;
   }
-
-  const action = approvedAction(actionId, actionVersion);
-  if (!action) return null;
-
-  const parsedGrant = parseGrant(grant, action.mode);
+  if (typeof input !== 'string' || input.length > CODEMODE_LIMITS.inputStringChars) return null;
+  if (!isBoundedInputValue(plan, 0)) return null;
+  const validated = validateWorkflowPlan(plan);
+  if (!validated.ok) return null;
+  const parsedPlan: WorkflowPlan = validated.value;
+  const parsedGrant = parseGrant(grant);
   if (!parsedGrant) return null;
 
-  if (action.mode === 'write') {
-    if (typeof destination !== 'string' || typeof input !== 'string') return null;
-    if (input.length > CODEMODE_LIMITS.inputStringChars) return null;
-    // The host derives title/body from these fields; a blank result is not a
-    // valid issue and is rejected before a sandbox is loaded.
-    if (reviewedIssueArgs(destination, input) === null) return null;
-
-    const writeTools = action.writeTools ?? [];
-    if (action.maxWrites !== 1) return null;
-    if (parsedGrant.tools.length !== 1) return null;
-    if (!writeTools.includes(parsedGrant.tools[0]!.name)) return null;
-
-    const writeInput: CodeModeWriteRunInput = {
-      mode: 'write',
-      runId,
-      permit,
-      actionId,
-      actionVersion,
-      destination,
-      input,
-      grant: parsedGrant,
-      maxToolCalls: Math.min(CODEMODE_LIMITS.toolCalls, action.maxToolCalls, 1),
-    };
-    return writeInput;
+  const mcpSteps = parsedPlan.steps.filter((step) => step.type === 'mcp');
+  if (parsedGrant.tools.length !== mcpSteps.length) return null;
+  for (const step of mcpSteps) {
+    const logical = workflowPlanToolName(step.id);
+    const tool = parsedGrant.tools.find((entry) => entry.name === logical);
+    if (!tool) return null;
+    if (step.mode === 'read' ? tool.readOnly !== true : tool.readOnly !== false) return null;
   }
 
-  const parsedInput = parseInput(input);
-  if (!parsedInput) return null;
-
-  // Every granted tool must be one the reviewed read action may use. Read-only
-  // is already required by `parseGrant`; this also rejects extra authority.
-  if (parsedGrant.tools.some((tool) => !action.readOnlyTools.includes(tool.name))) return null;
-
-  const readInput: CodeModeReadRunInput = {
-    mode: 'read',
+  const judgeCount = parsedPlan.steps.filter((step) => step.type === 'judge').length;
+  return {
+    mode: 'plan',
     runId,
     permit,
     actionId,
     actionVersion,
-    input: parsedInput,
+    input,
+    plan: parsedPlan,
     grant: parsedGrant,
-    maxToolCalls: Math.min(CODEMODE_LIMITS.toolCalls, action.maxToolCalls),
+    maxToolCalls: Math.min(CODEMODE_LIMITS.toolCalls, mcpSteps.length + judgeCount),
   };
-  return readInput;
 }
 
 type GrantAuthority = {
@@ -253,8 +197,7 @@ type GrantAuthority = {
 /**
  * Canonical grant basis for the digest. Only authority-bearing fields are
  * included: the grant version and each logical name/alias pair, sorted by
- * logical name. Descriptions and schemas are presentation metadata and may be
- * re-ordered by an MCP server without changing what the script may call.
+ * logical name.
  */
 export function codemodeGrantBasis(grant: GrantAuthority): string {
   const tools = grant.tools
@@ -281,9 +224,8 @@ const GRANT_SIGNATURE_DOMAIN = 'highlite-codemode-grant-v1\n';
 
 /**
  * HMAC-SHA256 over the canonical grant authority with the shared executor key.
- * The Convex action holder computes this; the executor verifies it before
- * loading a sandbox. It is an authentication tag, not a substitute for the
- * Convex broker's own live grant and read-only checks.
+ * The plan's own grant signature is verified separately by
+ * `workflowPlanGrantMatches`; this helper remains for the authority digest.
  */
 export async function codemodeGrantSignature(grant: GrantAuthority, key: string): Promise<string> {
   const material = await crypto.subtle.importKey(
@@ -315,10 +257,18 @@ export async function codemodeGrantSignatureMatches(
   return difference === 0;
 }
 
+const PLAN_STATUSES = new Set<WorkflowPlanStatus>([
+  'completed',
+  'skipped',
+  'failed',
+  'uncertain',
+  'stopped',
+]);
+
 /** Accept only the sandbox's small, closed outcome shape. */
 export function parseCodeModeOutcome(value: unknown): CodeModeSandboxOutcome | null {
   if (!isPlainRecord(value)) return null;
-  const { ok, kind, uncertain, toolCalls } = value;
+  const { ok, kind, uncertain, toolCalls, status } = value;
   if (
     typeof toolCalls !== 'number' ||
     !Number.isInteger(toolCalls) ||
@@ -327,7 +277,18 @@ export function parseCodeModeOutcome(value: unknown): CodeModeSandboxOutcome | n
   ) {
     return null;
   }
-  if (ok === true) return { ok: true, toolCalls };
+  if (ok === true) {
+    if (
+      status !== undefined &&
+      (typeof status !== 'string' || !PLAN_STATUSES.has(status as WorkflowPlanStatus))
+    )
+      return null;
+    return {
+      ok: true,
+      toolCalls,
+      ...(status === undefined ? {} : { status: status as WorkflowPlanStatus }),
+    };
+  }
   if (ok !== false) return null;
   if (kind !== 'script' && kind !== 'tool' && kind !== 'limit' && kind !== 'host') return null;
   if (typeof uncertain !== 'boolean') return null;

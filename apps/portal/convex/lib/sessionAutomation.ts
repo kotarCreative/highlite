@@ -14,23 +14,75 @@ import {
 
 type ReadCtx = QueryCtx | MutationCtx;
 type Activation = Doc<'sessionAutomationActivations'>;
+type Automation = Doc<'sessionAutomations'>;
 type Pin = Activation['model'];
 
 export const MAX_AUTOMATION_PROMPT = 4_000;
 export const MAX_MCP_CONNECTIONS = 5;
-export const MAX_AUTOMATION_CALLS = 10;
+export const MAX_AUTOMATION_CALLS = 20;
+export const MAX_AUTOMATION_MODEL_CALLS = 8;
 export const AUTOMATION_RUN_LIMIT = 20;
 export const AUTOMATION_DEADLINE_MS = 5 * 60 * 1_000;
 const AUTOMATION_WINDOW_MS = 60 * 60 * 1_000;
+
+/** Hard caps for the named-automation model. */
+export const MAX_AUTOMATION_NAME = 80;
+export const MAX_AUTOMATIONS_PER_WORKSPACE = 20;
+/** Enabled automations that may fan out for one processed capture. */
+export const MAX_ENABLED_AUTOMATIONS = 5;
+/** One processed capture dispatches to at most this many automations. */
+export const MAX_AUTOMATION_FANOUT = 5;
+/** Clear display name for the pre-multi-automation singleton row. */
+export const DEFAULT_AUTOMATION_NAME = 'Untitled automation';
+
+export type AutomationLifecycle = 'draft' | 'enabled' | 'paused';
+
+/** Trim, bound, and reject control characters without rewriting admin text. */
+export function normalizeAutomationName(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_AUTOMATION_NAME) return null;
+  for (const character of trimmed) {
+    const code = character.codePointAt(0)!;
+    if (code <= 0x1f || code === 0x7f) return null;
+  }
+  return trimmed;
+}
+
+/** A legacy unnamed singleton keeps a stable, clear display name. */
+export function automationDisplayName(row: Pick<Automation, 'name'>): string {
+  return (row.name && normalizeAutomationName(row.name)) || DEFAULT_AUTOMATION_NAME;
+}
+
+/** Status is enabled by a live activation; paused is a persisted past activation. */
+export function automationLifecycleStatus(
+  row: Pick<Automation, 'status'>,
+  hasActivation: boolean,
+): AutomationLifecycle {
+  if (hasActivation) return 'enabled';
+  return row.status === 'paused' || row.status === 'enabled' ? 'paused' : 'draft';
+}
 
 /** Legacy activations are model-driven; only the explicit flag changes mode. */
 export function isReviewedIssueActivation(activation: Pick<Activation, 'reviewedIssue'>): boolean {
   return activation.reviewedIssue === true;
 }
 
+/** A generic plan activation always carries its canonical plan. */
+export function isWorkflowPlanActivation(
+  activation: Pick<Activation, 'plan'>,
+): activation is Pick<Activation, 'plan'> & { plan: NonNullable<Activation['plan']> } {
+  return activation.plan !== undefined;
+}
+
 export function automationDisclosureRequirement(
-  activation: Pick<Activation, 'reviewedIssue'>,
+  activation: Pick<Activation, 'reviewedIssue' | 'plan'>,
 ): typeof MODEL_AUTOMATION_DISCLOSURE_VERSION | typeof REVIEWED_ISSUE_DISCLOSURE_VERSION {
+  if (activation.plan) {
+    const writes = activation.plan.steps.some(
+      (step) => step.type === 'mcp' && step.mode === 'write',
+    );
+    return writes ? REVIEWED_ISSUE_DISCLOSURE_VERSION : MODEL_AUTOMATION_DISCLOSURE_VERSION;
+  }
   return isReviewedIssueActivation(activation)
     ? REVIEWED_ISSUE_DISCLOSURE_VERSION
     : MODEL_AUTOMATION_DISCLOSURE_VERSION;
@@ -38,7 +90,7 @@ export function automationDisclosureRequirement(
 
 export function automationDisclosureAllows(
   marker: Doc<'captureUploads'>['workflowDisclosure'],
-  activation: Pick<Activation, 'reviewedIssue'>,
+  activation: Pick<Activation, 'reviewedIssue' | 'plan'>,
 ): boolean {
   return workflowDisclosureAllows(marker, automationDisclosureRequirement(activation));
 }
@@ -51,18 +103,88 @@ export function automationConfigured(orgId: string) {
   );
 }
 
-export function automationDraftFor(ctx: ReadCtx, workspaceId: Id<'workspaces'>) {
+/** Bounded list of this workspace's automations. */
+export function automationRowsFor(ctx: ReadCtx, workspaceId: Id<'workspaces'>) {
   return ctx.db
     .query('sessionAutomations')
-    .withIndex('by_workspace', (q) => q.eq('workspaceId', workspaceId))
-    .unique();
+    .withIndex('by_workspace_created', (q) => q.eq('workspaceId', workspaceId))
+    .order('desc')
+    .take(MAX_AUTOMATIONS_PER_WORKSPACE);
 }
 
-export function automationActivationFor(ctx: ReadCtx, workspaceId: Id<'workspaces'>) {
-  return ctx.db
+export async function automationRowFor(
+  ctx: ReadCtx,
+  workspaceId: Id<'workspaces'>,
+  automationId: Id<'sessionAutomations'>,
+) {
+  const row = await ctx.db.get('sessionAutomations', automationId);
+  return row?.workspaceId === workspaceId ? row : null;
+}
+
+/**
+ * Resolve the single activation for one automation.
+ *
+ * New activations carry `automationId`. A pre-multi-automation activation has
+ * none; it is accepted only for the workspace's one unnamed legacy row, so an
+ * unnamed singleton keeps working without converting, replaying, or activating
+ * anything implicitly. Named automations never inherit a workspace-wide row.
+ */
+export async function activationForAutomation(
+  ctx: ReadCtx,
+  automation: Pick<Automation, '_id' | 'workspaceId' | 'name'>,
+): Promise<Activation | null> {
+  const direct = await ctx.db
+    .query('sessionAutomationActivations')
+    .withIndex('by_automation', (q) => q.eq('automationId', automation._id))
+    .first();
+  if (direct) return direct.workspaceId === automation.workspaceId ? direct : null;
+  if (automation.name !== undefined) return null;
+  const rows = await ctx.db
+    .query('sessionAutomations')
+    .withIndex('by_workspace', (q) => q.eq('workspaceId', automation.workspaceId))
+    .take(2);
+  if (rows.length !== 1) return null;
+  const activations = await ctx.db
+    .query('sessionAutomationActivations')
+    .withIndex('by_workspace', (q) => q.eq('workspaceId', automation.workspaceId))
+    .take(2);
+  return activations.length === 1 ? activations[0] : null;
+}
+
+/**
+ * Resolve the named automation that owns one activation. Legacy activations
+ * are bound only to the one unnamed singleton row for the same workspace.
+ */
+export async function automationForActivation(
+  ctx: ReadCtx,
+  activation: Pick<Activation, 'workspaceId' | 'automationId'>,
+): Promise<Automation | null> {
+  if (activation.automationId) {
+    const row = await ctx.db.get('sessionAutomations', activation.automationId);
+    return row?.workspaceId === activation.workspaceId ? row : null;
+  }
+  const rows = await ctx.db
+    .query('sessionAutomations')
+    .withIndex('by_workspace', (q) => q.eq('workspaceId', activation.workspaceId))
+    .take(2);
+  if (rows.length !== 1) return null;
+  return rows[0].name === undefined ? rows[0] : null;
+}
+
+export async function automationActivationsFor(ctx: ReadCtx, workspaceId: Id<'workspaces'>) {
+  return await ctx.db
     .query('sessionAutomationActivations')
     .withIndex('by_workspace', (q) => q.eq('workspaceId', workspaceId))
-    .unique();
+    .take(MAX_AUTOMATIONS_PER_WORKSPACE);
+}
+
+/** Most recent runs for one automation only; never a workspace-wide history. */
+export function automationRunsFor(ctx: ReadCtx, automationId: Id<'sessionAutomations'>) {
+  return ctx.db
+    .query('sessionAutomationRuns')
+    .withIndex('by_automation_created', (q) => q.eq('automationId', automationId))
+    .order('desc')
+    .take(AUTOMATION_RUN_LIMIT);
 }
 
 function connectionScope(
@@ -120,27 +242,49 @@ export async function automationConnectionFor(
   };
 }
 
+export type ResolvedAutomationTool = {
+  connectionId: Id<'integrations'>;
+  connection: NonNullable<Awaited<ReturnType<typeof automationConnectionFor>>>['connection'];
+};
+
 export async function automationConnections(ctx: ReadCtx, activation: Activation) {
-  const { workspaceId, tools } = activation;
-  const reviewed = isReviewedIssueActivation(activation);
-  const [modelConnection, ...toolConnections] = await Promise.all([
-    reviewed
-      ? Promise.resolve(null)
-      : activation.model
-        ? automationConnectionFor(ctx, workspaceId, activation.model.id, 'model', activation.model)
+  if (activation.plan) {
+    const plan = activation.plan;
+    const pins = activation.planConnections ?? [];
+    const [modelConnection, ...toolConnections] = await Promise.all([
+      activation.model
+        ? automationConnectionFor(
+            ctx,
+            activation.workspaceId,
+            activation.model.id,
+            'model',
+            activation.model,
+          )
         : Promise.resolve(null),
-    ...tools.map((tool) => automationConnectionFor(ctx, workspaceId, tool.id, 'tool', tool)),
-  ]);
-  if (toolConnections.some((tool) => !tool)) return null;
-  if (reviewed) {
-    if (tools.length !== 1) return null;
-    return { tools: toolConnections.flatMap((tool) => (tool ? [tool.connection] : [])) };
+      ...pins.map(({ connectionId, pin }) =>
+        automationConnectionFor(ctx, activation.workspaceId, connectionId, 'tool', pin),
+      ),
+    ]);
+    if (toolConnections.some((tool) => !tool)) return null;
+    const hasJudge = plan.steps.some((step) => step.type === 'judge');
+    if (hasJudge && !modelConnection) return null;
+    const tools: ResolvedAutomationTool[] = [];
+    for (const [index, pin] of pins.entries()) {
+      const resolved = toolConnections[index];
+      if (resolved) tools.push({ connectionId: pin.connectionId, connection: resolved.connection });
+    }
+    const byId = new Map(tools.map((tool) => [tool.connectionId as string, tool]));
+    for (const step of plan.steps) {
+      if (step.type === 'mcp' && !byId.has(step.connectionId)) return null;
+    }
+    return {
+      plan,
+      ...(modelConnection ? { model: modelConnection.connection } : {}),
+      tools,
+    };
   }
-  if (!modelConnection) return null;
-  return {
-    model: modelConnection.connection,
-    tools: toolConnections.flatMap((tool) => (tool ? [tool.connection] : [])),
-  };
+  // Retired legacy activations do not dispatch.
+  return null;
 }
 
 export async function liveAutomation(ctx: ReadCtx, run: Doc<'sessionAutomationRuns'>) {
@@ -152,9 +296,11 @@ export async function liveAutomation(ctx: ReadCtx, run: Doc<'sessionAutomationRu
     ctx.db.get('captureUploads', run.captureId),
   ]);
   if (
-    activation?.workspaceId !== run.workspaceId ||
+    !activation?.plan ||
+    activation.workspaceId !== run.workspaceId ||
     !workspace ||
     !capture ||
+    run.automationId === undefined ||
     capture.orgId !== workspace.orgId ||
     capture.sessionId !== run.sessionId ||
     capture.status !== 'processed' ||
@@ -167,8 +313,25 @@ export async function liveAutomation(ctx: ReadCtx, run: Doc<'sessionAutomationRu
     }))
   )
     return null;
+  // The run, activation, and named automation must all identify the same owner.
+  const automation = await automationForActivation(ctx, activation);
+  if (!automation || automation._id !== run.automationId) return null;
   const connections = await automationConnections(ctx, activation);
-  return connections ? { activation, orgId: workspace.orgId, ...connections } : null;
+  return connections ? { activation, automation, orgId: workspace.orgId, ...connections } : null;
+}
+
+/** Recent workspace-wide runs, bounded for the per-hour execution cap. */
+export async function automationRecentRuns(
+  ctx: ReadCtx,
+  workspaceId: Id<'workspaces'>,
+  now: number,
+) {
+  return await ctx.db
+    .query('sessionAutomationRuns')
+    .withIndex('by_workspace_created', (q) =>
+      q.eq('workspaceId', workspaceId).gt('createdAt', now - AUTOMATION_WINDOW_MS),
+    )
+    .take(AUTOMATION_RUN_LIMIT);
 }
 
 export async function automationRateLimited(
@@ -176,50 +339,76 @@ export async function automationRateLimited(
   workspaceId: Id<'workspaces'>,
   now: number,
 ) {
-  const recent = await ctx.db
-    .query('sessionAutomationRuns')
-    .withIndex('by_workspace_created', (q) =>
-      q.eq('workspaceId', workspaceId).gt('createdAt', now - AUTOMATION_WINDOW_MS),
-    )
-    .take(AUTOMATION_RUN_LIMIT);
-  return recent.length >= AUTOMATION_RUN_LIMIT;
+  return (await automationRecentRuns(ctx, workspaceId, now)).length >= AUTOMATION_RUN_LIMIT;
 }
 
-/** The authenticated processor's first terminal success is the only producer. */
+/**
+ * The authenticated processor's first terminal success is the only producer.
+ *
+ * Every eligible enabled automation gets at most one run for this capture. The
+ * workspace-wide hourly cap and a fixed per-capture fan-out bound the batch;
+ * when capacity is exhausted the remaining automations are skipped, never
+ * dispatched beyond the limit and never retried implicitly.
+ */
 export async function enqueueSessionAutomation(ctx: MutationCtx, capture: Doc<'captureUploads'>) {
   if (!automationConfigured(capture.orgId)) return;
   const workspace = await findWorkspaceByOrgId(ctx, capture.orgId);
   if (!workspace) return;
-  const activation = await automationActivationFor(ctx, workspace._id);
+  const activations = await automationActivationsFor(ctx, workspace._id);
   const now = Date.now();
-  if (
-    !activation ||
-    !automationDisclosureAllows(capture.workflowDisclosure, activation) ||
-    capture.createdAt <= activation.enabledAt ||
-    (await automationRateLimited(ctx, workspace._id, now))
-  )
-    return;
-  if (
-    await ctx.db
+  const candidates: Array<{
+    activation: Activation;
+    automation: Automation;
+    order: number;
+  }> = [];
+  for (const activation of activations) {
+    if (
+      !activation.plan ||
+      !automationDisclosureAllows(capture.workflowDisclosure, activation) ||
+      capture.createdAt <= activation.enabledAt
+    )
+      continue;
+    const automation = await automationForActivation(ctx, activation);
+    if (!automation) continue;
+    const existing = await ctx.db
       .query('sessionAutomationRuns')
-      .withIndex('by_capture', (q) => q.eq('captureId', capture._id))
-      .first()
-  )
-    return;
-  const runId = await ctx.db.insert('sessionAutomationRuns', {
-    workspaceId: workspace._id,
-    activationId: activation._id,
-    captureId: capture._id,
-    sessionId: capture.sessionId,
-    status: 'queued',
-    modelCalls: 0,
-    toolCalls: 0,
-    automaticAttempted: false,
-    createdAt: now,
-    expiresAt: capture.expiresAt,
-  });
-  await ctx.scheduler.runAfter(0, internal.sessionAutomationAction.run, { runId });
-  await ctx.scheduler.runAfter(AUTOMATION_DEADLINE_MS, internal.sessionAutomation.interrupt, {
-    runId,
-  });
+      .withIndex('by_capture_automation', (q) =>
+        q.eq('captureId', capture._id).eq('automationId', automation._id),
+      )
+      .first();
+    if (existing) continue;
+    candidates.push({
+      activation,
+      automation,
+      order: automation.createdAt ?? automation._creationTime,
+    });
+  }
+  if (candidates.length === 0) return;
+  const recent = await automationRecentRuns(ctx, workspace._id, now);
+  const capacity = AUTOMATION_RUN_LIMIT - recent.length;
+  if (capacity <= 0) return;
+  candidates.sort((left, right) => left.order - right.order);
+  const selected = candidates.slice(
+    0,
+    Math.min(capacity, MAX_AUTOMATION_FANOUT, MAX_ENABLED_AUTOMATIONS),
+  );
+  for (const { activation, automation } of selected) {
+    const runId = await ctx.db.insert('sessionAutomationRuns', {
+      workspaceId: workspace._id,
+      automationId: automation._id,
+      activationId: activation._id,
+      captureId: capture._id,
+      sessionId: capture.sessionId,
+      status: 'queued',
+      modelCalls: 0,
+      toolCalls: 0,
+      automaticAttempted: false,
+      createdAt: now,
+      expiresAt: capture.expiresAt,
+    });
+    await ctx.scheduler.runAfter(0, internal.sessionAutomationAction.run, { runId });
+    await ctx.scheduler.runAfter(AUTOMATION_DEADLINE_MS, internal.sessionAutomation.interrupt, {
+      runId,
+    });
+  }
 }

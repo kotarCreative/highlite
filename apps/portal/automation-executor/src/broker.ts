@@ -21,16 +21,25 @@ import {
   normalizeBrokerUrl,
   readBoundedText,
 } from './protocol';
-import type { BrokerProps, ExecutorEnv, LiveResult, ModelBindingResult, ToolResult } from './types';
+import type {
+  BrokerProps,
+  ExecutorEnv,
+  JudgeResult,
+  LiveResult,
+  ModelBindingResult,
+  ToolResult,
+} from './types';
 
 type BrokerEnvelope =
   | { op: 'model'; input: Record<string, unknown> }
+  | { op: 'judge'; input: Record<string, unknown> }
   | { op: 'tool'; name: string; args: Record<string, unknown> }
   | { op: 'live' };
 
 type BrokerResponse = { ok: true; text: string } | { ok: false };
 
-const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** Logical plan tool names (`step.s0`) as well as legacy MCP aliases. */
+const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /**
  * Send one bounded request to the fixed broker. Redirects are rejected, the
@@ -109,6 +118,36 @@ export async function modelFromBroker(
   if (!response.ok) return { ok: false };
   const body = parseProviderResponse(response.text);
   return body === null ? { ok: false } : { ok: true, status: 200, body };
+}
+
+export async function judgeFromBroker(
+  env: Pick<ExecutorEnv, 'HIGHLITE_AUTOMATION_EXECUTOR_KEY' | 'HIGHLITE_AUTOMATION_BROKER_URL'>,
+  props: BrokerProps,
+  input: { instruction: string; text: string; context: string },
+): Promise<JudgeResult> {
+  const response = await brokerPost(
+    env,
+    props,
+    { op: 'judge', input },
+    LIMITS.brokerModelResponseBytes,
+  );
+  if (!response.ok) return { ok: false };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(response.text) as unknown;
+  } catch {
+    return { ok: false };
+  }
+  if (!isPlainRecord(parsed) || parsed.ok !== true) return { ok: false };
+  const decision = isPlainRecord(parsed.decision) ? parsed.decision : null;
+  if (
+    !decision ||
+    typeof decision.decision !== 'boolean' ||
+    typeof decision.reason !== 'string' ||
+    decision.reason.length > 300
+  )
+    return { ok: false };
+  return { ok: true, decision: { decision: decision.decision, reason: decision.reason } };
 }
 
 function parseToolResult(value: unknown): ToolResult | null {

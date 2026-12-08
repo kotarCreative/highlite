@@ -20,7 +20,11 @@ export type AppErrorCode =
   | 'invalid_workflow'
   | 'workflow_conflict'
   | 'workflow_not_configured'
-  | 'workflow_connections_required';
+  | 'workflow_connections_required'
+  | 'workflow_authoring_failed'
+  | 'automation_not_found'
+  | 'automation_limit_reached'
+  | 'invalid_automation_name';
 
 export type AppErrorData = {
   code: AppErrorCode;

@@ -22,6 +22,7 @@ import type {
   CodeModeSandboxInput,
   CodeModeSandboxOutcome,
   CodeModeToolDescriptor,
+  JudgeResult,
 } from '../src/types';
 
 type SandboxEnv = {
@@ -55,11 +56,65 @@ function buildTools(
     args: Record<string, unknown>,
   ) => Promise<{ ok: boolean; text?: string; uncertain?: boolean }>,
   markFailure: (uncertain: boolean) => void,
+  judge: (args: { step: string; text: string; context: string }) => Promise<JudgeResult>,
 ): Record<string, unknown> {
   const root: Record<string, unknown> = {};
 
   for (const descriptor of descriptors) {
     assertToolDescriptor(descriptor);
+    if (descriptor.name === 'agent.judge') {
+      const judgeRoot = (root.agent ??= {}) as Record<string, unknown>;
+      if (judgeRoot.judge !== undefined) throw new Error('duplicate tool');
+      judgeRoot.judge = Tool.make({
+        description: descriptor.description,
+        input: descriptor.inputSchema as unknown as Tool.JsonSchema,
+        output: TOOL_OUTPUT_SCHEMA as unknown as Tool.JsonSchema,
+        execute: (args: unknown) => {
+          let reported = false;
+          const value =
+            typeof args === 'object' && args !== null && !Array.isArray(args)
+              ? (args as Record<string, unknown>)
+              : null;
+          if (
+            !value ||
+            typeof value.step !== 'string' ||
+            typeof value.text !== 'string' ||
+            typeof value.context !== 'string'
+          ) {
+            markFailure(false);
+            return Effect.fail(toolError('tool_failed'));
+          }
+          const judgeStep = value.step;
+          const judgeText = value.text;
+          const judgeContext = value.context;
+          return Effect.tryPromise({
+            try: async () => {
+              const result = await judge({
+                step: judgeStep,
+                text: judgeText,
+                context: judgeContext,
+              });
+              if (!result.ok) {
+                reported = true;
+                markFailure(false);
+                throw toolError('tool_failed');
+              }
+              return {
+                text: JSON.stringify({
+                  decision: result.decision.decision,
+                  reason: result.decision.reason,
+                }),
+              };
+            },
+            catch: () => {
+              if (!reported) markFailure(true);
+              return toolError('tool_failed');
+            },
+          });
+        },
+      });
+      continue;
+    }
     const segments = descriptor.name.split('.');
     if (segments.length < 2 || segments.length > 3) throw new Error('invalid tool name');
     if (segments.some((segment) => RESERVED_SEGMENTS.has(segment))) {
@@ -123,6 +178,7 @@ export class ScriptRunner extends WorkerEntrypoint<SandboxEnv> {
           toolFailed = true;
           if (isUncertain) uncertain = true;
         },
+        (args) => this.env.BROKER.judge(args),
       );
     } catch {
       return { ok: false, kind: 'host', uncertain: true, toolCalls: 0 };
@@ -153,7 +209,29 @@ export class ScriptRunner extends WorkerEntrypoint<SandboxEnv> {
         if ((outcome.warnings?.length ?? 0) > 0 || outcome.truncated === true) {
           return { ok: false, kind: 'limit', uncertain: false, toolCalls };
         }
-        return { ok: true, toolCalls };
+        const status =
+          outcome.value &&
+          typeof outcome.value === 'object' &&
+          !Array.isArray(outcome.value) &&
+          typeof (outcome.value as Record<string, unknown>).status === 'string'
+            ? ((outcome.value as Record<string, unknown>).status as
+                | 'completed'
+                | 'skipped'
+                | 'failed'
+                | 'uncertain'
+                | 'stopped')
+            : undefined;
+        return {
+          ok: true,
+          toolCalls,
+          ...(status === 'completed' ||
+          status === 'skipped' ||
+          status === 'failed' ||
+          status === 'uncertain' ||
+          status === 'stopped'
+            ? { status }
+            : {}),
+        };
       }
 
       const kind =

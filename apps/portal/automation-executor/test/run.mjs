@@ -21,11 +21,8 @@ try {
   const entries = [
     'protocol.test.ts',
     'broker.test.ts',
-    'codemode-protocol.test.ts',
-    'codemode-broker.test.ts',
-    'codemode-actions.test.ts',
-    'reviewed-action-plan.test.ts',
-    'action-selection.test.ts',
+    'workflow-plan-protocol.test.ts',
+    'workflow-plan-execution.test.ts',
   ].map((file) => path.join(directory, file));
 
   await build({

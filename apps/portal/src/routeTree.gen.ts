@@ -24,10 +24,13 @@ import { Route as AppWorkspaceRouteImport } from './routes/_app/workspace'
 import { Route as ApiEmbedConfigRouteImport } from './routes/api.embed-config'
 import { Route as ApiSessionsRouteImport } from './routes/api.sessions'
 import { Route as AppSessionsSessionIdRouteImport } from './routes/_app/sessions_.$sessionId'
+import { Route as AppWorkflowsAutomationIdRouteImport } from './routes/_app/workflows_.$automationId'
+import { Route as AppWorkflowsNewRouteImport } from './routes/_app/workflows_.new'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
 import { Route as ApiRecordingsIdRouteImport } from './routes/api.recordings.$id'
 import { Route as ApiSessionsIdRouteImport } from './routes/api.sessions.$id'
 import { Route as AppSessionsRecordingsSessionIdRouteImport } from './routes/_app/sessions_.recordings.$sessionId'
+import { Route as AppWorkflowsAutomationIdEditRouteImport } from './routes/_app/workflows_.$automationId_.edit'
 import { Route as ApiSessionsIdBundleDotzipRouteImport } from './routes/api.sessions.$id.bundle[.]zip'
 import { Route as ApiRecordingsIdFramesIndexRouteImport } from './routes/api.recordings.$id.frames.$index'
 import { Route as ApiSessionsIdFramesFrameRouteImport } from './routes/api.sessions.$id.frames.$frame'
@@ -106,6 +109,17 @@ const AppSessionsSessionIdRoute = AppSessionsSessionIdRouteImport.update({
   path: '/sessions/$sessionId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppWorkflowsAutomationIdRoute =
+  AppWorkflowsAutomationIdRouteImport.update({
+    id: '/workflows_/$automationId',
+    path: '/workflows/$automationId',
+    getParentRoute: () => AppRoute,
+  } as any)
+const AppWorkflowsNewRoute = AppWorkflowsNewRouteImport.update({
+  id: '/workflows_/new',
+  path: '/workflows/new',
+  getParentRoute: () => AppRoute,
+} as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
@@ -125,6 +139,12 @@ const AppSessionsRecordingsSessionIdRoute =
   AppSessionsRecordingsSessionIdRouteImport.update({
     id: '/sessions_/recordings/$sessionId',
     path: '/sessions/recordings/$sessionId',
+    getParentRoute: () => AppRoute,
+  } as any)
+const AppWorkflowsAutomationIdEditRoute =
+  AppWorkflowsAutomationIdEditRouteImport.update({
+    id: '/workflows_/$automationId_/edit',
+    path: '/workflows/$automationId/edit',
     getParentRoute: () => AppRoute,
   } as any)
 const ApiSessionsIdBundleDotzipRoute =
@@ -161,10 +181,13 @@ export interface FileRoutesByFullPath {
   '/api/embed-config': typeof ApiEmbedConfigRoute
   '/api/sessions': typeof ApiSessionsRouteWithChildren
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
+  '/workflows/$automationId': typeof AppWorkflowsAutomationIdRoute
+  '/workflows/new': typeof AppWorkflowsNewRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/recordings/$id': typeof ApiRecordingsIdRouteWithChildren
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
   '/sessions/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
+  '/workflows/$automationId/edit': typeof AppWorkflowsAutomationIdEditRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
   '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
@@ -184,10 +207,13 @@ export interface FileRoutesByTo {
   '/api/sessions': typeof ApiSessionsRouteWithChildren
   '/': typeof AppIndexRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
+  '/workflows/$automationId': typeof AppWorkflowsAutomationIdRoute
+  '/workflows/new': typeof AppWorkflowsNewRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/recordings/$id': typeof ApiRecordingsIdRouteWithChildren
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
   '/sessions/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
+  '/workflows/$automationId/edit': typeof AppWorkflowsAutomationIdEditRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
   '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
@@ -209,10 +235,13 @@ export interface FileRoutesById {
   '/api/sessions': typeof ApiSessionsRouteWithChildren
   '/_app/': typeof AppIndexRoute
   '/_app/sessions_/$sessionId': typeof AppSessionsSessionIdRoute
+  '/_app/workflows_/$automationId': typeof AppWorkflowsAutomationIdRoute
+  '/_app/workflows_/new': typeof AppWorkflowsNewRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/recordings/$id': typeof ApiRecordingsIdRouteWithChildren
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
   '/_app/sessions_/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
+  '/_app/workflows_/$automationId_/edit': typeof AppWorkflowsAutomationIdEditRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
   '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
@@ -234,10 +263,13 @@ export interface FileRouteTypes {
     | '/api/embed-config'
     | '/api/sessions'
     | '/sessions/$sessionId'
+    | '/workflows/$automationId'
+    | '/workflows/new'
     | '/api/auth/$'
     | '/api/recordings/$id'
     | '/api/sessions/$id'
     | '/sessions/recordings/$sessionId'
+    | '/workflows/$automationId/edit'
     | '/api/sessions/$id/bundle.zip'
     | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
@@ -257,10 +289,13 @@ export interface FileRouteTypes {
     | '/api/sessions'
     | '/'
     | '/sessions/$sessionId'
+    | '/workflows/$automationId'
+    | '/workflows/new'
     | '/api/auth/$'
     | '/api/recordings/$id'
     | '/api/sessions/$id'
     | '/sessions/recordings/$sessionId'
+    | '/workflows/$automationId/edit'
     | '/api/sessions/$id/bundle.zip'
     | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
@@ -281,10 +316,13 @@ export interface FileRouteTypes {
     | '/api/sessions'
     | '/_app/'
     | '/_app/sessions_/$sessionId'
+    | '/_app/workflows_/$automationId'
+    | '/_app/workflows_/new'
     | '/api/auth/$'
     | '/api/recordings/$id'
     | '/api/sessions/$id'
     | '/_app/sessions_/recordings/$sessionId'
+    | '/_app/workflows_/$automationId_/edit'
     | '/api/sessions/$id/bundle.zip'
     | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
@@ -405,6 +443,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSessionsSessionIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/workflows_/$automationId': {
+      id: '/_app/workflows_/$automationId'
+      path: '/workflows/$automationId'
+      fullPath: '/workflows/$automationId'
+      preLoaderRoute: typeof AppWorkflowsAutomationIdRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/workflows_/new': {
+      id: '/_app/workflows_/new'
+      path: '/workflows/new'
+      fullPath: '/workflows/new'
+      preLoaderRoute: typeof AppWorkflowsNewRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/auth/$': {
       id: '/api/auth/$'
       path: '/api/auth/$'
@@ -431,6 +483,13 @@ declare module '@tanstack/react-router' {
       path: '/sessions/recordings/$sessionId'
       fullPath: '/sessions/recordings/$sessionId'
       preLoaderRoute: typeof AppSessionsRecordingsSessionIdRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/workflows_/$automationId_/edit': {
+      id: '/_app/workflows_/$automationId_/edit'
+      path: '/workflows/$automationId/edit'
+      fullPath: '/workflows/$automationId/edit'
+      preLoaderRoute: typeof AppWorkflowsAutomationIdEditRouteImport
       parentRoute: typeof AppRoute
     }
     '/api/sessions/$id/bundle.zip': {
@@ -470,7 +529,10 @@ interface AppRouteChildren {
   AppWorkspaceRoute: typeof AppWorkspaceRoute
   AppIndexRoute: typeof AppIndexRoute
   AppSessionsSessionIdRoute: typeof AppSessionsSessionIdRoute
+  AppWorkflowsAutomationIdRoute: typeof AppWorkflowsAutomationIdRoute
+  AppWorkflowsNewRoute: typeof AppWorkflowsNewRoute
   AppSessionsRecordingsSessionIdRoute: typeof AppSessionsRecordingsSessionIdRoute
+  AppWorkflowsAutomationIdEditRoute: typeof AppWorkflowsAutomationIdEditRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -486,7 +548,10 @@ const AppRouteChildren: AppRouteChildren = {
   AppWorkspaceRoute: AppWorkspaceRoute,
   AppIndexRoute: AppIndexRoute,
   AppSessionsSessionIdRoute: AppSessionsSessionIdRoute,
+  AppWorkflowsAutomationIdRoute: AppWorkflowsAutomationIdRoute,
+  AppWorkflowsNewRoute: AppWorkflowsNewRoute,
   AppSessionsRecordingsSessionIdRoute: AppSessionsRecordingsSessionIdRoute,
+  AppWorkflowsAutomationIdEditRoute: AppWorkflowsAutomationIdEditRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

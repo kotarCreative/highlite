@@ -5,6 +5,6 @@
   "source": "https://www.npmjs.com/package/@opencode/codemode",
   "effectVersion": "4.1.0",
   "entry": "sandbox/codemode.ts",
-  "entrySha256": "116dcf50cbe433fa6b80f1523ca6d9864a150d44d2717b5a67b3345186af1247",
-  "bundleSha256": "7c2a3ca8dd9c2ac7102db280c79552598fe4b5a2a6338ebb50ff0da25c4a4ee0"
+  "entrySha256": "5db79ac39d035c4bacb7ccf64757ea0306148afd86a9fe0c76457ce841d6bacf",
+  "bundleSha256": "e3a806e6a29bfe770be5dd765332c81d215741d00eea872360c59a93ec73c29e"
 }

@@ -1,86 +1,337 @@
 import { v } from 'convex/values';
-import { internalMutation, mutation, query } from './_generated/server';
+import type { Infer } from 'convex/values';
+import { action, internalMutation, internalQuery, mutation, query } from './_generated/server';
+import { internal } from './_generated/api';
 import type { Id } from './_generated/dataModel';
 import { appError } from './lib/errors';
-import { toolAlias } from './lib/automationExecutor';
-import { mcpTargetAllows, mcpTargetFor } from './lib/mcp';
+import { automationJson } from './lib/automationExecutor';
+import { automationSecrets } from './lib/automationSecrets';
+import { MCP_OAUTH_PROVIDER_ID, mcpTargetFor, openMcpForAutomation } from './lib/mcp';
+import { mintMcpOAuthToken } from './lib/mcpOAuth';
 import {
-  MAX_REVIEWED_ISSUE_BODY,
-  MAX_REVIEWED_ISSUE_TITLE,
-  mintReviewedIssueApproval,
-  reviewedIssueTarget,
-  verifyReviewedIssueApproval,
-} from './lib/reviewedIssue';
+  authoringPayload,
+  buildWorkflowPlanFromDraft,
+  parseAuthoringDraft,
+  parseAuthoringProviderResponse,
+  validateAuthoringDraftTools,
+} from './lib/workflowAuthoring';
+import type { AuthoringToolDescriptor } from './lib/workflowAuthoring';
 import {
-  AUTOMATION_RUN_LIMIT,
+  workflowPlanDigest,
+  workflowPlanFlow,
+  workflowPlanToolName,
+  validateWorkflowPlan,
+} from './lib/workflowPlan';
+import type {
+  WorkflowArgumentSource,
+  WorkflowPlan,
+  WorkflowPlanFlowStep,
+} from './lib/workflowPlan';
+import { mintWorkflowPlanApproval, verifyWorkflowPlanApproval } from './lib/workflowPlanApproval';
+import type { WorkflowPlanApprovalConnection } from './lib/workflowPlanApproval';
+import {
   MAX_AUTOMATION_CALLS,
-  MAX_AUTOMATION_PROMPT,
-  MAX_MCP_CONNECTIONS,
-  automationActivationFor,
+  MAX_AUTOMATION_MODEL_CALLS,
+  MAX_AUTOMATIONS_PER_WORKSPACE,
+  MAX_ENABLED_AUTOMATIONS,
+  activationForAutomation,
   automationConfigured,
   automationConnectionFor,
   automationConnections,
-  automationDraftFor,
+  automationDisplayName,
+  automationLifecycleStatus,
+  automationRowFor,
+  automationRowsFor,
+  automationRunsFor,
   automationRateLimited,
-  isReviewedIssueActivation,
   liveAutomation,
+  normalizeAutomationName,
 } from './lib/sessionAutomation';
 import {
   automationConnection,
-  automationDraft,
   automationOAuthToken,
   automationOverview,
-  automationRunResult,
   automationToolAccess,
+  sessionAutomationDetail,
+  sessionAutomationList,
+  sessionAutomationSaved,
+  workflowPlanFlowStepValidator,
+  workflowPlanValidator,
 } from './lib/sessionAutomationValidators';
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
-import { ensureWorkspace, findWorkspaceByOrgId } from './lib/workspaces';
+import { findWorkspaceByOrgId } from './lib/workspaces';
 
 const empty = { revision: 0, prompt: '', modelId: null, toolIds: [] };
 const runArgs = { runId: v.id('sessionAutomationRuns') };
 const permitArgs = { ...runArgs, permitHash: v.string() };
-const REVIEWED_ARG_KEYS = ['body', 'destination', 'title'] as const;
+const planConnectionArgs = v.object({
+  connectionId: v.id('integrations'),
+  connection: automationConnection,
+});
+
+const conflict = () => appError('workflow_conflict', 'Reload the saved workflow and try again.');
+
+type GeneratedWorkflow = {
+  plan: WorkflowPlan;
+  steps: WorkflowPlanFlowStep[];
+  judgeIncluded: boolean;
+};
 
 function pendingWrite(mode: string | undefined): boolean {
   return mode === 'write' || mode === 'automatic';
 }
-const conflict = () => appError('workflow_conflict', 'Reload the saved automation and try again.');
 
-async function draftReviewedPlan(
+function isCatalogMcpTarget(providerId: string, config: Record<string, string>) {
+  const target = mcpTargetFor(providerId, config);
+  return target && target.tools !== null ? target : null;
+}
+
+type PlanConnections = {
+  model: Awaited<ReturnType<typeof automationConnectionFor>> | null;
+  tools: Array<{
+    connectionId: Id<'integrations'>;
+    pin: NonNullable<Awaited<ReturnType<typeof automationConnectionFor>>>['pin'];
+    connection: NonNullable<Awaited<ReturnType<typeof automationConnectionFor>>>['connection'];
+  }>;
+};
+
+/**
+ * Revalidate the exact plan against the caller's live workspace connections.
+ * Catalog read tools must be pinned read-only and catalog write tools must be
+ * pinned `automatic` (create-only). Workspace custom endpoints are accepted for
+ * read steps only; custom writes are rejected rather than guessed.
+ */
+async function resolvePlanConnections(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  workspaceId: Id<'workspaces'>,
+  plan: WorkflowPlan,
+): Promise<PlanConnections | null> {
+  const judge = plan.steps.find((step) => step.type === 'judge');
+  const model = judge
+    ? await automationConnectionFor(
+        ctx,
+        workspaceId,
+        judge.connectionId as Id<'integrations'>,
+        'model',
+      )
+    : null;
+  if (judge && !model) return null;
+
+  const byConnection = new Map<string, PlanConnections['tools'][number]>();
+  for (const step of plan.steps) {
+    if (step.type !== 'mcp') continue;
+    const connectionId = step.connectionId as Id<'integrations'>;
+    let resolved = byConnection.get(step.connectionId);
+    if (!resolved) {
+      const pinned = await automationConnectionFor(ctx, workspaceId, connectionId, 'tool');
+      if (!pinned) return null;
+      resolved = {
+        connectionId,
+        pin: pinned.pin,
+        connection: pinned.connection,
+      };
+      byConnection.set(step.connectionId, resolved);
+    }
+    const target = mcpTargetFor(resolved.connection.providerId, resolved.connection.config);
+    if (!target) return null;
+    if (target.tools === null) {
+      // Workspace custom/OAuth connections are safe for reads only.
+      if (step.mode !== 'read') return null;
+      continue;
+    }
+    const tool = target.tools.find((entry) => entry.name === step.toolName);
+    if (!tool) return null;
+    if (step.mode === 'read' && tool.mode !== 'read') return null;
+    if (step.mode === 'write' && tool.mode !== 'automatic') return null;
+    if (step.mode === 'write' && (target.maxWrites ?? 0) < 1) return null;
+  }
+  return { model: model ?? null, tools: [...byConnection.values()] };
+}
+
+/**
+ * Reject a plan that asks one connection for more successful writes than its
+ * existing per-connection policy permits. Runtime tracking still enforces the
+ * same limit atomically; this is the clear pre-dispatch error.
+ */
+async function planWriteBudgetIssue(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  workspaceId: Id<'workspaces'>,
+  plan: WorkflowPlan,
+): Promise<string | null> {
+  const counts = new Map<string, number>();
+  for (const step of plan.steps) {
+    if (step.type !== 'mcp' || step.mode !== 'write') continue;
+    counts.set(step.connectionId, (counts.get(step.connectionId) ?? 0) + 1);
+  }
+  for (const [connectionId, count] of counts) {
+    const connection = await ctx.db.get('integrations', connectionId as Id<'integrations'>);
+    if (!connection || connection.workspaceId !== workspaceId) {
+      return 'A write step references a connection outside this workspace.';
+    }
+    const target = mcpTargetFor(connection.providerId, connection.config);
+    if (!target || target.tools === null) {
+      return 'Custom MCP connections cannot be used for write steps.';
+    }
+    if (count > target.maxWrites) {
+      return `This plan needs ${count} writes on ${connection.label}, but that connection permits ${target.maxWrites}.`;
+    }
+  }
+  return null;
+}
+
+async function planConnectionLabels(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  connections: PlanConnections,
+): Promise<Map<string, string>> {
+  const labels = new Map<string, string>();
+  if (connections.model) {
+    const model = await ctx.db.get('integrations', connections.model.pin.id);
+    if (model) labels.set(model._id as string, model.label);
+  }
+  for (const tool of connections.tools) {
+    const connection = await ctx.db.get('integrations', tool.connectionId);
+    if (connection) labels.set(connection._id as string, connection.label);
+  }
+  return labels;
+}
+
+async function planApprovalInput(
   ctx: Parameters<typeof automationConnectionFor>[0],
   orgId: string,
   workspaceId: Id<'workspaces'>,
-  connectionId: Id<'integrations'>,
+  automationId: Id<'sessionAutomations'>,
   revision: number,
+  plan: WorkflowPlan,
+  connections: PlanConnections,
 ) {
-  const pinned = await automationConnectionFor(ctx, workspaceId, connectionId, 'tool');
-  const connection = await ctx.db.get('integrations', connectionId);
-  if (!pinned || !connection || connection.workspaceId !== workspaceId) return null;
-  const plan = reviewedIssueTarget(mcpTargetFor(connection.providerId, connection.config));
-  if (!plan || plan.toolName !== plan.toolName.trim()) return null;
+  const approvalConnections: WorkflowPlanApprovalConnection[] = [
+    ...(connections.model
+      ? [
+          {
+            id: connections.model.pin.id as string,
+            role: 'model' as const,
+            scope: connections.model.pin.scope,
+            updatedAt: connections.model.pin.updatedAt,
+            credentialIv: connections.model.pin.credentialIv,
+          },
+        ]
+      : []),
+    ...connections.tools.map((tool) => ({
+      id: tool.pin.id as string,
+      role: 'tool' as const,
+      scope: tool.pin.scope,
+      updatedAt: tool.pin.updatedAt,
+      credentialIv: tool.pin.credentialIv,
+    })),
+  ];
   return {
-    connection,
-    pin: pinned.pin,
-    plan,
-    approval: {
-      orgId,
-      workspaceId: workspaceId as string,
-      revision,
-      connectionId: connectionId as string,
-      scope: pinned.pin.scope,
-      updatedAt: pinned.pin.updatedAt,
-      credentialIv: pinned.pin.credentialIv,
-      destination: plan.destination,
-      toolName: plan.toolName,
-      actionVersion: plan.version,
-    },
+    orgId,
+    workspaceId: workspaceId as string,
+    automationId: automationId as string,
+    revision,
+    planDigest: await workflowPlanDigest(plan),
+    connections: approvalConnections,
   };
 }
 
+async function visiblePlanConnections(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  workspaceId: Id<'workspaces'>,
+) {
+  const rows = await ctx.db
+    .query('integrations')
+    .withIndex('by_workspace_created', (q) => q.eq('workspaceId', workspaceId))
+    .take(50);
+  const result: Array<{
+    connectionId: Id<'integrations'>;
+    connectionName: string;
+    tools: Array<{ name: string; mode: 'read' | 'write' }>;
+  }> = [];
+  for (const row of rows) {
+    if (row.state !== 'connected' || !row.providerId.startsWith('mcp_')) continue;
+    const target = isCatalogMcpTarget(row.providerId, row.config);
+    if (!target?.tools) continue;
+    const tools = target.tools
+      .filter((tool) => tool.mode === 'read' || tool.mode === 'automatic')
+      .map((tool) => ({
+        name: tool.name,
+        mode: tool.mode === 'read' ? ('read' as const) : ('write' as const),
+      }));
+    if (tools.length === 0) continue;
+    result.push({ connectionId: row._id, connectionName: row.label, tools });
+  }
+  return result;
+}
+
+/** The pre-multi-automation singleton, resolved only for old API compatibility. */
+async function legacyAutomationFor(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  workspaceId: Id<'workspaces'>,
+) {
+  const rows = await automationRowsFor(ctx, workspaceId);
+  return rows.find((row) => row.name === undefined) ?? null;
+}
+
+function draftFromRow(row: NonNullable<Awaited<ReturnType<typeof legacyAutomationFor>>>) {
+  return {
+    revision: row.revision,
+    prompt: row.prompt,
+    modelId: row.modelId,
+    toolIds: row.toolIds,
+    ...(row.plan ? { plan: row.plan } : {}),
+  };
+}
+
+function runDto(run: Awaited<ReturnType<typeof automationRunsFor>>[number]) {
+  return {
+    id: run._id,
+    sessionId: run.sessionId,
+    status: run.status,
+    toolCalls: run.toolCalls,
+    createdAt: run.createdAt,
+  };
+}
+
+async function automationSummaryFor(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  workspaceId: Id<'workspaces'>,
+  configured: boolean,
+  row: NonNullable<Awaited<ReturnType<typeof legacyAutomationFor>>>,
+) {
+  const [activation, runs] = await Promise.all([
+    activationForAutomation(ctx, row),
+    automationRunsFor(ctx, row._id),
+  ]);
+  const ready = activatedReady(ctx, configured, activation);
+  return {
+    id: row._id,
+    name: automationDisplayName(row),
+    status: automationLifecycleStatus(row, activation !== null),
+    activeRevision: activation?.revision ?? null,
+    ready: await ready,
+    runInProgress: runs.some((run) => run.status === 'queued' || run.status === 'running'),
+    lastRunAt: runs[0]?.createdAt ?? null,
+    updatedAt: row.updatedAt ?? row.createdAt ?? row._creationTime,
+  };
+}
+
+async function activatedReady(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  configured: boolean,
+  activation: Awaited<ReturnType<typeof activationForAutomation>>,
+) {
+  return configured && activation !== null && !!(await automationConnections(ctx, activation));
+}
+
+/**
+ * Compatibility view for the pre-multi-automation singleton. New pages use
+ * `list` and `detail`; this shape stays for older callers and tests and never
+ * merges the histories or statuses of distinct automations.
+ */
 export const overview = query({
   args: { expectedOrgId: v.string() },
   returns: v.union(v.null(), automationOverview),
-  handler: async (ctx, { expectedOrgId }) => {
+  handler: async (ctx, { expectedOrgId }): Promise<Infer<typeof automationOverview> | null> => {
     const tenant = await requireAdminForExpectedOrgOrNull(ctx, expectedOrgId);
     if (!tenant) return null;
     const configured = automationConfigured(tenant.orgId);
@@ -92,252 +343,724 @@ export const overview = query({
         activeRevision: null,
         ready: false,
         rateLimited: false,
+        planConnections: [],
         runs: [],
       };
-    const [row, active] = await Promise.all([
-      automationDraftFor(ctx, workspace._id),
-      automationActivationFor(ctx, workspace._id),
+    const [row, planConnections] = await Promise.all([
+      legacyAutomationFor(ctx, workspace._id),
+      visiblePlanConnections(ctx, workspace._id),
     ]);
-    const draft = row
-      ? {
-          revision: row.revision,
-          prompt: row.prompt,
-          modelId: row.modelId,
-          toolIds: row.toolIds,
-          ...(row.reviewedIssue ? { reviewedIssue: true } : {}),
-        }
-      : empty;
-    const ready = configured && active !== null && !!(await automationConnections(ctx, active));
+    if (!row) {
+      return {
+        configured,
+        draft: empty,
+        activeRevision: null,
+        ready: false,
+        rateLimited: await automationRateLimited(ctx, workspace._id, Date.now()),
+        planConnections,
+        runs: [],
+      };
+    }
+    const [active, runs] = await Promise.all([
+      activationForAutomation(ctx, row),
+      automationRunsFor(ctx, row._id),
+    ]);
     const now = Date.now();
-    const runs = await ctx.db
-      .query('sessionAutomationRuns')
-      .withIndex('by_workspace_created', (q) => q.eq('workspaceId', workspace._id))
-      .order('desc')
-      .take(AUTOMATION_RUN_LIMIT);
-    let reviewedIssuePreview: Awaited<ReturnType<typeof automationOverviewPreview>> | undefined;
-    if (row?.reviewedIssue === true && row.toolIds.length === 1) {
-      reviewedIssuePreview = await automationOverviewPreview(
+    let planPreview: Awaited<ReturnType<typeof overviewPlanPreview>> | undefined;
+    if (row.plan) {
+      planPreview = await overviewPlanPreview(
         ctx,
         tenant.orgId,
         workspace._id,
+        row._id,
         row.revision,
-        row.toolIds[0]!,
+        row.plan,
       );
     }
     return {
       configured,
-      draft,
+      draft: draftFromRow(row),
       activeRevision: active?.revision ?? null,
-      ready,
+      ready: await activatedReady(ctx, configured, active),
       rateLimited: await automationRateLimited(ctx, workspace._id, now),
-      ...(reviewedIssuePreview ? { reviewedIssuePreview } : {}),
-      runs: runs
-        .filter((run) => run.expiresAt > now)
-        .map((run) => ({
-          id: run._id,
-          sessionId: run.sessionId,
-          status: run.status,
-          toolCalls: run.toolCalls,
-          createdAt: run.createdAt,
-        })),
+      planConnections,
+      ...(planPreview ? { planPreview } : {}),
+      runs: runs.filter((run) => run.expiresAt > now).map(runDto),
     };
   },
 });
 
-async function automationOverviewPreview(
+/** Bounded named-automation list with isolated status and in-progress state. */
+export const list = query({
+  args: { expectedOrgId: v.string() },
+  returns: v.union(v.null(), sessionAutomationList),
+  handler: async (ctx, { expectedOrgId }) => {
+    const tenant = await requireAdminForExpectedOrgOrNull(ctx, expectedOrgId);
+    if (!tenant) return null;
+    const configured = automationConfigured(tenant.orgId);
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (!workspace) return { configured, automations: [] };
+    const rows = await automationRowsFor(ctx, workspace._id);
+    return {
+      configured,
+      automations: await Promise.all(
+        rows.map((row) => automationSummaryFor(ctx, workspace._id, configured, row)),
+      ),
+    };
+  },
+});
+
+/** One automation's draft, active exact canvas, approval, and its own runs. */
+export const detail = query({
+  args: { expectedOrgId: v.string(), automationId: v.id('sessionAutomations') },
+  returns: v.union(v.null(), sessionAutomationDetail),
+  handler: async (ctx, { expectedOrgId, automationId }) => {
+    const tenant = await requireAdminForExpectedOrgOrNull(ctx, expectedOrgId);
+    if (!tenant) return null;
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (!workspace) return null;
+    const row = await automationRowFor(ctx, workspace._id, automationId);
+    // Unknown and cross-tenant identifiers share the same null result.
+    if (!row) return null;
+    const now = Date.now();
+    const [activation, runs, planConnections] = await Promise.all([
+      activationForAutomation(ctx, row),
+      automationRunsFor(ctx, row._id),
+      visiblePlanConnections(ctx, workspace._id),
+    ]);
+    const plan = activation?.plan ?? row.plan;
+    let steps: WorkflowPlanFlowStep[] = [];
+    if (plan) {
+      const resolved = await resolvePlanConnections(ctx, workspace._id, plan);
+      const labels = resolved
+        ? await planConnectionLabels(ctx, resolved)
+        : new Map<string, string>();
+      steps = workflowPlanFlow(plan, labels);
+    }
+    const planPreview = row.plan
+      ? await overviewPlanPreview(ctx, tenant.orgId, workspace._id, row._id, row.revision, row.plan)
+      : null;
+    return {
+      id: row._id,
+      name: automationDisplayName(row),
+      status: automationLifecycleStatus(row, activation !== null),
+      activeRevision: activation?.revision ?? null,
+      ready: await activatedReady(ctx, automationConfigured(tenant.orgId), activation),
+      rateLimited: await automationRateLimited(ctx, workspace._id, now),
+      runInProgress: runs.some((run) => run.status === 'queued' || run.status === 'running'),
+      updatedAt: row.updatedAt ?? row.createdAt ?? row._creationTime,
+      draft: draftFromRow(row),
+      ...(planPreview ? { planPreview } : {}),
+      planConnections,
+      ...(plan
+        ? {
+            canvas: {
+              source: activation?.plan ? ('active' as const) : ('draft' as const),
+              plan,
+              steps,
+            },
+          }
+        : {}),
+      runs: runs.filter((run) => run.expiresAt > now).map(runDto),
+    };
+  },
+});
+
+async function overviewPlanPreview(
   ctx: Parameters<typeof automationConnectionFor>[0],
   orgId: string,
   workspaceId: Id<'workspaces'>,
+  automationId: Id<'sessionAutomations'>,
   revision: number,
-  connectionId: Id<'integrations'>,
+  plan: WorkflowPlan,
 ) {
-  const draft = await draftReviewedPlan(ctx, orgId, workspaceId, connectionId, revision);
-  if (!draft) return null;
-  const token = await mintReviewedIssueApproval(draft.approval);
+  const connections = await resolvePlanConnections(ctx, workspaceId, plan);
+  if (!connections) return null;
+  const token = await mintWorkflowPlanApproval(
+    await planApprovalInput(ctx, orgId, workspaceId, automationId, revision, plan, connections),
+  );
   if (!token) return null;
   return {
-    connectionId,
-    destination: draft.plan.destination,
-    toolName: draft.plan.toolName,
-    version: draft.plan.version,
-    connectionName: draft.connection.label,
+    revision,
+    steps: workflowPlanFlow(plan, await planConnectionLabels(ctx, connections)),
     approvalToken: token,
   };
 }
 
-export const save = mutation({
+/** Build the exact plan and flowchart; side-effect free. */
+/**
+ * One-time model authoring. The authoring model sees only the admin prompt and
+ * eligible MCP tool metadata; it never sees a recording. The returned draft is
+ * validated against live connections and the exact discovered schemas before
+ * the canonical plan is returned.
+ */
+export const generate = action({
   args: {
     expectedOrgId: v.string(),
-    revision: v.number(),
     prompt: v.string(),
-    /** Absent/null is accepted for an explicitly reviewed issue-create draft. */
-    modelId: v.optional(v.union(v.id('integrations'), v.null())),
-    /** Legacy/model-mode MCP selections. Optional so reviewed mode can omit it. */
-    toolIds: v.optional(v.array(v.id('integrations'))),
-    /** Reviewed-mode connection selection; exactly one when `reviewedIssue` is true. */
-    connectionIds: v.optional(v.array(v.id('integrations'))),
-    reviewedIssue: v.optional(v.boolean()),
+    /** Authoring model connection. Distinct from any runtime judge step. */
+    modelId: v.id('integrations'),
+    /** MCP connections the authoring model may choose from. */
+    connectionIds: v.array(v.id('integrations')),
+    /** Optional model connection for a runtime judge step. */
+    judgeModelId: v.optional(v.union(v.id('integrations'), v.null())),
   },
-  returns: automationDraft,
+  returns: v.object({
+    plan: workflowPlanValidator,
+    steps: v.array(workflowPlanFlowStepValidator),
+    judgeIncluded: v.boolean(),
+  }),
+  handler: async (ctx, args): Promise<GeneratedWorkflow> => {
+    await ctx.runQuery(internal.integrationStore.requireAdminForAction, {
+      expectedOrgId: args.expectedOrgId,
+    });
+    if (args.connectionIds.length === 0) {
+      return appError('workflow_connections_required', 'Select at least one MCP connection.');
+    }
+    if (new Set(args.connectionIds).size !== args.connectionIds.length) {
+      return appError('invalid_workflow', 'Select distinct MCP connections.');
+    }
+    if (args.connectionIds.length > 5) {
+      return appError('invalid_workflow', 'Select up to five MCP connections.');
+    }
+    if (args.prompt.trim().length === 0 || args.prompt.length > 4_000) {
+      return appError('invalid_workflow', 'Enter a prompt of at most 4,000 characters.');
+    }
+
+    async function loadConnection(id: Id<'integrations'>) {
+      return await ctx.runQuery(internal.integrationStore.connectionForAction, {
+        id,
+        expectedOrgId: args.expectedOrgId,
+      });
+    }
+
+    const authoring = await loadConnection(args.modelId);
+    if (
+      authoring.state !== 'connected' ||
+      !['openai', 'anthropic'].includes(authoring.providerId) ||
+      authoring.secret === null
+    ) {
+      return appError('workflow_authoring_failed', 'Choose a connected authoring model.');
+    }
+    const authoringSecret = await automationSecrets(
+      {
+        id: args.modelId,
+        providerId: authoring.providerId,
+        config: authoring.config,
+        secret: authoring.secret,
+      },
+      authoring.orgId,
+    );
+    if (!authoringSecret?.apiKey) {
+      return appError('workflow_authoring_failed', 'The authoring credential could not be read.');
+    }
+
+    const judgeModelId = args.judgeModelId ?? null;
+    if (judgeModelId !== null) {
+      const judge = await loadConnection(judgeModelId);
+      if (
+        judge.state !== 'connected' ||
+        !['openai', 'anthropic'].includes(judge.providerId) ||
+        judge.secret === null
+      ) {
+        return appError('workflow_authoring_failed', 'Choose a connected runtime judgment model.');
+      }
+    }
+
+    const descriptors: AuthoringToolDescriptor[] = [];
+    for (const connectionId of args.connectionIds) {
+      const connection = await loadConnection(connectionId);
+      if (connection.state !== 'connected') {
+        return appError(
+          'workflow_connections_required',
+          'Every selected MCP connection must be connected.',
+        );
+      }
+      const target = mcpTargetFor(connection.providerId, connection.config);
+      if (!target || connection.secret === null) {
+        return appError(
+          'workflow_connections_required',
+          'A selected MCP connection is unavailable.',
+        );
+      }
+      const secrets = await automationSecrets(
+        {
+          id: connectionId,
+          providerId: connection.providerId,
+          config: connection.config,
+          secret: connection.secret,
+        },
+        connection.orgId,
+      );
+      if (!secrets) {
+        return appError(
+          'workflow_connections_required',
+          'A selected MCP credential could not be read.',
+        );
+      }
+      const oauth =
+        connection.providerId === MCP_OAUTH_PROVIDER_ID
+          ? await mintMcpOAuthToken({ config: connection.config, secrets, fetch })
+          : null;
+      if (oauth !== null && !oauth.ok) {
+        return appError(
+          'workflow_connections_required',
+          'A selected MCP credential could not be used.',
+        );
+      }
+      const mcp = await openMcpForAutomation({
+        providerId: connection.providerId,
+        config: connection.config,
+        secrets,
+        fetch,
+        ...(oauth?.ok ? { accessToken: oauth.token } : {}),
+      });
+      if (!mcp) {
+        return appError(
+          'workflow_connections_required',
+          'A selected MCP connection did not list tools.',
+        );
+      }
+      try {
+        for (const tool of mcp.tools) {
+          // Catalog tools keep their pinned read/automatic modes. A custom/OAuth
+          // endpoint is eligible for safe reads only; custom writes are rejected.
+          const eligible =
+            target.tools !== null
+              ? tool.mode === 'read' || tool.mode === 'write'
+              : tool.mode === 'read';
+          if (!eligible) continue;
+          const schema = tool.inputSchema;
+          if (new TextEncoder().encode(JSON.stringify(schema)).byteLength > 8_192) continue;
+          descriptors.push({
+            connectionId,
+            connectionName: connection.label,
+            toolName: tool.name,
+            description: tool.description.slice(0, 500),
+            inputSchema: schema,
+            mode: tool.mode === 'read' ? 'read' : 'write',
+          });
+          if (descriptors.length > 40) {
+            return appError(
+              'workflow_authoring_failed',
+              'Too many eligible tools; select fewer MCP connections.',
+            );
+          }
+        }
+      } finally {
+        await mcp.close?.();
+      }
+    }
+    if (descriptors.length === 0) {
+      return appError(
+        'workflow_connections_required',
+        'The selected connections expose no eligible tools.',
+      );
+    }
+
+    const model =
+      authoring.config.defaultModel?.trim() ||
+      (authoring.providerId === 'openai' ? 'gpt-4.1-mini' : 'claude-sonnet-4-5');
+    const payload = authoringPayload({
+      provider: authoring.providerId,
+      model,
+      prompt: args.prompt,
+      descriptors,
+      judgeAvailable: judgeModelId !== null,
+    });
+    if (!payload) {
+      return appError('workflow_authoring_failed', 'The selected tool metadata is too large.');
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authoring.providerId === 'openai') {
+      headers.Authorization = `Bearer ${authoringSecret.apiKey}`;
+      if (authoring.config.organization) {
+        headers['OpenAI-Organization'] = authoring.config.organization;
+      }
+    } else {
+      headers['x-api-key'] = authoringSecret.apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+    }
+    let response: Response;
+    try {
+      response = await fetch(
+        authoring.providerId === 'openai'
+          ? 'https://api.openai.com/v1/chat/completions'
+          : 'https://api.anthropic.com/v1/messages',
+        {
+          method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(30_000),
+          headers,
+          body: JSON.stringify(payload),
+        },
+      );
+    } catch {
+      return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
+    }
+    const upstream = await automationJson(response, 64 * 1_024);
+    const text = parseAuthoringProviderResponse(authoring.providerId, upstream);
+    if (!text)
+      return appError('workflow_authoring_failed', 'The authoring model returned no plan.');
+    const draft = parseAuthoringDraft(text, { judgeAvailable: judgeModelId !== null });
+    if (!draft.ok) return appError('invalid_workflow', draft.message);
+    const checked = validateAuthoringDraftTools(draft.value, descriptors);
+    if (!checked.ok) return appError('invalid_workflow', checked.message);
+    const built = buildWorkflowPlanFromDraft(checked.value, descriptors, judgeModelId);
+    if (!built.ok) return appError('invalid_workflow', built.message);
+
+    const validated = await ctx.runQuery(internal.sessionAutomation.validatePlan, {
+      expectedOrgId: args.expectedOrgId,
+      plan: built.value,
+    });
+    return {
+      plan: validated.plan,
+      steps: validated.steps,
+      judgeIncluded: built.value.steps.some((step) => step.type === 'judge'),
+    };
+  },
+});
+
+/** Revalidate a generated plan against live connections for the action. */
+export const validatePlan = internalQuery({
+  args: { expectedOrgId: v.string(), plan: workflowPlanValidator },
+  returns: v.object({
+    plan: workflowPlanValidator,
+    steps: v.array(workflowPlanFlowStepValidator),
+  }),
+  handler: async (ctx, args): Promise<{ plan: WorkflowPlan; steps: WorkflowPlanFlowStep[] }> => {
+    const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (!workspace) return appError('workflow_not_configured', 'Workspace setup is incomplete.');
+    const validated = validateWorkflowPlan(args.plan);
+    if (!validated.ok) return appError('invalid_workflow', validated.message);
+    const writeIssue = await planWriteBudgetIssue(ctx, workspace._id, validated.value);
+    if (writeIssue) return appError('invalid_workflow', writeIssue);
+    const connections = await resolvePlanConnections(ctx, workspace._id, validated.value);
+    if (!connections) {
+      return appError(
+        'workflow_connections_required',
+        'The generated plan used a connection or tool that is no longer eligible.',
+      );
+    }
+    return {
+      plan: validated.value,
+      steps: workflowPlanFlow(validated.value, await planConnectionLabels(ctx, connections)),
+    };
+  },
+});
+
+function checkedPrompt(prompt: string | undefined, plan: WorkflowPlan): string {
+  const judge = plan.steps.find((step) => step.type === 'judge');
+  const supplied = prompt?.trim();
+  const value =
+    supplied && supplied.length > 0 ? supplied : judge?.type === 'judge' ? judge.instruction : '';
+  if (value.length > 4_000) {
+    return appError('invalid_workflow', 'Enter a prompt of at most 4,000 characters.');
+  }
+  return value;
+}
+
+function draftFieldsFor(plan: WorkflowPlan, prompt: string, connections: PlanConnections) {
+  const judge = plan.steps.find((step) => step.type === 'judge');
+  return {
+    prompt,
+    modelId: judge?.type === 'judge' ? (judge.connectionId as Id<'integrations'>) : null,
+    toolIds: connections.tools.map((tool) => tool.connectionId),
+    plan,
+    reviewedIssue: false,
+  };
+}
+
+/** Create a named, inactive draft. Enabling remains a separate explicit step. */
+export const createDraft = mutation({
+  args: {
+    expectedOrgId: v.string(),
+    name: v.string(),
+    prompt: v.optional(v.string()),
+    plan: workflowPlanValidator,
+    planDigest: v.optional(v.string()),
+  },
+  returns: sessionAutomationSaved,
   handler: async (ctx, args) => {
     const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
     const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
-    const current = workspace && (await automationDraftFor(ctx, workspace._id));
-    if (args.revision !== (current?.revision ?? 0)) return conflict();
-    const reviewedIssue = args.reviewedIssue === true;
-    const connectionIds = args.connectionIds ?? [];
-    const toolIds = args.toolIds ?? [];
-    if (reviewedIssue) {
-      if (
-        connectionIds.length !== 1 ||
-        toolIds.length !== 0 ||
-        (args.modelId !== undefined && args.modelId !== null)
-      ) {
+    if (!workspace) return appError('workflow_not_configured', 'Workspace setup is incomplete.');
+    const name = normalizeAutomationName(args.name);
+    if (!name) {
+      return appError('invalid_automation_name', 'Enter a name of 1 to 80 characters.');
+    }
+    const existing = await automationRowsFor(ctx, workspace._id);
+    if (existing.length >= MAX_AUTOMATIONS_PER_WORKSPACE) {
+      return appError(
+        'automation_limit_reached',
+        `This workspace already has ${MAX_AUTOMATIONS_PER_WORKSPACE} automations.`,
+      );
+    }
+    const validated = validateWorkflowPlan(args.plan);
+    if (!validated.ok) return appError('invalid_workflow', validated.message);
+    const writeIssue = await planWriteBudgetIssue(ctx, workspace._id, validated.value);
+    if (writeIssue) return appError('invalid_workflow', writeIssue);
+    if (
+      args.planDigest !== undefined &&
+      args.planDigest !== (await workflowPlanDigest(validated.value))
+    ) {
+      return appError('workflow_conflict', 'Regenerate the plan before saving.');
+    }
+    const connections = await resolvePlanConnections(ctx, workspace._id, validated.value);
+    if (!connections)
+      return appError(
+        'workflow_connections_required',
+        'Regenerate the plan with live workspace connections.',
+      );
+    const now = Date.now();
+    const prompt = checkedPrompt(args.prompt, validated.value);
+    const id = await ctx.db.insert('sessionAutomations', {
+      workspaceId: workspace._id,
+      name,
+      status: 'draft',
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+      ...draftFieldsFor(validated.value, prompt, connections),
+    });
+    const planPreview = await overviewPlanPreview(
+      ctx,
+      tenant.orgId,
+      workspace._id,
+      id,
+      1,
+      validated.value,
+    );
+    return {
+      id,
+      name,
+      status: 'draft' as const,
+      revision: 1,
+      plan: validated.value,
+      ...(planPreview ? { planPreview } : {}),
+    };
+  },
+});
+
+export const save = mutation({
+  args: {
+    expectedOrgId: v.string(),
+    /** Optional only for the legacy unnamed singleton compatibility path. */
+    automationId: v.optional(v.id('sessionAutomations')),
+    name: v.optional(v.string()),
+    prompt: v.optional(v.string()),
+    revision: v.number(),
+    plan: workflowPlanValidator,
+    planDigest: v.optional(v.string()),
+  },
+  returns: sessionAutomationSaved,
+  handler: async (ctx, args) => {
+    const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (!workspace) return appError('workflow_not_configured', 'Workspace setup is incomplete.');
+    const current = args.automationId
+      ? await automationRowFor(ctx, workspace._id, args.automationId)
+      : await legacyAutomationFor(ctx, workspace._id);
+    if (args.automationId && !current) {
+      return appError('automation_not_found', 'That automation no longer exists.');
+    }
+    if ((current?.revision ?? 0) !== args.revision) return conflict();
+    const nextName =
+      args.name === undefined
+        ? automationDisplayName(current ?? { name: undefined })
+        : normalizeAutomationName(args.name);
+    if (args.name !== undefined && !nextName) {
+      return appError('invalid_automation_name', 'Enter a name of 1 to 80 characters.');
+    }
+    if (!current) {
+      const existing = await automationRowsFor(ctx, workspace._id);
+      if (existing.length >= MAX_AUTOMATIONS_PER_WORKSPACE) {
         return appError(
-          'invalid_workflow',
-          'A reviewed issue workflow uses exactly one approved issue connection and no model.',
+          'automation_limit_reached',
+          `This workspace already has ${MAX_AUTOMATIONS_PER_WORKSPACE} automations.`,
         );
-      }
-      const connectionId = connectionIds[0]!;
-      const connection = workspace ? await ctx.db.get('integrations', connectionId) : null;
-      let plan: ReturnType<typeof reviewedIssueTarget> = null;
-      if (connection && connection.workspaceId === workspace?._id) {
-        plan = reviewedIssueTarget(mcpTargetFor(connection.providerId, connection.config));
-      }
-      if (!connection || !plan) {
-        return appError(
-          'workflow_connections_required',
-          'Select one operator-approved issue connection from this workspace.',
-        );
-      }
-    } else {
-      if (
-        connectionIds.length !== 0 ||
-        args.prompt.length > MAX_AUTOMATION_PROMPT ||
-        toolIds.length > MAX_MCP_CONNECTIONS ||
-        new Set(toolIds).size !== toolIds.length
-      ) {
-        return appError(
-          'invalid_workflow',
-          'Enter a shorter prompt and select at most five distinct MCP connections.',
-        );
-      }
-      for (const [id, kind] of [
-        ...toolIds.map((id) => [id, 'tool'] as const),
-        ...(args.modelId ? [[args.modelId, 'model'] as const] : []),
-      ]) {
-        const connection = workspace ? await ctx.db.get('integrations', id) : null;
-        if (
-          !connection ||
-          connection.workspaceId !== workspace?._id ||
-          (kind === 'model'
-            ? !['openai', 'anthropic'].includes(connection.providerId)
-            : !mcpTargetFor(connection.providerId, connection.config))
-        ) {
-          return appError(
-            'workflow_connections_required',
-            'Select available connections from this workspace.',
-          );
-        }
       }
     }
-    const next = {
-      revision: args.revision + 1,
-      prompt: reviewedIssue ? '' : args.prompt.trim(),
-      modelId: reviewedIssue ? null : (args.modelId ?? null),
-      toolIds: reviewedIssue ? connectionIds : toolIds,
-      reviewedIssue,
-    };
-    if (current) await ctx.db.patch('sessionAutomations', current._id, next);
-    else
-      await ctx.db.insert('sessionAutomations', {
-        workspaceId: workspace?._id ?? (await ensureWorkspace(ctx, tenant)),
-        ...next,
+    const validated = validateWorkflowPlan(args.plan);
+    if (!validated.ok) return appError('invalid_workflow', validated.message);
+    const writeIssue = await planWriteBudgetIssue(ctx, workspace._id, validated.value);
+    if (writeIssue) return appError('invalid_workflow', writeIssue);
+    if (
+      args.planDigest !== undefined &&
+      args.planDigest !== (await workflowPlanDigest(validated.value))
+    ) {
+      return appError('workflow_conflict', 'Regenerate the plan before saving.');
+    }
+    const connections = await resolvePlanConnections(ctx, workspace._id, validated.value);
+    if (!connections)
+      return appError(
+        'workflow_connections_required',
+        'Regenerate the plan with live workspace connections.',
+      );
+    const now = Date.now();
+    const prompt = checkedPrompt(args.prompt, validated.value);
+    let id: Id<'sessionAutomations'>;
+    if (current) {
+      id = current._id;
+      await ctx.db.patch('sessionAutomations', current._id, {
+        ...(args.name === undefined ? {} : { name: nextName as string }),
+        updatedAt: now,
+        revision: args.revision + 1,
+        ...draftFieldsFor(validated.value, prompt, connections),
       });
-    return next;
+    } else {
+      // Legacy compatibility: an old caller with no automation id creates the
+      // one unnamed singleton, never a named automation or an activation.
+      id = await ctx.db.insert('sessionAutomations', {
+        workspaceId: workspace._id,
+        status: 'draft',
+        createdAt: now,
+        updatedAt: now,
+        revision: args.revision + 1,
+        ...draftFieldsFor(validated.value, prompt, connections),
+      });
+    }
+    const revision = args.revision + 1;
+    const savedName =
+      args.name === undefined
+        ? automationDisplayName(current ?? { name: undefined })
+        : (nextName as string);
+    const planPreview = await overviewPlanPreview(
+      ctx,
+      tenant.orgId,
+      workspace._id,
+      id,
+      revision,
+      validated.value,
+    );
+    return {
+      id,
+      name: savedName,
+      status: automationLifecycleStatus(
+        { status: current?.status },
+        current ? (await activationForAutomation(ctx, current)) !== null : false,
+      ),
+      revision,
+      plan: validated.value,
+      ...(planPreview ? { planPreview } : {}),
+    };
   },
 });
 
 export const enable = mutation({
   args: {
     expectedOrgId: v.string(),
+    /** Optional only for the legacy unnamed singleton compatibility path. */
+    automationId: v.optional(v.id('sessionAutomations')),
     revision: v.number(),
     expectedActiveRevision: v.union(v.number(), v.null()),
-    /** Required and exact for a reviewed issue-create draft. */
     approvalToken: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
     const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
     const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
-    const draft = workspace && (await automationDraftFor(ctx, workspace._id));
-    if (!workspace || !draft || draft.revision !== args.revision) return conflict();
-    const active = await automationActivationFor(ctx, workspace._id);
+    if (!workspace) return conflict();
+    const row = args.automationId
+      ? await automationRowFor(ctx, workspace._id, args.automationId)
+      : await legacyAutomationFor(ctx, workspace._id);
+    if (!row || !row.plan || row.revision !== args.revision) return conflict();
+    const active = await activationForAutomation(ctx, row);
     if ((active?.revision ?? null) !== args.expectedActiveRevision) return conflict();
     if (!automationConfigured(tenant.orgId))
       return appError(
         'workflow_not_configured',
         'The isolated executor and processor must be configured.',
       );
-    if (draft.reviewedIssue === true) {
-      if (draft.toolIds.length !== 1)
-        return appError('invalid_workflow', 'Select exactly one approved issue connection.');
-      if (!args.approvalToken)
+    if (!active) {
+      const activations = await ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', workspace._id))
+        .take(MAX_ENABLED_AUTOMATIONS + 1);
+      if (activations.length >= MAX_ENABLED_AUTOMATIONS) {
         return appError(
-          'workflow_conflict',
-          'Review the exact issue plan again before enabling this automation.',
+          'automation_limit_reached',
+          `This workspace already has ${MAX_ENABLED_AUTOMATIONS} enabled automations.`,
         );
-      const reviewed = await draftReviewedPlan(
-        ctx,
-        tenant.orgId,
-        workspace._id,
-        draft.toolIds[0]!,
-        draft.revision,
-      );
-      if (!reviewed || !(await verifyReviewedIssueApproval(args.approvalToken, reviewed.approval)))
-        return conflict();
-      if (active) await ctx.db.delete('sessionAutomationActivations', active._id);
-      await ctx.db.insert('sessionAutomationActivations', {
-        workspaceId: workspace._id,
-        revision: draft.revision,
-        prompt: '',
-        tools: [reviewed.pin],
-        reviewedIssue: true,
-        reviewedIssuePlan: reviewed.plan,
-        enabledAt: Date.now(),
-      });
-      return null;
+      }
     }
-    if (!draft.modelId || !draft.prompt.trim())
-      return appError('invalid_workflow', 'Enter a prompt and choose a model connection.');
-    const [model, ...tools] = await Promise.all([
-      automationConnectionFor(ctx, workspace._id, draft.modelId, 'model'),
-      ...draft.toolIds.map((id) => automationConnectionFor(ctx, workspace._id, id, 'tool')),
-    ]);
-    if (!model || tools.some((tool) => !tool))
-      return appError('workflow_connections_required', 'Test all selected connections first.');
+    const validated = validateWorkflowPlan(row.plan);
+    if (!validated.ok) return appError('invalid_workflow', validated.message);
+    const writeIssue = await planWriteBudgetIssue(ctx, workspace._id, validated.value);
+    if (writeIssue) return appError('invalid_workflow', writeIssue);
+    const connections = await resolvePlanConnections(ctx, workspace._id, validated.value);
+    if (!connections)
+      return appError(
+        'workflow_connections_required',
+        'A selected connection changed. Regenerate and approve the plan.',
+      );
+    if (!args.approvalToken)
+      return appError('workflow_conflict', 'Review the exact plan again before enabling it.');
+    const approval = await planApprovalInput(
+      ctx,
+      tenant.orgId,
+      workspace._id,
+      row._id,
+      row.revision,
+      validated.value,
+      connections,
+    );
+    if (!(await verifyWorkflowPlanApproval(args.approvalToken, approval))) return conflict();
+    const judge = validated.value.steps.find((step) => step.type === 'judge');
     if (active) await ctx.db.delete('sessionAutomationActivations', active._id);
     await ctx.db.insert('sessionAutomationActivations', {
       workspaceId: workspace._id,
-      revision: draft.revision,
-      prompt: draft.prompt,
+      automationId: row._id,
+      revision: row.revision,
+      prompt: judge?.type === 'judge' ? judge.instruction : '',
+      plan: validated.value,
+      planConnections: connections.tools.map((tool) => ({
+        connectionId: tool.connectionId,
+        pin: tool.pin,
+      })),
+      ...(connections.model ? { model: connections.model.pin } : {}),
+      tools: [],
       enabledAt: Date.now(),
-      model: model.pin,
-      tools: tools.flatMap((tool) => (tool ? [tool.pin] : [])),
     });
+    await ctx.db.patch('sessionAutomations', row._id, { status: 'enabled', updatedAt: Date.now() });
     return null;
   },
 });
 
 export const pause = mutation({
-  args: { expectedOrgId: v.string(), expectedActiveRevision: v.number() },
+  args: {
+    expectedOrgId: v.string(),
+    /** Optional only for the legacy unnamed singleton compatibility path. */
+    automationId: v.optional(v.id('sessionAutomations')),
+    expectedActiveRevision: v.number(),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
     const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
-    const active = workspace && (await automationActivationFor(ctx, workspace._id));
+    if (!workspace) return conflict();
+    const row = args.automationId
+      ? await automationRowFor(ctx, workspace._id, args.automationId)
+      : await legacyAutomationFor(ctx, workspace._id);
+    if (!row) {
+      if (args.automationId) {
+        return appError('automation_not_found', 'That automation no longer exists.');
+      }
+      return conflict();
+    }
+    const active = await activationForAutomation(ctx, row);
     if (!active || active.revision !== args.expectedActiveRevision) return conflict();
     await ctx.db.delete('sessionAutomationActivations', active._id);
+    await ctx.db.patch('sessionAutomations', row._id, {
+      status: 'paused',
+      updatedAt: Date.now(),
+    });
     return null;
   },
 });
@@ -349,16 +1072,9 @@ export const start = internalMutation({
     v.object({
       orgId: v.string(),
       sessionId: v.string(),
-      prompt: v.string(),
+      plan: workflowPlanValidator,
       model: v.optional(automationConnection),
-      tools: v.array(automationConnection),
-      reviewedIssue: v.optional(
-        v.object({
-          destination: v.string(),
-          toolName: v.string(),
-          version: v.number(),
-        }),
-      ),
+      tools: v.array(planConnectionArgs),
     }),
   ),
   handler: async (ctx, { runId, permitHash }) => {
@@ -373,12 +1089,9 @@ export const start = internalMutation({
     return {
       orgId: live.orgId,
       sessionId: run.sessionId,
-      prompt: live.activation.prompt,
+      plan: live.plan,
       ...(live.model ? { model: live.model } : {}),
       tools: live.tools,
-      ...(isReviewedIssueActivation(live.activation) && live.activation.reviewedIssuePlan
-        ? { reviewedIssue: live.activation.reviewedIssuePlan }
-        : {}),
     };
   },
 });
@@ -396,19 +1109,24 @@ export const grant = internalMutation({
       run?.status !== 'running' ||
       run.permitHash !== permitHash ||
       run.allowedTools !== undefined ||
-      tools.length > 20 ||
-      tools.some((name) => !Object.hasOwn(modes, name)) ||
-      Object.keys(modes).length !== tools.length
+      tools.length > 20
     )
       return false;
     const live = await liveAutomation(ctx, run);
     if (!live) return false;
-    if (isReviewedIssueActivation(live.activation)) {
-      // The reviewed action has exactly one write tool. No read tool, model
-      // selection, or second tool may be granted on this run.
-      if (tools.length !== 1 || modes[tools[0]!] !== 'write' || Object.keys(modes).length !== 1)
-        return false;
-    }
+    const stepTools = live.plan.steps
+      .filter((step) => step.type === 'mcp')
+      .map((step) => ({ name: workflowPlanToolName(step.id), mode: step.mode }));
+    if (
+      tools.length !== stepTools.length ||
+      new Set(tools).size !== tools.length ||
+      stepTools.some(
+        (step) =>
+          !tools.includes(step.name) ||
+          modes[step.name] !== (step.mode === 'write' ? 'write' : 'read'),
+      )
+    )
+      return false;
     await ctx.db.patch('sessionAutomationRuns', runId, { allowedTools: tools, toolModes: modes });
     return true;
   },
@@ -434,21 +1152,18 @@ export const storeOAuthToken = internalMutation({
   },
 });
 
+function expectedArgumentType(source: WorkflowArgumentSource): string {
+  if (source.kind === 'literal') return typeof source.value;
+  return 'string';
+}
+
 export const brokerClaim = internalMutation({
   args: {
     ...permitArgs,
-    op: v.union(v.literal('live'), v.literal('model'), v.literal('tool')),
+    op: v.union(v.literal('live'), v.literal('judge'), v.literal('model'), v.literal('tool')),
     name: v.optional(v.string()),
-    /** Reviewed tool arguments are checked atomically with the claim. */
-    destination: v.optional(v.string()),
     argKeys: v.optional(v.array(v.string())),
-    reviewedArgs: v.optional(
-      v.object({
-        destination: v.string(),
-        title: v.string(),
-        body: v.string(),
-      }),
-    ),
+    argTypes: v.optional(v.array(v.object({ key: v.string(), type: v.string() }))),
   },
   returns: v.union(
     v.null(),
@@ -461,7 +1176,7 @@ export const brokerClaim = internalMutation({
       allowedTools: v.array(v.string()),
     }),
   ),
-  handler: async (ctx, { runId, permitHash, op, name, destination, argKeys, reviewedArgs }) => {
+  handler: async (ctx, { runId, permitHash, op, name, argKeys, argTypes }) => {
     const run = await ctx.db.get('sessionAutomationRuns', runId);
     if (
       run?.status !== 'running' ||
@@ -475,58 +1190,9 @@ export const brokerClaim = internalMutation({
     const { orgId } = live;
     const allowedTools = run.allowedTools;
     if (op === 'live') return { orgId, allowedTools };
-    if (isReviewedIssueActivation(live.activation)) {
-      // A reviewed issue run has no model path, exactly one write tool, one
-      // attempt, and an exact destination/argument contract. The check happens
-      // in this mutation so concurrent broker requests cannot both claim it.
-      if (op === 'model' || !name || allowedTools.length !== 1 || name !== allowedTools[0])
-        return null;
-      if (run.toolCalls !== 0 || (run.writeCounts?.length ?? 0) !== 0) return null;
-      const activation = live.activation;
-      const issue = activation.reviewedIssuePlan;
-      const connection = live.tools[0];
-      if (!issue || !connection) return null;
-      if (
-        destination !== issue.destination ||
-        !reviewedArgs ||
-        reviewedArgs.destination !== issue.destination ||
-        reviewedArgs.title.length === 0 ||
-        reviewedArgs.title.length > MAX_REVIEWED_ISSUE_TITLE ||
-        reviewedArgs.body.length === 0 ||
-        reviewedArgs.body.length > MAX_REVIEWED_ISSUE_BODY ||
-        !Array.isArray(argKeys) ||
-        argKeys.length !== REVIEWED_ARG_KEYS.length ||
-        new Set(argKeys).size !== REVIEWED_ARG_KEYS.length ||
-        !REVIEWED_ARG_KEYS.every((key) => argKeys.includes(key))
-      )
-        return null;
-      const target = mcpTargetFor(connection.providerId, connection.config);
-      const pinned = target ? reviewedIssueTarget(target) : null;
-      if (
-        !target ||
-        !pinned ||
-        pinned.destination !== issue.destination ||
-        pinned.toolName !== issue.toolName ||
-        name !== toolAlias(0, issue.toolName) ||
-        (target.maxWrites ?? 0) < 1
-      )
-        return null;
-      await ctx.db.patch('sessionAutomationRuns', runId, {
-        toolCalls: run.toolCalls + 1,
-        pendingTool: 'write',
-        pendingConnectionId: connection.id,
-      });
-      return {
-        orgId,
-        allowedTools,
-        connection,
-        name: issue.toolName,
-        mode: 'write' as const,
-        oauthToken: run.oauthTokens?.find((entry) => entry.connectionId === connection.id),
-      };
-    }
-    if (op === 'model') {
-      if (run.modelCalls >= MAX_AUTOMATION_CALLS + 1) return null;
+    if (op === 'model') return null;
+    if (op === 'judge') {
+      if (!live.model || name || run.modelCalls >= MAX_AUTOMATION_MODEL_CALLS) return null;
       await ctx.db.patch('sessionAutomationRuns', runId, { modelCalls: run.modelCalls + 1 });
       return { orgId, allowedTools, connection: live.model };
     }
@@ -534,44 +1200,51 @@ export const brokerClaim = internalMutation({
     const mode =
       run.toolModes && Object.hasOwn(run.toolModes, name) ? run.toolModes[name] : undefined;
     if (!mode) return null;
-    const write = mode !== 'read';
-    for (const [index, connection] of live.tools.entries()) {
-      const target = mcpTargetFor(connection.providerId, connection.config);
-      if (!target || !mcpTargetAllows(target, mode)) continue;
-      let toolName: string;
-      if (target.tools === null) {
-        // Custom endpoint: decode the alias back to the listed tool name.
-        const prefix = `mcp_${index}_`;
-        if (!name.startsWith(prefix)) continue;
-        toolName = name.slice(prefix.length);
-        if (!toolName) continue;
-      } else {
-        const tool = target.tools.find((entry) => toolAlias(index, entry.name) === name);
-        if (!tool) continue;
-        toolName = tool.name;
-        const toolMode = tool.mode === 'automatic' ? 'write' : 'read';
-        if (toolMode !== mode) continue;
-      }
-      if (write) {
-        const written =
-          run.writeCounts?.find((entry) => entry.connectionId === connection.id)?.count ?? 0;
-        if (written >= target.maxWrites) return null;
-      }
-      await ctx.db.patch('sessionAutomationRuns', runId, {
-        toolCalls: run.toolCalls + 1,
-        pendingTool: write ? 'write' : 'read',
-        pendingConnectionId: write ? connection.id : undefined,
-      });
-      return {
-        orgId,
-        allowedTools,
-        connection,
-        name: toolName,
-        mode,
-        oauthToken: run.oauthTokens?.find((entry) => entry.connectionId === connection.id),
-      };
+    const stepId = name.startsWith('step.') ? name.slice('step.'.length) : '';
+    const step = live.plan.steps.find((entry) => entry.id === stepId);
+    if (!step || step.type !== 'mcp') return null;
+    if ((step.mode === 'write' ? 'write' : 'read') !== mode) return null;
+    if (
+      !Array.isArray(argKeys) ||
+      argKeys.length !== step.arguments.length ||
+      new Set(argKeys).size !== argKeys.length ||
+      !step.arguments.every((binding) => argKeys.includes(binding.name))
+    )
+      return null;
+    if (argTypes) {
+      const types = new Map(argTypes.map((entry) => [entry.key, entry.type]));
+      if (
+        types.size !== step.arguments.length ||
+        !step.arguments.every(
+          (binding) => types.get(binding.name) === expectedArgumentType(binding.source),
+        )
+      )
+        return null;
     }
-    return null;
+    const tool = live.tools.find((entry) => (entry.connectionId as string) === step.connectionId);
+    if (!tool) return null;
+    if (mode === 'write') {
+      const target = mcpTargetFor(tool.connection.providerId, tool.connection.config);
+      if (!target || target.tools === null || target.maxWrites < 1) return null;
+      if (run.claimedWriteNodes?.includes(name)) return null;
+      const written =
+        run.writeCounts?.find((entry) => entry.connectionId === tool.connectionId)?.count ?? 0;
+      if (written >= target.maxWrites) return null;
+    }
+    await ctx.db.patch('sessionAutomationRuns', runId, {
+      toolCalls: run.toolCalls + 1,
+      pendingTool: pendingWrite(mode) ? 'write' : 'read',
+      pendingConnectionId: pendingWrite(mode) ? tool.connectionId : undefined,
+      ...(mode === 'write' ? { claimedWriteNodes: [...(run.claimedWriteNodes ?? []), name] } : {}),
+    });
+    return {
+      orgId,
+      allowedTools,
+      connection: tool.connection,
+      name: step.toolName,
+      mode,
+      oauthToken: run.oauthTokens?.find((entry) => entry.connectionId === tool.connectionId),
+    };
   },
 });
 
@@ -633,7 +1306,16 @@ export const brokerMaySendTool = internalMutation({
 });
 
 export const finish = internalMutation({
-  args: { ...permitArgs, status: automationRunResult },
+  args: {
+    ...permitArgs,
+    status: v.union(
+      v.literal('completed'),
+      v.literal('failed'),
+      v.literal('uncertain'),
+      v.literal('stopped'),
+      v.literal('skipped'),
+    ),
+  },
   returns: v.null(),
   handler: async (ctx, { runId, permitHash, status }) => {
     const run = await ctx.db.get('sessionAutomationRuns', runId);
