@@ -7,20 +7,24 @@ its placeholder names and relay configuration are not the production topology.
 
 ## Live targets
 
-| Component                 | Target                                                                                                                                             |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Portal and `/embed/v2.js` | Cloudflare Worker `highlite-portal` at `https://highlite-portal.kotarcreative.workers.dev`; no custom domain                                       |
-| Automation executor       | Cloudflare Worker `highlite-automation-executor` at `https://highlite-automation-executor.kotarcreative.workers.dev`; server-to-server `POST /run` |
-| Convex                    | Production `useful-salamander-394`; use the paired public URLs in [`portal.env.example`](portal.env.example) for Worker builds                     |
-| Capture processor         | **Homebox**, user unit `highlite-capture-processor-test.service`; this is the live service despite the `-test` suffix                              |
-| Processor ingress         | Homebox user unit `highlite-capture-test-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8789`                                            |
-| Landing trial compiler    | **Homebox**, user unit `highlite-landing-trial.service` bound to `127.0.0.1:8790`; same host as the processor                                      |
-| Landing trial ingress     | Homebox user unit `highlite-landing-trial-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8790`                                           |
+| Component                 | Target                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Portal and `/embed/v2.js` | Cloudflare Worker `highlite-portal` at `https://highlite-portal.kotarcreative.workers.dev`; no custom domain                   |
+| Automation executor       | **Homebox**, user unit `highlite-automation-executor-local.service` at `127.0.0.1:8791`; server-to-server `POST /actions/run`  |
+| Executor ingress          | Homebox user unit `highlite-automation-executor-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8791`                 |
+| Convex                    | Production `useful-salamander-394`; use the paired public URLs in [`portal.env.example`](portal.env.example) for Worker builds |
+| Capture processor         | **Homebox**, user unit `highlite-capture-processor-test.service`; this is the live service despite the `-test` suffix          |
+| Processor ingress         | Homebox user unit `highlite-capture-test-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8789`                        |
+| Landing trial compiler    | **Homebox**, user unit `highlite-landing-trial.service` bound to `127.0.0.1:8790`; same host as the processor                  |
+| Landing trial ingress     | Homebox user unit `highlite-landing-trial-tunnel.service`, a Cloudflare Quick Tunnel to `127.0.0.1:8790`                       |
 
-**Temporary test override (2026-12-06):** production Convex dispatch currently points at a
-loopback workerd instance exposed through a Quick Tunnel; see
-[Local executor production trial](#local-executor-production-trial--2026-12-06). The Cloudflare
-Worker above remains the rollback target.
+**Executor override (updated 2026-12-07):** production Convex dispatch points at a loopback
+workerd instance exposed through a Quick Tunnel; see
+[Guided Code Mode automations release](#guided-code-mode-automations-release--2026-12-07) and
+[Local executor production trial](#local-executor-production-trial--2026-12-06). The new Convex
+backend derives `POST /actions/run` from the recorded `.../run` base URL. The old Cloudflare
+executor Worker is not compatible with the new Convex protocol and is not a rollback target
+unless Convex is also rolled back.
 
 The browser uploads raw captures directly to Convex. Homebox polls the production queue,
 runs the canonical compiler and local Parakeet, and serves authenticated recording artifacts
@@ -70,6 +74,55 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   the endpoint. The endpoint is an anonymous public compile surface; do not raise its bounds
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
+
+## Guided Code Mode automations release — 2026-12-07
+
+- **Commit:** `cb415c7c9921`. Replaces prompt and reviewed-issue automation modes with named,
+  tenant-scoped automations, a three-step guided editor, server-authored bounded workflow plans,
+  and a Code Mode executor. Each run uses one approved plan with read/judgment/write budgets,
+  digest-bound approval, and the existing isolated broker.
+- **Convex:** production `useful-salamander-394` deployed from `cb415c7c9921`, message
+  `portal cb415c7c9921`. A production dry run first confirmed the target and no index deletions.
+  The push added the optional automation/plan fields and four indexes:
+  `sessionAutomationActivations.by_automation`,
+  `sessionAutomationRuns.by_capture_automation`,
+  `sessionAutomationRuns.by_automation_created`, and
+  `sessionAutomations.by_workspace_created`. Schema validation completed; no table was added or
+  removed, and no data, env, secret, cron, or configuration change was made. The CLI reports no
+  `convex/tsconfig.json` and
+  skips its internal typecheck; the committed tree passed root `pnpm check`, including portal
+  typecheck and both test suites. The deploy used `--typecheck disable` for that CLI limitation.
+- **Automation executor:** the Cloudflare Worker remains undeployable because this account is not
+  on Workers Paid and Dynamic Workers are rejected. The existing Homebox executor was restarted
+  from `cb415c7c9921` at `2026-12-07 21:43:39 CST`; it now serves only `POST /actions/run` and
+  returns `404` for the retired `/run` path. `highlite-automation-executor-tunnel.service` was not
+  restarted, so the public origin remains
+  `https://campbell-estimate-hydraulic-peter.trycloudflare.com` and the production Convex
+  `HIGHLITE_AUTOMATION_EXECUTOR_URL` remains `https://campbell-estimate-hydraulic-peter.trycloudflare.com/run`.
+  Do not change that setting to `/actions/run`; the backend derives the action path. The trial
+  still expires **2026-12-13**, has no SLA, and both units are manual start.
+- **Portal Worker:** `8b3efae9-f548-42b4-90f1-473b9a2fd94a` at 100%, deployment
+  `ecb97c06-c527-417b-9dfe-9af625db2f80`, message `portal cb415c7c9921`. Rollback version:
+  `dc789e54-d73d-4229-a347-bdeaba248851` (`portal 062ea743f71f`). The release script preserved
+  the existing Worker variables; the three `HIGHLITE_CAPTURE_ARTIFACT_*` secret names were
+  unchanged. No secret values were read or changed.
+- **Verification:** Root checks, the executor build check, executor tests (21/21), and the portal
+  production dry run passed before publishing. Live `/` redirected to `/sessions` with 307;
+  `/sessions`, `/sign-in`, `/sign-up`, `/workflows`, `/workflows/new`, `/admin`, and
+  `/integrations` returned 200, and all 16 assets referenced by `/sessions` returned 200. The
+  live `/embed/v2.js` SHA-256 is
+  `1d7ab8ca458e30d0b4607c35d25c0cc42f9b9caba7983290f2e887844ebace59`; the standalone
+  `/embed/compiler-v2.wasm` SHA-256 is
+  `6ea4b947460b38fb4ba844aa46579ce2a4a4967c2a3ddb56c772166240b9940c`. The recorded
+  release script rebuilt the wasm with the existing local wasm32 toolchain cache.
+  On the public executor origin, `/run` returned 404, `GET /actions/run` returned 405, and
+  unauthenticated `POST /actions/run` returned 401. The unauthenticated Convex broker returned 401. Production still has zero automations, activations, and runs.
+- **Rollback:** roll the portal Worker back to `dc789e54-d73d-4229-a347-bdeaba248851`; redeploy
+  Convex from `062ea74` if the backend must be reverted (the additive schema remains compatible);
+  restart the Homebox executor from the previous tree only as part of that paired rollback.
+  Removing only `HIGHLITE_AUTOMATION_EXECUTOR_URL` is the immediate dispatch/broker kill switch.
+- **Not exercised:** signed-in portal flows, plan generation with a real provider, live MCP calls,
+  a real automation run, and any capture upload or external write.
 
 ## Portal layout and workspace management release — 2026-12-07
 
