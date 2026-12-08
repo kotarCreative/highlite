@@ -75,6 +75,18 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Sessions list release — 2026-12-08
+
+- **Commit:** `7eecf8f2f401`. Sessions now shows one full-width row per item instead of cards.
+  The Processed recordings and Queued recordings subtitles were removed.
+- **Portal Worker:** `374dd6ba-d579-4373-9741-8ec5a89cf0b7` at 100%, deployment
+  `7508c12b-47eb-44c5-9aba-0a8faef0ae73`, message `portal 7eecf8f2f401`. Rollback version:
+  `8b3efae9-f548-42b4-90f1-473b9a2fd94a`. No settings, secrets, or other services changed.
+- **Verification:** Root checks and the production dry run passed. Live `/` redirected to
+  `/sessions` with 307; `/sessions`, `/sign-in`, and all 16 assets referenced by `/sessions`
+  returned 200. The live client bundles contain the new list markup without the removed
+  subtitles. Both embed asset hashes were unchanged. The signed-in view was not exercised.
+
 ## Guided Code Mode automations release — 2026-12-07
 
 - **Commit:** `cb415c7c9921`. Replaces prompt and reviewed-issue automation modes with named,
