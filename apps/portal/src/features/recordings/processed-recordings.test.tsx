@@ -57,6 +57,7 @@ describe('processed recordings section', () => {
     const markup = render({ status: 'loading' });
 
     expect(markup).toContain('Processed recordings');
+    expect(markup).not.toContain('Open a recording to review its selected frames and narration');
     expect(markup).toContain('Checking processed recordings');
     expect(markup).toContain('role="status"');
   });
@@ -86,6 +87,16 @@ describe('processed recordings section', () => {
     expect(markup).toContain(RECORDING.sessionId);
     expect(markup).toContain(`href="/sessions/recordings/${RECORDING.sessionId}"`);
     expect(markup).not.toContain('download=');
+  });
+
+  it('renders one list item per recording, including failures', () => {
+    const markup = renderList([
+      RECORDING,
+      { ...RECORDING, sessionId: `cap_${'b'.repeat(24)}`, status: 'failed' },
+    ]);
+
+    expect(markup).toContain('<ul role="list"');
+    expect(markup.match(/<li\b/g)).toHaveLength(2);
   });
 
   it('lists a visible failure state without a link or retry', () => {

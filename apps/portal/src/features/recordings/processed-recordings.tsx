@@ -107,7 +107,7 @@ function RecordingRowContent({ recording }: { recording: ProcessedRecording }) {
 function ProcessedRecordingRow({ recording }: { recording: ProcessedRecording }) {
   if (recording.status === 'failed') {
     return (
-      <li className="rounded-xl border border-dashed border-border bg-card/60 p-4 sm:p-5">
+      <li className="px-3 py-3 sm:px-4">
         <RecordingRowContent recording={recording} />
       </li>
     );
@@ -118,7 +118,7 @@ function ProcessedRecordingRow({ recording }: { recording: ProcessedRecording })
       <Link
         to="/sessions/recordings/$sessionId"
         params={{ sessionId: recording.sessionId }}
-        className="group block h-full rounded-xl border border-border bg-card p-4 shadow-sm transition-colors hover:border-foreground/25 hover:bg-accent/40 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none sm:p-5"
+        className="group block px-3 py-3 transition-colors hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset sm:px-4"
       >
         <RecordingRowContent recording={recording} />
       </Link>
@@ -132,7 +132,7 @@ export function ProcessedRecordingsList({
   recordings: readonly ProcessedRecording[];
 }) {
   return (
-    <ul className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+    <ul role="list" className="divide-y divide-border border-y border-border">
       {recordings.map((recording) => (
         <ProcessedRecordingRow key={recording.sessionId} recording={recording} />
       ))}
@@ -157,17 +157,12 @@ export function ProcessedRecordingsSection({
 }): ReactNode {
   return (
     <section aria-labelledby="processed-recordings-heading" className="space-y-3">
-      <div className="space-y-1">
-        <h2
-          id="processed-recordings-heading"
-          className="font-serif text-xl font-semibold tracking-tight text-foreground"
-        >
-          Processed recordings
-        </h2>
-        <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          Open a recording to review its selected frames and narration.
-        </p>
-      </div>
+      <h2
+        id="processed-recordings-heading"
+        className="font-serif text-xl font-semibold tracking-tight text-foreground"
+      >
+        Processed recordings
+      </h2>
 
       {state.status === 'loading' ? (
         <StatePanel compact loading title="Checking processed recordings…" />

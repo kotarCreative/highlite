@@ -56,7 +56,7 @@ function QueuedRecordingRow({ recording }: { recording: QueuedRecording }) {
   );
 
   return (
-    <li className="rounded-xl border border-dashed border-border bg-card/60 p-4 sm:p-5">
+    <li className="px-3 py-3 sm:px-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Badge variant="outline">
           <Hourglass aria-hidden="true" />
@@ -154,7 +154,7 @@ export function QueuedRecordingsList({
           }
         />
       ) : (
-        <ul className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+        <ul role="list" className="divide-y divide-border border-y border-border">
           {filtered.map((recording) => (
             <QueuedRecordingRow key={recording.sessionId} recording={recording} />
           ))}
@@ -192,17 +192,12 @@ export function QueuedRecordingsSection({
 
   return (
     <section aria-labelledby="queued-recordings-heading" className="space-y-3">
-      <div className="space-y-1">
-        <h2
-          id="queued-recordings-heading"
-          className="font-serif text-xl font-semibold tracking-tight text-foreground"
-        >
-          Queued recordings
-        </h2>
-        <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          Uploaded recordings awaiting processing. There’s no preview or download at this stage.
-        </p>
-      </div>
+      <h2
+        id="queued-recordings-heading"
+        className="font-serif text-xl font-semibold tracking-tight text-foreground"
+      >
+        Queued recordings
+      </h2>
 
       {state.status === 'loading' ? (
         <StatePanel compact loading title="Checking queued recordings…" />

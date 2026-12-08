@@ -1,7 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { CalendarDays, ChevronRight, Globe2, Images, Info, Timer } from 'lucide-react';
 
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   formatDuration,
@@ -19,13 +18,13 @@ function SessionRowLink({ session }: { session: SessionRow }) {
     <Link
       to="/sessions/$sessionId"
       params={{ sessionId: session.sessionId }}
-      className="group block rounded-xl border border-border bg-card p-4 shadow-sm transition-colors hover:border-foreground/25 hover:bg-accent/40 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none sm:p-5"
+      className="group block px-3 py-3 transition-colors hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset sm:px-4"
     >
       <div className="flex items-start gap-3 sm:gap-4">
         <div className="min-w-0 flex-1 space-y-2">
-          <h2 className="min-w-0 font-serif text-lg leading-snug font-semibold break-words text-foreground">
+          <h3 className="min-w-0 font-serif text-lg leading-snug font-semibold break-words text-foreground">
             {sessionDisplayTitle(session)}
-          </h2>
+          </h3>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
@@ -85,11 +84,13 @@ export function SessionList({
         </div>
       ) : null}
 
-      <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+      <ul role="list" className="divide-y divide-border border-y border-border">
         {sessions.map((session, index) => (
-          <SessionRowLink key={`${session.sessionId}:${index}`} session={session} />
+          <li key={`${session.sessionId}:${index}`}>
+            <SessionRowLink session={session} />
+          </li>
         ))}
-      </div>
+      </ul>
     </div>
   );
 }
@@ -97,23 +98,19 @@ export function SessionList({
 export function SessionListSkeleton() {
   return (
     <div
-      className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3"
+      className="divide-y divide-border border-y border-border"
       role="status"
       aria-live="polite"
       aria-busy="true"
     >
       <span className="sr-only">Loading sessions</span>
       {[0, 1, 2].map((index) => (
-        <Card key={index} className="gap-3 py-4 shadow-sm">
-          <CardHeader className="gap-2 px-4 sm:px-5">
-            <Skeleton className="h-5 w-52 max-w-full" />
-            <Skeleton className="h-4 w-40 max-w-full" />
-          </CardHeader>
-          <CardContent className="space-y-2 px-4 sm:px-5">
-            <Skeleton className="h-4 w-full max-w-2xl" />
-            <Skeleton className="h-4 w-48 max-w-full" />
-          </CardContent>
-        </Card>
+        <div key={index} className="space-y-2 px-3 py-3 sm:px-4">
+          <Skeleton className="h-5 w-52 max-w-full" />
+          <Skeleton className="h-4 w-40 max-w-full" />
+          <Skeleton className="h-4 w-full max-w-2xl" />
+          <Skeleton className="h-4 w-48 max-w-full" />
+        </div>
       ))}
     </div>
   );

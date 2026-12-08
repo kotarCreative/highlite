@@ -45,8 +45,14 @@ describe('queued recordings presentation', () => {
 
     expect(markup).toContain('Queued recordings');
     expect(markup).toContain('Awaiting processing');
-    expect(markup).toContain('Uploaded recordings awaiting processing');
-    expect(markup).toContain('no preview or download at this stage');
+    expect(markup).not.toContain('Uploaded recordings awaiting processing');
+  });
+
+  it('renders one list item per queued recording', () => {
+    const markup = renderList([RECORDING, { ...RECORDING, sessionId: 'queued_02' }]);
+
+    expect(markup).toContain('<ul role="list"');
+    expect(markup.match(/<li\b/g)).toHaveLength(2);
   });
 
   it('shows the operator-visible session id, date, and size without a source link', () => {
