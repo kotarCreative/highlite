@@ -75,6 +75,28 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Landing page outcome examples release — 2026-12-11
+
+- **Commit:** `e31b2735751a`. The signed-out landing page now opens with a clearer hero and an
+  annotated key-frame-to-bug-report example, moves the automation examples directly below the
+  hero with a step-by-step guide outcome, separates the live trial into its own section beside
+  the tools call to action, and describes key frames rather than a video walkthrough. The landing
+  trial smoke selector follows the new `See examples` link.
+- **Portal Worker:** `d57e1750-4e76-4dcd-8ee8-52a16a722d77` at 100%, message
+  `portal e31b2735751a`. Rollback version: `374dd6ba-d579-4373-9741-8ec5a89cf0b7`. No settings,
+  secrets, Convex, processor, executor, relay, or tunnel changes.
+- **Toolchain note:** the build used the cached rustup toolchain at
+  `~/.cache/highlite/wasm-toolchain/rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu` because
+  the system Arch Rust has no `wasm32-unknown-unknown` std. The packaged compiler was a real
+  wasm build, not a JS-only fallback.
+- **Verification:** root `pnpm check` and the production dry run passed. Live `/` redirected to
+  `/sessions` with 307; the rendered signed-out page showed
+  "Show it once. Automate the follow-up." and the "See examples" link. `/embed/v2.js` returned
+  200 with SHA-256
+  `1d7ab8ca458e30d0b4607c35d25c0cc42f9b9caba7983290f2e887844ebace59` (unchanged); the rebuilt
+  `/embed/compiler-v2.wasm` returned 200 with SHA-256
+  `bb972ad64713597772afbdc8f6f860874df0b13f7f00dc82c260db3fb6fd89d9`.
+
 ## Sessions list release — 2026-12-08
 
 - **Commit:** `7eecf8f2f401`. Sessions now shows one full-width row per item instead of cards.
