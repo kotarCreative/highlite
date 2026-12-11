@@ -75,6 +75,23 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Landing animation release — 2026-12-11
+
+- **Commit:** `2a904e55bda4`. The hero example now draws the annotation and arrow, reveals the
+  narration, and slides in the generated bug report; a Replay button restarts the sequence, and
+  switching automation examples animates the new outcome. All motion is disabled under
+  `prefers-reduced-motion`.
+- **Portal Worker:** `80e76a9a-c72b-4f0e-ad52-26d59a684cc1` at 100%, message
+  `portal 2a904e55bda4`. Rollback version: `d57e1750-4e76-4dcd-8ee8-52a16a722d77`. No settings,
+  secrets, Convex, processor, executor, relay, or tunnel changes.
+- **Verification:** root `pnpm check` and the production dry run passed. Live `/sessions` rendered
+  the new hero and a working Replay button; clicking it restarted all five figure CSS animations,
+  which completed with the annotation, arrow, quote, and bug report visible. `/embed/v2.js`
+  returned 200 unchanged (SHA-256
+  `1d7ab8ca458e30d0b4607c35d25c0cc42f9b9caba7983290f2e887844ebace59`); the rebuilt
+  `/embed/compiler-v2.wasm` matched the previous release SHA-256
+  `bb972ad64713597772afbdc8f6f860874df0b13f7f00dc82c260db3fb6fd89d9`.
+
 ## Landing page outcome examples release — 2026-12-11
 
 - **Commit:** `e31b2735751a`. The signed-out landing page now opens with a clearer hero and an
