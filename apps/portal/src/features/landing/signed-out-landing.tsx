@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { ArrowDown, ArrowRight } from 'lucide-react';
+import { ArrowDown, ArrowRight, RotateCcw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { BrandWordmark } from '@/features/portal/brand';
@@ -107,10 +107,37 @@ export function SignedOutLanding() {
 }
 
 function BugReportExample() {
+  const demo = useInView<HTMLElement>();
+
+  function replay() {
+    for (const animation of demo.ref.current?.getAnimations({ subtree: true }) ?? []) {
+      if (animation instanceof CSSAnimation) {
+        animation.currentTime = 0;
+        animation.play();
+      }
+    }
+  }
+
   return (
-    <figure className="mx-auto w-full max-w-lg px-2 text-sm">
+    <figure
+      ref={demo.ref}
+      data-in-view={demo.inView}
+      className="landing-demo mx-auto w-full max-w-lg px-2 text-sm"
+    >
       <div className="-rotate-2 rounded-xl border bg-card p-5 text-card-foreground shadow-lg sm:mr-12 sm:p-6">
-        <p className="landing-kicker text-muted-foreground">Sample key frame / Checkout</p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="landing-kicker text-muted-foreground">Sample key frame / Checkout</p>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="motion-reduce:hidden"
+            onClick={replay}
+            aria-label="Replay bug report example"
+          >
+            <RotateCcw aria-hidden="true" /> Replay
+          </Button>
+        </div>
         <dl className="my-4 space-y-2 rounded-lg bg-muted p-5 tabular-nums">
           <div className="flex justify-between">
             <dt>Subtotal</dt>
@@ -130,7 +157,11 @@ function BugReportExample() {
                 className="absolute top-1/2 left-1/2 w-22 -translate-1/2 -rotate-6 fill-none stroke-highlight-orange"
                 strokeWidth="4"
               >
-                <path d="M80 6C32 -3 0 11 4 27S102 51 96 20Q92 2 34 6" />
+                <path
+                  pathLength="1"
+                  strokeLinecap="round"
+                  d="M80 6C32 -3 0 11 4 27S102 51 96 20Q92 2 34 6"
+                />
               </svg>
             </dd>
           </div>
@@ -139,7 +170,7 @@ function BugReportExample() {
           “I applied SAVE20, but the total is still $80.”
         </blockquote>
       </div>
-      <figcaption className="relative mt-4 ml-5 rotate-2 rounded-xl border bg-card p-5 text-card-foreground shadow-xl sm:ml-20 sm:p-6">
+      <figcaption className="relative mt-4 ml-5 rotate-2 sm:ml-20">
         <svg
           aria-hidden="true"
           viewBox="0 0 80 80"
@@ -147,21 +178,24 @@ function BugReportExample() {
           strokeWidth="3"
           strokeLinecap="round"
         >
-          <path d="M7 6Q12 68 71 58M54 44L72 58L56 73" />
+          <path pathLength="1" d="M7 6Q12 68 71 58" />
+          <path pathLength="1" d="M54 44L72 58L56 73" />
         </svg>
-        <span className="landing-kicker bg-highlight px-1 text-highlight-foreground">
-          Example bug report
-        </span>
-        <p className="mt-3 text-lg font-semibold tracking-tight">
-          Discount doesn’t update the total
-        </p>
-        <ol className="my-2 list-inside list-decimal text-muted-foreground">
-          <li>Add an $80 item to the cart.</li>
-          <li>Apply SAVE20 at checkout.</li>
-        </ol>
-        <p>
-          <strong>Expected:</strong> $60 · <strong>Actual:</strong> $80
-        </p>
+        <div className="rounded-xl border bg-card p-5 text-card-foreground shadow-xl sm:p-6">
+          <span className="landing-kicker bg-highlight px-1 text-highlight-foreground">
+            Example bug report
+          </span>
+          <p className="mt-3 text-lg font-semibold tracking-tight">
+            Discount doesn’t update the total
+          </p>
+          <ol className="my-2 list-inside list-decimal text-muted-foreground">
+            <li>Add an $80 item to the cart.</li>
+            <li>Apply SAVE20 at checkout.</li>
+          </ol>
+          <p>
+            <strong>Expected:</strong> $60 · <strong>Actual:</strong> $80
+          </p>
+        </div>
       </figcaption>
     </figure>
   );

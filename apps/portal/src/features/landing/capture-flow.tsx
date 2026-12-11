@@ -105,11 +105,13 @@ export function CaptureFlow() {
             aria-atomic="true"
             className="mt-5 min-h-64 rounded-xl border border-current/20 bg-white/5 p-6"
           >
-            <p className="landing-kicker opacity-75">Instruction</p>
-            <p className="mt-2 font-serif text-xl">{example.instruction}</p>
-            <p className="landing-kicker mt-5 text-highlight">Example output</p>
-            <h3 className="mt-2 text-lg font-semibold">{example.title}</h3>
-            <div className="mt-1 text-sm leading-6 opacity-80">{example.result}</div>
+            <div key={example.label} className="landing-outcome">
+              <p className="landing-kicker opacity-75">Instruction</p>
+              <p className="mt-2 font-serif text-xl">{example.instruction}</p>
+              <p className="landing-kicker mt-5 text-highlight">Example output</p>
+              <h3 className="mt-2 text-lg font-semibold">{example.title}</h3>
+              <div className="mt-1 text-sm leading-6 opacity-80">{example.result}</div>
+            </div>
           </div>
         </div>
       </div>
