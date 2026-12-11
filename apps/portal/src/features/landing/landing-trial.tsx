@@ -156,8 +156,12 @@ export function LandingTrial({ trialEndpoint }: { trialEndpoint?: string | undef
         : null;
 
   return (
-    <section id="landing-trial" aria-labelledby="landing-trial-title" className="min-w-0">
-      <p className="landing-kicker text-muted-foreground">01 / Live trial</p>
+    <section
+      id="landing-trial"
+      aria-labelledby="landing-trial-title"
+      className="min-w-0 scroll-mt-8"
+    >
+      <p className="landing-kicker text-muted-foreground">02 / Live trial</p>
       <h2
         ref={titleRef}
         tabIndex={-1}
@@ -168,7 +172,7 @@ export function LandingTrial({ trialEndpoint }: { trialEndpoint?: string | undef
       </h2>
       <p className="mt-3 max-w-sm text-sm leading-6 text-muted-foreground">
         Record this page, mark up what matters, then choose <strong>Stop &amp; process</strong> to
-        see your frames and transcript. No account needed.
+        review selected key frames and a transcript of any narration. No account needed.
       </p>
 
       {setupMessage ? (

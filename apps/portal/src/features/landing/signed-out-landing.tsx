@@ -25,32 +25,40 @@ export function SignedOutLanding() {
 
       <main>
         <div className="landing-hero border-b">
-          <div className="landing-shell grid items-center gap-11 py-14 sm:py-19 lg:grid-cols-[1fr_1.04fr] lg:gap-14 lg:py-24">
+          <div className="landing-shell grid items-center gap-11 py-12 lg:grid-cols-2 lg:gap-14 lg:py-16">
             <section ref={hero.ref} data-in-view={hero.inView} aria-labelledby="landing-title">
               <p className="landing-kicker text-muted-foreground">
-                Annotated recordings &amp; custom automations
+                Screen capture &amp; custom automations
               </p>
               <h1
                 id="landing-title"
-                className="mt-5 max-w-[12ch] font-serif text-[clamp(2.75rem,6vw,5.25rem)] leading-[0.99] tracking-[-0.055em]"
+                className="mt-5 font-serif text-[clamp(2rem,8.6vw,4.5rem)] leading-[1.04] tracking-[-0.055em] lg:text-[min(4.55vw,4rem)]"
               >
-                Show it once.{' '}
-                <span className="landing-swipe inline-block italic">Put it to work.</span>
+                Show it once.
+                <br />
+                <em>
+                  Automate <span className="landing-swipe inline-block">the follow-up.</span>
+                </em>
               </h1>
               <p className="mt-5 max-w-md text-base leading-7 text-muted-foreground sm:text-lg">
-                Record a walkthrough and point out what matters. Your automation can turn a
-                suggestion into a feature request, write steps to reproduce an issue, or check
-                whether a recording backs up a bug report.
+                Highlight what matters on screen. Highlite captures key frames and your narration.
+                Your automations can turn those details into step-by-step guides, bug reports, or
+                feature requests.
               </p>
               <div className="mt-7 flex flex-wrap items-center gap-3">
                 <Button asChild size="lg" variant="highlight">
                   <a href="#how-it-works">
-                    Explore automations <ArrowDown aria-hidden="true" />
+                    See examples <ArrowDown aria-hidden="true" />
+                  </a>
+                </Button>
+                <Button asChild size="lg" variant="ghost">
+                  <a href="#landing-trial">
+                    Try Highlite <ArrowRight aria-hidden="true" />
                   </a>
                 </Button>
               </div>
             </section>
-            <LandingTrial />
+            <BugReportExample />
           </div>
         </div>
 
@@ -60,18 +68,18 @@ export function SignedOutLanding() {
           ref={footer.ref}
           data-in-view={footer.inView}
           aria-labelledby="landing-cta"
-          className="landing-shell py-14 sm:py-18"
+          className="landing-shell grid gap-10 py-14 sm:py-18 lg:grid-cols-2 lg:gap-16"
         >
-          <div className="flex flex-wrap items-end justify-between gap-6">
+          <LandingTrial />
+          <div className="flex flex-col items-start gap-6 border-t pt-10 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-12">
             <div>
               <p className="landing-kicker text-muted-foreground">03 / Bring your tools</p>
               <h2 id="landing-cta" className="mt-2 font-serif text-3xl tracking-tight sm:text-4xl">
-                Give your agent <span className="landing-swipe">tools to act.</span>
+                Connect <span className="landing-swipe">your tools.</span>
               </h2>
               <p className="mt-3 max-w-xl text-sm leading-6 text-muted-foreground">
-                Connect the tools your team uses through MCP, then describe the follow-up you want.
-                File bugs in your tracker, send feedback to your product backlog, or publish a
-                walkthrough in your team wiki.
+                Send bug reports to your tracker or publish a guide in your team wiki. Connect your
+                tools through MCP and review each automation before enabling it.
               </p>
             </div>
             <Button asChild size="lg" variant="highlight">
@@ -95,5 +103,66 @@ export function SignedOutLanding() {
         </div>
       </footer>
     </MarkerPaper>
+  );
+}
+
+function BugReportExample() {
+  return (
+    <figure className="mx-auto w-full max-w-lg px-2 text-sm">
+      <div className="-rotate-2 rounded-xl border bg-card p-5 text-card-foreground shadow-lg sm:mr-12 sm:p-6">
+        <p className="landing-kicker text-muted-foreground">Sample key frame / Checkout</p>
+        <dl className="my-4 space-y-2 rounded-lg bg-muted p-5 tabular-nums">
+          <div className="flex justify-between">
+            <dt>Subtotal</dt>
+            <dd>$80.00</dd>
+          </div>
+          <div className="flex justify-between">
+            <dt>Discount · SAVE20</dt>
+            <dd>−$20.00</dd>
+          </div>
+          <div className="flex justify-between border-t border-dashed pt-3 font-semibold">
+            <dt>Total</dt>
+            <dd className="relative">
+              $80.00
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 100 46"
+                className="absolute top-1/2 left-1/2 w-22 -translate-1/2 -rotate-6 fill-none stroke-highlight-orange"
+                strokeWidth="4"
+              >
+                <path d="M80 6C32 -3 0 11 4 27S102 51 96 20Q92 2 34 6" />
+              </svg>
+            </dd>
+          </div>
+        </dl>
+        <blockquote className="font-serif text-lg italic">
+          “I applied SAVE20, but the total is still $80.”
+        </blockquote>
+      </div>
+      <figcaption className="relative mt-4 ml-5 rotate-2 rounded-xl border bg-card p-5 text-card-foreground shadow-xl sm:ml-20 sm:p-6">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 80 80"
+          className="absolute top-0 -left-20 hidden w-18 fill-none stroke-foreground sm:block"
+          strokeWidth="3"
+          strokeLinecap="round"
+        >
+          <path d="M7 6Q12 68 71 58M54 44L72 58L56 73" />
+        </svg>
+        <span className="landing-kicker bg-highlight px-1 text-highlight-foreground">
+          Example bug report
+        </span>
+        <p className="mt-3 text-lg font-semibold tracking-tight">
+          Discount doesn’t update the total
+        </p>
+        <ol className="my-2 list-inside list-decimal text-muted-foreground">
+          <li>Add an $80 item to the cart.</li>
+          <li>Apply SAVE20 at checkout.</li>
+        </ol>
+        <p>
+          <strong>Expected:</strong> $60 · <strong>Actual:</strong> $80
+        </p>
+      </figcaption>
+    </figure>
   );
 }

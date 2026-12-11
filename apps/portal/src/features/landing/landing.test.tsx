@@ -35,7 +35,7 @@ describe('public landing page', () => {
   it('offers different instructions for the same recording', () => {
     const html = renderToStaticMarkup(createElement(CaptureFlow));
     expect(html).toContain('Schedule a weekly report email');
-    expect(html).toContain('Walkthrough');
+    expect(html).toContain('Step-by-step guide');
     expect(html).toContain('Validate a report');
   });
 

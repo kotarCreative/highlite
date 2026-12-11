@@ -615,7 +615,7 @@ try {
   assert.ok(inkPixels > 0, 'The circle annotation must paint on the rendered overlay.');
   await page.keyboard.press('Escape');
 
-  const landingAction = page.getByRole('link', { name: 'Explore automations' });
+  const landingAction = page.getByRole('link', { name: 'See examples' });
   await landingAction.waitFor({ state: 'visible' });
   await landingAction.click();
   await page.waitForTimeout(500);
