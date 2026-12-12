@@ -90,6 +90,19 @@ function queuedResponse(sessionId = 'queued-session'): Response {
   });
 }
 
+/** A Blob whose read runs `onRead` before returning bytes during ZIP generation. */
+function gatedBlob(onRead: () => Promise<void> | void): Blob {
+  const blob = new Blob(['gate']);
+  Object.defineProperty(blob, 'arrayBuffer', {
+    configurable: true,
+    value: async () => {
+      await onRead();
+      return new ArrayBuffer(0);
+    },
+  });
+  return blob;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -460,6 +473,26 @@ describe('SDK raw capture upload', () => {
           signal: abort.signal,
         }),
       ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await controller.destroy();
+    }
+  });
+
+  it('does not send a raw capture released while its ZIP is being built', async () => {
+    stubSdkBrowser();
+    const fetchMock = vi.fn(async () => queuedResponse());
+    vi.stubGlobal('fetch', fetchMock);
+    const { controller } = await captureWithVideo();
+
+    try {
+      await expect(
+        controller.uploadRaw({
+          endpoint: uploadEndpoint,
+          token: uploadToken,
+          extraFiles: { 'gate.bin': gatedBlob(() => controller.discard()) },
+        }),
+      ).rejects.toMatchObject({ code: 'released', retryable: false });
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       await controller.destroy();

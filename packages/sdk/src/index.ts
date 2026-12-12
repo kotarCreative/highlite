@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import {
   SessionTimeline,
   buildSummary,
@@ -16,13 +15,16 @@ import {
   ANNOTATION_FADE_DURATION_MS,
   ANNOTATION_LINE_WIDTH,
 } from './annotation';
+import { createBundleArchive } from './capture-archive';
+import { videoCaptureLimitMessage } from './capture-budget';
 import {
-  RAW_CAPTURE_UPLOAD_MAX_BYTES,
-  captureArchiveEntries,
-  estimateRawCaptureEntries,
-  videoCaptureLimitMessage,
-  type CaptureArchiveEntry,
-} from './capture-budget';
+  CaptureDelivery,
+  type HighliteUploadOptions,
+  type RawCaptureUploadOptions,
+  type RawCaptureUploadResult,
+  type RelayOptions,
+  type RelayUploadResult,
+} from './capture-delivery';
 import { describeEnvironment } from './environment';
 import {
   accessibleLabel,
@@ -38,8 +40,11 @@ import {
   type FieldClassification,
 } from './form';
 import { DisplayMediaFrameProvider, type ContinuousVideoProvider } from './frame-provider';
+import { safeMessage } from './guards';
+import { createId } from './ids';
 import { InteractionRecorder, type CoalescedTextEdit } from './interaction-recorder';
 import { MetadataWriter } from './metadata';
+import { CaptureLifecycle } from './session-lifecycle';
 import {
   CaptureToolbar,
   type LauncherFeedback,
@@ -47,11 +52,24 @@ import {
   type PermissionRequest,
   type ToolbarUiCopy,
 } from './toolbar';
-import { performUpload } from './upload-transport';
 
 export { MetadataValidationError, decodeMetadataValue } from './metadata';
 export type { ContinuousVideoProvider } from './frame-provider';
 export type { LauncherFeedback, ToolbarUiCopy } from './toolbar';
+export {
+  RAW_CAPTURE_SESSION_METADATA_HEADER,
+  RAW_CAPTURE_SESSION_METADATA_MAX_LENGTH,
+  RAW_CAPTURE_UPLOAD_TIMEOUT_MS,
+  RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER,
+  RAW_CAPTURE_WORKFLOW_DISCLOSURE_MAX_LENGTH,
+  RawCaptureUploadError,
+  type HighliteUploadOptions,
+  type RawCaptureUploadErrorCode,
+  type RawCaptureUploadOptions,
+  type RawCaptureUploadResult,
+  type RelayOptions,
+  type RelayUploadResult,
+} from './capture-delivery';
 export {
   RAW_CAPTURE_UPLOAD_MAX_BYTES,
   RAW_CAPTURE_UPLOAD_WARNING_BYTES,
@@ -120,115 +138,6 @@ export interface HighliteOptions {
   processor?: Processor;
   clock?: MonotonicClock;
   onComplete?: (bundle: HighliteBundle) => void | Promise<void>;
-}
-
-export interface RelayOptions {
-  /** Full URL of the relay ingest endpoint, for example https://relay.example.com/v1/sessions. */
-  endpoint: string;
-  /** Bearer token. Treat this as a browser-visible ingest capability. */
-  token?: string;
-  /** Upload automatically after a session stops. Defaults to true when relay is configured. */
-  autoUpload?: boolean;
-  /** Abort an upload after this many milliseconds. Defaults to 120000. */
-  timeoutMs?: number;
-}
-
-export interface RelayUploadResult {
-  sessionId: string;
-  status: string;
-  statusUrl?: string;
-  bundleUrl?: string;
-  summary?: string;
-}
-
-/** A small-link upload must not hold the finish control open forever. */
-export const RAW_CAPTURE_UPLOAD_TIMEOUT_MS = 120_000;
-/** Header chosen by the portal embed for its bounded, opaque session labels. */
-export const RAW_CAPTURE_SESSION_METADATA_HEADER = 'X-Highlite-Session-Metadata';
-/** The pre-encoded header value must fit a narrow request header. */
-export const RAW_CAPTURE_SESSION_METADATA_MAX_LENGTH = 2_048;
-/**
- * Versioned marker the portal embed sends after it displays the pre-recording
- * workflow disclosure. The SDK only transports it; it grants nothing.
- */
-export const RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER = 'X-Highlite-Workflow-Disclosure';
-/** A small decimal version literal, not free-form text. */
-export const RAW_CAPTURE_WORKFLOW_DISCLOSURE_MAX_LENGTH = 8;
-
-export interface RawCaptureUploadOptions {
-  /** Exact, operator-configured `/api/capture-upload` URL. */
-  endpoint: string;
-  /** Browser-visible ingest-only bearer token. */
-  token: string;
-  /** Root-level files for this attempt only, when the caller supplies any. */
-  extraFiles?: Readonly<Record<string, Blob>>;
-  /**
-   * Opaque, pre-encoded base64url session-label header. The portal snapshots
-   * the host's labels once at a deliberate stop and reuses this exact value on
-   * retry. The SDK validates only the transport shape; portal policy owns the
-   * label bounds.
-   */
-  sessionMetadataHeader?: string;
-  /**
-   * Versioned pre-recording workflow disclosure marker. The caller owns the
-   * wording and its display; the SDK validates only the small decimal version
-   * shape and forwards it as `X-Highlite-Workflow-Disclosure`. The marker is a
-   * consent record, never permission or a credential.
-   */
-  workflowDisclosureHeader?: string;
-  /** Abort this attempt. A retry reuses the same per-capture upload identifier. */
-  signal?: AbortSignal;
-}
-
-export interface RawCaptureUploadResult {
-  sessionId: string;
-  status: 'queued';
-}
-
-export type RawCaptureUploadErrorCode =
-  | 'not_configured'
-  | 'invalid_header'
-  | 'invalid_signal'
-  | 'no_capture'
-  | 'aborted'
-  | 'released'
-  | 'oversized'
-  | 'http'
-  | 'invalid_response'
-  | 'network';
-
-/**
- * A known raw-upload failure with a stable code and an explicit retry hint.
- * `retryable` is advice for a visible manual retry only; the SDK never retries
- * on its own. The per-capture upload id is preserved across safe retries.
- */
-export class RawCaptureUploadError extends Error {
-  readonly code: RawCaptureUploadErrorCode;
-  readonly retryable: boolean;
-
-  constructor(code: RawCaptureUploadErrorCode, message: string, retryable = false) {
-    super(message);
-    this.name = 'RawCaptureUploadError';
-    this.code = code;
-    this.retryable = retryable;
-  }
-}
-
-export interface HighliteUploadOptions {
-  /**
-   * Root-level files to add to this upload only. Uses the same name and collision
-   * rules as `export()`: plain file names at the archive root, no case-insensitive
-   * collision with each other, the SDK-generated entries, or any bundle file or
-   * directory. Extra files stay out of the bundle, capture manifest, summary, and
-   * every other export or upload.
-   */
-  extraFiles?: Readonly<Record<string, Blob>>;
-  /**
-   * Abort this upload. Aborting before the archive is built, after it is built
-   * but before the request starts, or while the request is in flight rejects the
-   * upload and prevents an unsent capture from being delivered.
-   */
-  signal?: AbortSignal;
 }
 
 export interface HighliteExportOptions {
@@ -326,14 +235,6 @@ export interface HighliteController {
   destroy(): Promise<void>;
 }
 
-type CaptureState =
-  | 'idle'
-  | 'starting'
-  | 'recording'
-  | 'processing'
-  | 'stopped'
-  | 'cancelled'
-  | 'destroyed';
 type MicrophoneState = 'active' | 'denied' | 'disabled';
 
 interface PermissionStep extends Omit<PermissionRequest, 'step' | 'total'> {
@@ -398,143 +299,6 @@ interface DeferredClick {
   y: number;
 }
 
-function createId(): string {
-  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
-  return `hl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-/** A stable UUID used as the idempotency key for one deliberate raw upload. */
-function createUploadId(): string {
-  const crypto = globalThis.crypto;
-  if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
-  const bytes = new Uint8Array(16);
-  if (typeof crypto?.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
-  }
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-function safeMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'An unknown Highlite error occurred.';
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-/** Structural check so a signal created in another realm is still accepted. */
-function isAbortSignal(value: unknown): value is AbortSignal {
-  return (
-    isRecord(value) &&
-    typeof value.aborted === 'boolean' &&
-    typeof value.addEventListener === 'function' &&
-    typeof value.removeEventListener === 'function'
-  );
-}
-
-function abortError(message: string): Error {
-  const error = new Error(message);
-  error.name = 'AbortError';
-  return error;
-}
-
-function rawUploadAbortError(message: string): RawCaptureUploadError {
-  const error = new RawCaptureUploadError('aborted', message, false);
-  error.name = 'AbortError';
-  return error;
-}
-
-function isAbortError(error: unknown): boolean {
-  return isRecord(error) && error.name === 'AbortError';
-}
-
-/** HTTP failures are retryable only when repeating the idempotent request can help. */
-function isRetryableHttpStatus(status: number): boolean {
-  return status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
-}
-
-const SDK_ARCHIVE_PATHS = [
-  'manifest.json',
-  'summary.md',
-  'web/interactions.json',
-  'web/targets.json',
-  'web/annotations.json',
-] as const;
-
-function validateExtraFileName(name: string): void {
-  if (name.length === 0) {
-    throw new TypeError('Extra file names must not be empty.');
-  }
-  if (name === '.' || name === '..') {
-    throw new TypeError(`Extra file name "${name}" is not a file name.`);
-  }
-  if (name.trim() !== name) {
-    throw new TypeError('Extra file names must not start or end with whitespace.');
-  }
-  if (name.includes('/') || name.includes('\\')) {
-    throw new TypeError(`Extra file name "${name}" must be a plain file name at the archive root.`);
-  }
-  for (const character of name) {
-    const code = character.codePointAt(0)!;
-    if (code <= 0x1f || code === 0x7f) {
-      throw new TypeError('Extra file names must not contain control characters.');
-    }
-  }
-}
-
-/**
- * Every generated entry, bundle file, and bundle directory that an extra root-level
- * file could overwrite. Paths are compared case-insensitively to match common ZIP
- * readers and to prevent names from differing only by case.
- */
-function archiveEntryConflicts(bundle: HighliteBundle): Set<string> {
-  const conflicts = new Set<string>();
-  for (const path of [...SDK_ARCHIVE_PATHS, ...Object.keys(bundle.files)]) {
-    const segments = path.split(/[\\/]+/).filter(Boolean);
-    for (let index = 1; index <= segments.length; index += 1) {
-      conflicts.add(segments.slice(0, index).join('/').toLowerCase());
-    }
-  }
-  return conflicts;
-}
-
-function collectExtraFiles(
-  bundle: HighliteBundle,
-  extraFiles: Readonly<Record<string, Blob>> | undefined,
-): Array<readonly [string, Blob]> {
-  if (extraFiles === undefined) return [];
-  if (!isRecord(extraFiles) || Array.isArray(extraFiles)) {
-    throw new TypeError('extraFiles must be a record of file names to Blobs.');
-  }
-
-  const conflicts = archiveEntryConflicts(bundle);
-  const names = new Set<string>();
-  const entries: Array<readonly [string, Blob]> = [];
-  for (const [name, blob] of Object.entries(extraFiles)) {
-    validateExtraFileName(name);
-    const key = name.toLowerCase();
-    if (names.has(key)) {
-      throw new Error(`Extra file name "${name}" is duplicated.`);
-    }
-    if (conflicts.has(key)) {
-      throw new Error(`Extra file name "${name}" conflicts with an existing archive entry.`);
-    }
-    if (typeof Blob === 'undefined' || !(blob instanceof Blob)) {
-      throw new TypeError(`Extra file "${name}" must be a Blob.`);
-    }
-    names.add(key);
-    entries.push([name, blob]);
-  }
-  return entries;
-}
-
 function textExcerpt(value: string | null | undefined): string | undefined {
   const text = value?.replace(/\s+/g, ' ').trim();
   if (!text) return undefined;
@@ -569,9 +333,8 @@ function extensionForMime(mimeType: string, fallback: string): string {
 }
 
 class Highlite implements HighliteController {
-  /** The constructor ID belongs to the first capture attempt. */
-  #sessionId = createId();
-  #captureAttempted = false;
+  readonly #lifecycle = new CaptureLifecycle();
+  readonly #delivery: CaptureDelivery;
   readonly #options: HighliteOptions;
   readonly #captureOptions: NonNullable<HighliteOptions['capture']>;
   readonly #privacyOptions: NonNullable<HighliteOptions['privacy']>;
@@ -590,7 +353,7 @@ class Highlite implements HighliteController {
   readonly #interactions = new InteractionRecorder<HTMLFormElement, DeferredClick>({
     recordClick: (click) => this.#recordClickAction(click.target, click.button, click.x, click.y),
     recordTextEdit: (edit: CoalescedTextEdit) => this.#recordTextEdit(edit),
-    isRecording: () => this.#state === 'recording',
+    isRecording: () => this.#lifecycle.state === 'recording',
   });
   readonly #formFields = new Map<string, FieldClassification>();
   readonly #metadata = new MetadataWriter();
@@ -599,8 +362,6 @@ class Highlite implements HighliteController {
   #toolbar: CaptureToolbar | undefined;
   readonly #interactionCleanups: Array<() => void> = [];
   #timeline: SessionTimeline | undefined;
-  #state: CaptureState = 'idle';
-  #sessionToken = 0;
   #microphoneState: MicrophoneState = 'disabled';
   #audioStream: MediaStream | undefined;
   #recorder: MediaRecorder | undefined;
@@ -608,9 +369,7 @@ class Highlite implements HighliteController {
   #audioOffsetMs: number | undefined;
   #videoBlob: Blob | undefined;
   #videoOffsetMs: number | undefined;
-  #rawUploadId: string | undefined;
   #bundle: HighliteBundle | undefined;
-  #discardAfterStop = false;
   #startPromise: Promise<void> | undefined;
   #interactionAttached = false;
   #scrollTimer: number | undefined;
@@ -625,6 +384,12 @@ class Highlite implements HighliteController {
 
   constructor(options: HighliteOptions) {
     this.#options = options;
+    this.#delivery = new CaptureDelivery({
+      currentRelay: () => this.#options.relay,
+      currentBundle: () => this.#bundle,
+      currentToken: () => this.#lifecycle.token,
+      isCurrent: (token) => this.#lifecycle.isCurrent(token),
+    });
     this.#captureOptions = options.capture ?? {};
     this.#privacyOptions = options.privacy ?? {};
     this.#frameProvider =
@@ -659,18 +424,11 @@ class Highlite implements HighliteController {
       });
     }
 
-    queueMicrotask(() => this.#emit('ready', { sessionId: this.#sessionId }));
+    queueMicrotask(() => this.#emit('ready', { sessionId: this.#lifecycle.sessionId }));
   }
 
   async start(): Promise<void> {
-    if (
-      this.#state === 'starting' ||
-      this.#state === 'recording' ||
-      this.#state === 'processing' ||
-      this.#state === 'destroyed'
-    ) {
-      throw new Error('This Highlite controller is already running a session.');
-    }
+    this.#lifecycle.assertStartAllowed();
     if (this.#isDisabledRoute(location.pathname)) {
       throw new Error('Highlite is disabled on this route.');
     }
@@ -680,10 +438,8 @@ class Highlite implements HighliteController {
     // A stopped capture keeps its ID so retries of that capture stay the same
     // session. Every later record attempt needs a fresh ID, even after discard()
     // returned the controller to idle, because the relay dedupes by session ID.
-    if (this.#state !== 'idle' || this.#captureAttempted) this.#sessionId = createId();
-    this.#captureAttempted = true;
     this.#resetSession();
-    this.#state = 'starting';
+    this.#lifecycle.beginAttempt();
     this.#timeline = new SessionTimeline(
       this.#options.clock ? { clock: this.#options.clock } : undefined,
     );
@@ -704,7 +460,6 @@ class Highlite implements HighliteController {
   /** Drop every per-session buffer so a later start() begins with a clean bundle. */
   #resetSession(): void {
     this.#removeInteractionListeners();
-    this.#sessionToken += 1;
     this.#timeline = undefined;
     this.#microphoneState = 'disabled';
     this.#audioStream = undefined;
@@ -713,7 +468,7 @@ class Highlite implements HighliteController {
     this.#audioOffsetMs = undefined;
     this.#videoBlob = undefined;
     this.#videoOffsetMs = undefined;
-    this.#rawUploadId = undefined;
+    this.#delivery.reset();
     this.#bundle = undefined;
     this.#startPromise = undefined;
     this.#lastTargetId = undefined;
@@ -740,8 +495,8 @@ class Highlite implements HighliteController {
   }
 
   async stop(options: HighliteStopOptions = {}): Promise<HighliteBundle> {
-    if (this.#state === 'starting' && this.#startPromise) await this.#startPromise;
-    if (this.#state !== 'recording' || !this.#timeline) {
+    if (this.#lifecycle.state === 'starting' && this.#startPromise) await this.#startPromise;
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) {
       throw new Error('There is no active Highlite session to stop.');
     }
     // Only the visible finish control passes `deliberate`. Any other caller is a
@@ -753,7 +508,7 @@ class Highlite implements HighliteController {
     this.#flushPendingSubmitClicks();
     this.#flushTextEdit();
     const durationMs = this.#timeline.now();
-    this.#state = 'processing';
+    this.#lifecycle.beginProcessing();
     this.#removeInteractionListeners();
     this.#toolbar?.setProcessing();
 
@@ -765,7 +520,7 @@ class Highlite implements HighliteController {
     await this.#stopFrameProvider();
     this.#finalizeKeyframes(durationMs);
     this.#emit('recording-stopped', { durationMs, deliberate });
-    this.#emit('processing-started', { sessionId: this.#sessionId, deliberate });
+    this.#emit('processing-started', { sessionId: this.#lifecycle.sessionId, deliberate });
 
     const artifacts: HighliteManifest['artifacts'] = {};
     if (this.#audioBlob) {
@@ -781,7 +536,7 @@ class Highlite implements HighliteController {
 
     const manifest: HighliteManifest = {
       schemaVersion: '0.1.0',
-      sessionId: this.#sessionId,
+      sessionId: this.#lifecycle.sessionId,
       createdAt: this.#createdAt,
       page: this.#initialPage ?? { initialUrl: this.#safeUrl(location.href), title: '' },
       viewport: this.#initialViewport ?? {
@@ -832,13 +587,12 @@ class Highlite implements HighliteController {
     }
 
     this.#bundle = bundle;
-    this.#state = 'stopped';
+    this.#lifecycle.markStopped();
     this.#toolbar?.setComplete();
 
     // A discard requested while processing must win over the late completion,
     // before a review UI or caller can surface the bundle.
-    if (this.#discardAfterStop) {
-      this.#discardAfterStop = false;
+    if (this.#lifecycle.takeDiscardAfterProcessing()) {
       this.#releaseStoppedCapture();
       return bundle;
     }
@@ -866,20 +620,16 @@ class Highlite implements HighliteController {
   }
 
   async cancel(): Promise<void> {
-    if (this.#state === 'cancelled' || this.#state === 'destroyed' || this.#state === 'stopped')
-      return;
-    if (this.#state === 'processing')
-      throw new Error('Processing has started; the Highlite session can no longer be cancelled.');
-    const wasStarting = this.#state === 'starting';
-    this.#state = 'cancelled';
+    const transition = this.#lifecycle.cancel();
+    if (!transition.cancelled) return;
     this.#removeInteractionListeners();
-    if (!wasStarting && this.#startPromise) await this.#startPromise;
+    if (!transition.wasStarting && this.#startPromise) await this.#startPromise;
     await this.#stopRecorderAndDiscard();
     await this.#stopFrameProvider();
     this.#audioChunks.length = 0;
     for (const path of Object.keys(this.#files)) delete this.#files[path];
     this.#toolbar?.setCancelled();
-    this.#emit('cancelled', { sessionId: this.#sessionId });
+    this.#emit('cancelled', { sessionId: this.#lifecycle.sessionId });
   }
 
   async mark(label = 'Marked moment'): Promise<void> {
@@ -955,13 +705,13 @@ class Highlite implements HighliteController {
 
   async export(options: HighliteExportOptions = {}): Promise<Blob> {
     if (!this.#bundle) throw new Error('Stop Highlite before exporting its bundle.');
-    const archive = await this.#createArchive(this.#bundle, options.extraFiles);
+    const archive = await createBundleArchive(this.#bundle, options.extraFiles);
 
     if (options.download !== false) {
       const url = URL.createObjectURL(archive);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `highlite-session-${this.#sessionId}.zip`;
+      link.download = `highlite-session-${this.#lifecycle.sessionId}.zip`;
       link.hidden = true;
       document.body.append(link);
       link.click();
@@ -980,272 +730,32 @@ class Highlite implements HighliteController {
    * current processing pass resolves and before `processing-complete` fires.
    */
   async discard(): Promise<void> {
-    if (this.#state === 'destroyed') return;
-    if (this.#state === 'starting' || this.#state === 'recording') {
+    if (this.#lifecycle.state === 'destroyed') return;
+    if (this.#lifecycle.state === 'starting' || this.#lifecycle.state === 'recording') {
       await this.cancel();
       return;
     }
-    if (this.#state === 'processing') {
-      this.#discardAfterStop = true;
+    if (this.#lifecycle.state === 'processing') {
+      this.#lifecycle.requestDiscardAfterProcessing();
       return;
     }
-    if (this.#state !== 'stopped') return;
+    if (this.#lifecycle.state !== 'stopped') return;
     this.#releaseStoppedCapture();
   }
 
   #releaseStoppedCapture(): void {
     this.#bundle = undefined;
     this.#resetSession();
-    this.#state = 'idle';
+    this.#lifecycle.release();
     this.#toolbar?.setCancelled();
   }
 
   async upload(options: HighliteUploadOptions = {}): Promise<RelayUploadResult> {
-    const relay = this.#options.relay;
-    if (!relay?.endpoint) throw new Error('Configure relay.endpoint before uploading a session.');
-    const signal = options.signal;
-    if (signal !== undefined && !isAbortSignal(signal)) {
-      throw new TypeError('Highlite upload signal must be an AbortSignal.');
-    }
-    const bundle = this.#bundle;
-    if (!bundle) throw new Error('Stop Highlite before uploading its bundle.');
-    if (signal?.aborted) throw abortError('The Highlite upload was aborted.');
-
-    // A discard, release, or new capture during ZIP creation must not send a
-    // capture that is no longer current.
-    const sessionToken = this.#sessionToken;
-    const archive = await this.#createArchive(bundle, options.extraFiles);
-    if (signal?.aborted) throw abortError('The Highlite upload was aborted.');
-    if (sessionToken !== this.#sessionToken) {
-      throw abortError('The Highlite capture was released before its upload was sent.');
-    }
-
-    return performUpload(
-      {
-        url: relay.endpoint,
-        headers: {
-          'Content-Type': 'application/zip',
-          ...(relay.token ? { Authorization: `Bearer ${relay.token}` } : {}),
-        },
-        body: archive,
-        timeoutMs: relay.timeoutMs ?? 120_000,
-        ...(signal ? { signal } : {}),
-      },
-      async (response) => {
-        const text = await response.text();
-        let payload: unknown = {};
-        try {
-          payload = text ? JSON.parse(text) : {};
-        } catch {
-          payload = {};
-        }
-        if (!response.ok) {
-          const message =
-            isRecord(payload) && typeof payload.error === 'string'
-              ? payload.error
-              : `HTTP ${response.status}`;
-          throw new Error(`Relay upload failed: ${message}`);
-        }
-        if (
-          !isRecord(payload) ||
-          typeof payload.sessionId !== 'string' ||
-          typeof payload.status !== 'string'
-        ) {
-          throw new Error('Relay upload failed: the relay returned an unexpected response.');
-        }
-        return {
-          sessionId: payload.sessionId,
-          status: payload.status,
-          ...(typeof payload.statusUrl === 'string' ? { statusUrl: payload.statusUrl } : {}),
-          ...(typeof payload.bundleUrl === 'string' ? { bundleUrl: payload.bundleUrl } : {}),
-          ...(typeof payload.summary === 'string' ? { summary: payload.summary } : {}),
-        };
-      },
-    );
+    return this.#delivery.upload(options);
   }
 
   async uploadRaw(options: RawCaptureUploadOptions): Promise<RawCaptureUploadResult> {
-    if (typeof options.endpoint !== 'string' || options.endpoint.length === 0) {
-      throw new RawCaptureUploadError(
-        'not_configured',
-        'Configure the raw capture upload endpoint before uploading.',
-      );
-    }
-    if (typeof options.token !== 'string' || options.token.length === 0) {
-      throw new RawCaptureUploadError(
-        'not_configured',
-        'Configure the raw capture upload token before uploading.',
-      );
-    }
-    const sessionMetadataHeader = options.sessionMetadataHeader;
-    if (sessionMetadataHeader !== undefined) {
-      if (
-        typeof sessionMetadataHeader !== 'string' ||
-        sessionMetadataHeader.length === 0 ||
-        sessionMetadataHeader.length > RAW_CAPTURE_SESSION_METADATA_MAX_LENGTH ||
-        !/^[A-Za-z0-9_-]+$/.test(sessionMetadataHeader)
-      ) {
-        throw new RawCaptureUploadError(
-          'invalid_header',
-          'The raw capture session metadata header is invalid.',
-        );
-      }
-    }
-    const workflowDisclosureHeader = options.workflowDisclosureHeader;
-    if (workflowDisclosureHeader !== undefined) {
-      if (
-        typeof workflowDisclosureHeader !== 'string' ||
-        workflowDisclosureHeader.length === 0 ||
-        workflowDisclosureHeader.length > RAW_CAPTURE_WORKFLOW_DISCLOSURE_MAX_LENGTH ||
-        !/^[1-9][0-9]{0,7}$/.test(workflowDisclosureHeader)
-      ) {
-        throw new RawCaptureUploadError(
-          'invalid_header',
-          'The raw capture workflow disclosure header is invalid.',
-        );
-      }
-    }
-    const signal = options.signal;
-    if (signal !== undefined && !isAbortSignal(signal)) {
-      throw new RawCaptureUploadError(
-        'invalid_signal',
-        'Highlite raw upload signal must be an AbortSignal.',
-      );
-    }
-    const bundle = this.#bundle;
-    if (!bundle) {
-      throw new RawCaptureUploadError('no_capture', 'Stop Highlite before uploading its bundle.');
-    }
-    if (signal?.aborted) throw rawUploadAbortError('The Highlite raw upload was aborted.');
-
-    const sessionToken = this.#sessionToken;
-    const entries = this.#archiveEntries(bundle, options.extraFiles);
-    // Refuse a provably oversized STORE archive before spending main-thread time
-    // building it. The exact archive check below remains authoritative.
-    if (estimateRawCaptureEntries(entries).phase === 'over_limit') {
-      throw new RawCaptureUploadError(
-        'oversized',
-        'The raw capture exceeds the 12 MiB upload limit.',
-      );
-    }
-
-    // Source video is already compressed, so STORE avoids needless DEFLATE work on
-    // the main thread and keeps the raw bytes unchanged for backend extraction.
-    const archive = await this.#createArchiveFromEntries(entries, 'STORE');
-    if (signal?.aborted) throw rawUploadAbortError('The Highlite raw upload was aborted.');
-    if (sessionToken !== this.#sessionToken) {
-      throw new RawCaptureUploadError(
-        'released',
-        'The Highlite capture was released before its upload was sent.',
-      );
-    }
-    if (archive.size > RAW_CAPTURE_UPLOAD_MAX_BYTES) {
-      throw new RawCaptureUploadError(
-        'oversized',
-        'The raw capture exceeds the 12 MiB upload limit.',
-      );
-    }
-
-    this.#rawUploadId ??= createUploadId();
-    const uploadId = this.#rawUploadId;
-    try {
-      return await performUpload(
-        {
-          url: options.endpoint,
-          headers: {
-            'Content-Type': 'application/zip',
-            Authorization: `Bearer ${options.token}`,
-            'X-Highlite-Upload-Id': uploadId,
-            ...(sessionMetadataHeader !== undefined
-              ? { [RAW_CAPTURE_SESSION_METADATA_HEADER]: sessionMetadataHeader }
-              : {}),
-            ...(workflowDisclosureHeader !== undefined
-              ? { [RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER]: workflowDisclosureHeader }
-              : {}),
-          },
-          body: archive,
-          timeoutMs: RAW_CAPTURE_UPLOAD_TIMEOUT_MS,
-          ...(signal ? { signal } : {}),
-          referrerPolicy: 'no-referrer',
-        },
-        async (response) => {
-          if (!response.ok) {
-            throw new RawCaptureUploadError(
-              'http',
-              `Capture upload failed: HTTP ${response.status}`,
-              isRetryableHttpStatus(response.status),
-            );
-          }
-          const text = await response.text();
-          let payload: unknown = {};
-          try {
-            payload = text ? JSON.parse(text) : {};
-          } catch {
-            throw new RawCaptureUploadError(
-              'invalid_response',
-              'Capture upload failed: the server returned an unexpected response.',
-              true,
-            );
-          }
-          if (
-            !isRecord(payload) ||
-            typeof payload.sessionId !== 'string' ||
-            payload.sessionId.length === 0 ||
-            payload.status !== 'queued'
-          ) {
-            throw new RawCaptureUploadError(
-              'invalid_response',
-              'Capture upload failed: the server returned an unexpected response.',
-              true,
-            );
-          }
-          return { sessionId: payload.sessionId, status: 'queued' as const };
-        },
-      );
-    } catch (error) {
-      if (error instanceof RawCaptureUploadError) throw error;
-      if (isAbortError(error)) {
-        if (signal?.aborted) {
-          throw rawUploadAbortError('The Highlite raw upload was aborted.');
-        }
-        throw new RawCaptureUploadError(
-          'network',
-          'Capture upload timed out. Try the upload again.',
-          true,
-        );
-      }
-      throw new RawCaptureUploadError(
-        'network',
-        `Capture upload failed: ${safeMessage(error)}`,
-        true,
-      );
-    }
-  }
-
-  #archiveEntries(
-    bundle: HighliteBundle,
-    extraFiles?: Readonly<Record<string, Blob>>,
-  ): CaptureArchiveEntry[] {
-    // Validate every name and collision before creating the ZIP or touching files.
-    const extras = collectExtraFiles(bundle, extraFiles);
-    return captureArchiveEntries(bundle, extras);
-  }
-
-  async #createArchive(
-    bundle: HighliteBundle,
-    extraFiles?: Readonly<Record<string, Blob>>,
-    compression: 'DEFLATE' | 'STORE' = 'DEFLATE',
-  ): Promise<Blob> {
-    return this.#createArchiveFromEntries(this.#archiveEntries(bundle, extraFiles), compression);
-  }
-
-  async #createArchiveFromEntries(
-    entries: ReadonlyArray<CaptureArchiveEntry>,
-    compression: 'DEFLATE' | 'STORE',
-  ): Promise<Blob> {
-    const zip = new JSZip();
-    for (const entry of entries) zip.file(entry.path, entry.data);
-    return zip.generateAsync({ type: 'blob', compression });
+    return this.#delivery.uploadRaw(options);
   }
 
   setLauncherFeedback(feedback: LauncherFeedback): void {
@@ -1253,11 +763,12 @@ class Highlite implements HighliteController {
   }
 
   async destroy(): Promise<void> {
-    if (this.#state === 'starting' || this.#state === 'recording') await this.cancel();
+    if (this.#lifecycle.state === 'starting' || this.#lifecycle.state === 'recording')
+      await this.cancel();
     this.#removeInteractionListeners();
     this.#frameEndUnsubscribe?.();
     this.#toolbar?.destroy();
-    this.#state = 'destroyed';
+    this.#lifecycle.destroy();
     this.#listeners.clear();
   }
 
@@ -1295,12 +806,12 @@ class Highlite implements HighliteController {
     let promptNumber = 0;
 
     for (const { step, preApproved } of steps) {
-      if (this.#state !== 'starting') break;
+      if (this.#lifecycle.state !== 'starting') break;
       let decision: PermissionDecision = 'granted';
       if (!preApproved) {
         promptNumber += 1;
         decision = await this.#askPermission(step, promptNumber, promptTotal);
-        if (this.#state !== 'starting') break;
+        if (this.#lifecycle.state !== 'starting') break;
       }
       if (decision === 'skipped') {
         if (step.kind === 'microphone') this.#microphoneState = 'disabled';
@@ -1315,13 +826,13 @@ class Highlite implements HighliteController {
       this.#toolbar?.dismissPermission();
     }
 
-    if (this.#state !== 'starting') {
+    if (this.#lifecycle.state !== 'starting') {
       await this.#stopRecorderAndDiscard();
       await this.#stopFrameProvider();
       return;
     }
 
-    this.#state = 'recording';
+    this.#lifecycle.markRecording();
     this.#recordEnvironment();
     this.#attachInteractionListeners();
     this.#toolbar?.setRecording(true);
@@ -1337,7 +848,7 @@ class Highlite implements HighliteController {
         : `${micStatus} Visual evidence is unavailable.`,
     );
     this.#emit('recording-started', {
-      sessionId: this.#sessionId,
+      sessionId: this.#lifecycle.sessionId,
       microphone: this.#microphoneState,
     });
     if (this.#frameAvailable) {
@@ -1412,7 +923,7 @@ class Highlite implements HighliteController {
 
     try {
       this.#audioStream = await getUserMedia({ audio: true });
-      if (this.#state !== 'starting') {
+      if (this.#lifecycle.state !== 'starting') {
         for (const track of this.#audioStream.getTracks()) track.stop();
         this.#audioStream = undefined;
         return;
@@ -1442,7 +953,7 @@ class Highlite implements HighliteController {
       this.#audioOffsetMs = this.#timeline?.now();
       this.#microphoneState = 'active';
     } catch (error) {
-      if (this.#state !== 'starting') return;
+      if (this.#lifecycle.state !== 'starting') return;
       this.#microphoneState = 'denied';
       this.#addWarning(`Microphone unavailable: ${safeMessage(error)}`);
       this.#emit('error', {
@@ -1457,7 +968,7 @@ class Highlite implements HighliteController {
   async #startFrames(): Promise<void> {
     try {
       await this.#frameProvider!.start();
-      if (this.#state !== 'starting') {
+      if (this.#lifecycle.state !== 'starting') {
         await this.#frameProvider!.stop();
         return;
       }
@@ -1467,7 +978,7 @@ class Highlite implements HighliteController {
       );
       if (this.#captureOptions.video === true) await this.#startVideo();
     } catch (error) {
-      if (this.#state !== 'starting') return;
+      if (this.#lifecycle.state !== 'starting') return;
       this.#addWarning(`Visual evidence unavailable: ${safeMessage(error)}`);
       this.#emit('error', {
         error,
@@ -1582,7 +1093,7 @@ class Highlite implements HighliteController {
       if (this.#scrollTimer !== undefined) window.clearTimeout(this.#scrollTimer);
       this.#scrollTimer = window.setTimeout(() => {
         this.#scrollTimer = undefined;
-        if (this.#state !== 'recording' || !this.#timeline) return;
+        if (this.#lifecycle.state !== 'recording' || !this.#timeline) return;
         this.#flushPendingSubmitClicks();
         this.#flushTextEdit();
         const event = this.#timeline.record('scroll', { x: window.scrollX, y: window.scrollY });
@@ -1606,7 +1117,7 @@ class Highlite implements HighliteController {
   }
 
   #captureClick(event: MouseEvent): void {
-    if (this.#state !== 'recording' || !this.#timeline) return;
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) return;
     const path = event.composedPath();
     if (path.some((entry) => entry instanceof Element && entry.hasAttribute('data-highlite-root')))
       return;
@@ -1641,7 +1152,7 @@ class Highlite implements HighliteController {
   }
 
   #recordClickAction(target: Target | undefined, button: number, x: number, y: number): void {
-    if (this.#state !== 'recording' || !this.#timeline) return;
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) return;
     if (target) {
       this.#lastTargetId = target.id;
       this.#timeline.record('target', { role: target.role, tag: target.tag }, target.id);
@@ -1654,7 +1165,7 @@ class Highlite implements HighliteController {
         this.#captureKeyframe('interaction', target?.id, undefined, false, clickEvent.id),
       );
       this.#scheduleInteraction(() => {
-        if (this.#state === 'recording')
+        if (this.#lifecycle.state === 'recording')
           void this.#trackCapture(
             this.#captureKeyframe('interaction', target?.id, undefined, false, clickEvent.id),
           );
@@ -1693,7 +1204,7 @@ class Highlite implements HighliteController {
   }
 
   #captureInput(event: Event): void {
-    if (this.#state !== 'recording' || !this.#timeline) return;
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) return;
     this.#flushPendingSubmitClicks();
     const element = this.#eventElement(event);
     if (!element || this.#isDisabledElement(element)) return;
@@ -1712,7 +1223,7 @@ class Highlite implements HighliteController {
   }
 
   #captureChange(event: Event): void {
-    if (this.#state !== 'recording' || !this.#timeline) return;
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) return;
     this.#flushPendingSubmitClicks();
     const element = this.#eventElement(event);
     if (!element || this.#isDisabledElement(element)) return;
@@ -1753,7 +1264,7 @@ class Highlite implements HighliteController {
   }
 
   #captureSubmit(event: Event): void {
-    if (this.#state !== 'recording' || !this.#timeline) return;
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) return;
     if (!(event.target instanceof HTMLFormElement)) return;
     const form = event.target;
     // The browser fired submit for the click we are holding, so that click is redundant.
@@ -1877,7 +1388,7 @@ class Highlite implements HighliteController {
     clientY: number,
     element: Element | null,
   ): Promise<void> {
-    if (this.#state !== 'recording' || !this.#timeline) return;
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) return;
     this.#flushPendingSubmitClicks();
     const target =
       element && !this.#isDisabledElement(element) ? this.#resolveTarget(element) : undefined;
@@ -1927,9 +1438,10 @@ class Highlite implements HighliteController {
     eventId?: string,
     atMsOverride?: number,
   ): Promise<void> {
-    const token = this.#sessionToken;
+    const token = this.#lifecycle.token;
     const canCapture =
-      this.#state === 'recording' || (allowProcessing && this.#state === 'processing');
+      this.#lifecycle.state === 'recording' ||
+      (allowProcessing && this.#lifecycle.state === 'processing');
     if (!this.#frameProvider || !this.#frameAvailable || !canCapture) {
       this.#addWarning('Visual evidence unavailable because no approved frame provider is active.');
       return;
@@ -1942,8 +1454,8 @@ class Highlite implements HighliteController {
     const order = this.#nextKeyframeOrder++;
     try {
       const image = await this.#frameProvider.capture(atMs);
-      if (token !== this.#sessionToken) return;
-      if (this.#state !== 'recording' && this.#state !== 'processing') return;
+      if (token !== this.#lifecycle.token) return;
+      if (this.#lifecycle.state !== 'recording' && this.#lifecycle.state !== 'processing') return;
       if (!image) {
         this.#addWarning('The frame provider did not return image data for a requested keyframe.');
         return;
@@ -1964,7 +1476,7 @@ class Highlite implements HighliteController {
       });
       this.#keyframeOrder.set(id, order);
     } catch (error) {
-      if (token !== this.#sessionToken) return;
+      if (token !== this.#lifecycle.token) return;
       this.#addWarning(`A requested keyframe could not be saved: ${safeMessage(error)}`);
       this.#emit('error', { error, message: 'A screenshot candidate could not be saved.' });
     }
@@ -2108,7 +1620,7 @@ class Highlite implements HighliteController {
   }
 
   #captureRoute(source: string): void {
-    if (this.#state !== 'recording' || !this.#timeline) return;
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) return;
     const nextUrl = this.#safeUrl(location.href);
     if (nextUrl === this.#lastUrl) return;
     const previousUrl = this.#lastUrl;
@@ -2129,7 +1641,7 @@ class Highlite implements HighliteController {
       return;
     }
     this.#scheduleInteraction(() => {
-      if (this.#state === 'recording')
+      if (this.#lifecycle.state === 'recording')
         void this.#trackCapture(
           this.#captureKeyframe('interaction', undefined, undefined, false, navigateEvent.id),
         );
@@ -2152,7 +1664,7 @@ class Highlite implements HighliteController {
   }
 
   #assertRecording(): void {
-    if (this.#state !== 'recording' || !this.#timeline) {
+    if (this.#lifecycle.state !== 'recording' || !this.#timeline) {
       throw new Error('This action is available only while Highlite is recording.');
     }
   }
@@ -2196,7 +1708,7 @@ class Highlite implements HighliteController {
 
   #addWarning(message: string): void {
     if (!this.#warnings.includes(message)) this.#warnings.push(message);
-    if (this.#state === 'recording' || this.#state === 'starting') {
+    if (this.#lifecycle.state === 'recording' || this.#lifecycle.state === 'starting') {
       this.#toolbar?.setStatus(message);
     }
   }
