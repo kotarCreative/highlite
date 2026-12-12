@@ -2,6 +2,9 @@
 
 Highlite is an embeddable browser SDK for capturing narrated, visually contextual web interactions. It is an independent prototype; it does not claim compatibility with Kit Langton's Scrawl format.
 
+Start with [Architecture](docs/architecture.md) for the system map, capture and processing
+lifecycles, design decisions, retention/recovery, and safe rollout order.
+
 ## Status
 
 The repository is being built in milestones. The current slice includes the typed timeline, a floating Shadow DOM toolbar with one-at-a-time permission prompts, microphone and permission-based frame capture, click/scroll/SPA-route context, semantic form activity (coalesced text edits, select/checkbox/radio changes and submits), DOM targets, four annotation tools that fade after two seconds, deterministic Markdown, ZIP export, an authenticated relay that compiles uploads, and an interactive analytics demo. The canonical compiler is the Rust crate [`crates/highlite-compiler`](crates/highlite-compiler); it selects keyframes, aligns narration by clause, plans DOM-target crops, transcribes audio in the compile step, burns annotations into cropped frames, renders a contact sheet, and writes an agent bundle with an ordered action report next to the handoff summary. It is checked against shared golden fixtures in [`fixtures/`](fixtures). See [the implementation notes](docs/implementation-notes.md) for browser constraints and progress, and the [bug-report pipeline contract](docs/bug-report-pipeline.md) for the future report generator seam.

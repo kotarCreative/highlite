@@ -293,9 +293,9 @@ from the registry entry.
 
 ## Security invariants
 
-- **Tenancy.** Every entry point uses `convex/lib/tenant.ts`. `expectedOrgId` is an equality
-  assertion only. Connections are resolved through the caller's workspace, never by `_id`
-  alone, and another tenant's ID returns `integration_not_found`.
+- **Tenancy.** Every entry point uses `apps/portal/convex/lib/tenant.ts`. `expectedOrgId` is an
+  equality assertion only. Connections are resolved through the caller's workspace, never by
+  `_id` alone, and another tenant's ID returns `integration_not_found`.
 - **Admin only.** The catalog/overview and every connection write require owner/admin.
 - **No plaintext at rest.** Only `iv` and `ciphertext` are stored.
 - **No plaintext in responses.** DTOs contain provider metadata, non-secret config, state, and

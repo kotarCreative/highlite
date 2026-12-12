@@ -1082,8 +1082,8 @@ A local smoke test for an implementing operator:
    and mock upload edge, not the live deployment.
 6. Confirm a missing endpoint or signing key hides the copy action with a brief status and
    does not fall back to local save, compile, relay, or a silent queue.
-7. Do not run the processor, ASR, or a cleanup job. Retention and quota expiry remain
-   unverified and unenforced.
+7. Do not run the processor, ASR, or a cleanup job. Retention and quota expiry are enforced in
+   code, but remain unverified against a hosted deployment.
 
 The [production deployment record](../../deploy/production/README.md) lists the live configuration.
 The [generic deployment runbook](../../docs/deployment.md) describes rollout and optional staging
@@ -1338,9 +1338,9 @@ flowchart LR
 - **Legacy relay ingest is separate.** Standalone/legacy clients may still send an approved
   compiled ZIP directly to `/v2/sessions` after their own review. The current portal embed
   never does this: it uploads raw source to `/api/capture-upload`, not a compiled ZIP to this
-  gateway. When the separate authenticated Convex read path exists, queued sources are
-  read-only, labelled `queued`, and scoped to `HIGHLITE_CAPTURE_ORG_ID` for current members;
-  that view does not exist yet. The legacy gateway accepts no captures, comments, or
+  gateway. Queued sources are read-only and labelled `queued`; their authenticated view follows
+  each caller's own current organization, while the processor's source read keeps its separate
+  `HIGHLITE_CAPTURE_ORG_ID` pin. The legacy gateway accepts no captures, comments, or
   attachments.
 
 This guide does not deploy the gateway or a relay, and it sets no real values. To

@@ -52,21 +52,18 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
   SDK after an explicit, permission-backed start. It uploads once when the user deliberately
   activates **Stop & upload**, and it has no browser compilation, no separate Send/review
   control, no local ZIP save, no direct relay send, and no silent local-only fallback. The
-  portal keeps no v1 runtime; `/embed/v2.js` remains the versioned browser entry.
+  portal keeps no v1 runtime; `/embed/v2.js` remains the versioned browser entry. The earlier
+  v2 local-compile and optional `data-highlite-relay-*` flow is a **superseded plan**: do not
+  describe, recommend, or configure local compile, local save, or relay delivery as portal
+  embed options. The compiler remains canonical for standalone/CLI/server processing and for
+  the legacy relay clients described below; it is not part of the portal embed.
 - **Disclosure before recording.** Before the capture starts, the embed must clearly disclose
   that **Stop & upload** ends capture and submits the source to the site's configured private
   Convex storage. Do not bury this in a post-capture screen or imply a separate Send step.
-- **Superseded portal embed modes.** The earlier v2 local-compile and optional
-  `data-highlite-relay-*` flow is a **superseded plan** for the portal embed. Do not describe,
-  recommend, or configure local compile, local save, or relay delivery as portal embed
-  options. The compiler remains canonical for standalone/CLI/server processing and for the
-  legacy relay clients described below; it is not part of the portal embed.
 - **Mandatory configuration, visible failure.** A portal embed without a valid upload endpoint
   and site capability, or with an endpoint that is not the exact Convex `.site` route, must
   fail visibly. Do not fall back to local compile, local save, a relay, another endpoint, or a
-  background retry. There is no separate Send control and no upload during recording, after a
-  cancelled start, on permission denial, on lifecycle cancellation, or on unload unless the
-  user deliberately activates **Stop & upload**.
+  background retry.
 - Capture starts only from an explicit user gesture, such as a click, and browser permission.
   Do not start a capture on page load.
 - **Stop & upload is the one finish action.** It ends capture and starts exactly one upload
@@ -102,9 +99,8 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
   contract for portal work. Do not fork compiler rules into the browser runtime or add a
   JavaScript compiler.
 
-The current portal embed upload is the raw-source `/api/capture-upload` path below. The optional
-workspace-pinned [capture processor](./README.md#processing-portal-recordings) polls a
-server-only job list and compiles queued sources outside the portal and Convex. It serves only
+The optional workspace-pinned [capture processor](./README.md#processing-portal-recordings)
+polls a server-only job list and compiles queued sources outside the portal and Convex. It serves only
 expiring selected frames and associated narration through a distinct reader in Sessions.
 Revalidate current organization membership, matching processor pin, and the live processed row
 on every detail and frame read. Keep processor/work and artifact/read credentials separate.
@@ -114,11 +110,9 @@ explicit scope change.
 
 ### Current portal embed upload
 
-The current portal embed sends a **raw source** ZIP to the portal's Convex deployment. It is
-the only portal embed flow: explicit recording start, **Stop & upload**, Convex upload,
-transient queued source. The earlier local-compile/relay plan is **superseded** for the portal
-embed and must not be recommended or configured. The portal review and relay Send code was
-removed; the separate standalone browser compiler remains.
+The current portal embed sends a **raw source** ZIP to the portal's Convex deployment. The
+earlier local-compile/relay review and Send code has been removed; the separate standalone
+browser compiler remains for standalone verification and fixture tooling.
 
 - **Mandatory feature configuration.** The snippet must carry
   `data-highlite-upload-endpoint="https://<deployment>.convex.site/api/capture-upload"` and
@@ -136,24 +130,21 @@ removed; the separate standalone browser compiler remains.
   has its signing key. If signing is not configured, the UI hides the copy action and shows a
   short status instead of emitting a placeholder or a deployment-wide token. This changes the
   earlier pilot assumption that an operator pasted one ingest token into each snippet.
-- **No alternate portal embed mode.** `data-highlite-relay-endpoint`,
-  `data-highlite-relay-token`, browser compilation, and local save are **superseded** for the
-  portal embed. Do not combine them with the upload attributes or offer them as fallbacks. A
-  snippet with a missing or invalid upload pair is a configuration failure, not a prompt to
-  switch paths.
+- **No alternate portal embed mode.** Do not combine `data-highlite-relay-endpoint`,
+  `data-highlite-relay-token`, browser compilation, or local save with the upload attributes or
+  offer them as fallbacks. A missing or invalid upload pair is a configuration failure, not a
+  prompt to switch paths.
 - **Disclosure and explicit finish.** Before recording, disclose that **Stop & upload** ends
   capture and submits the source to the configured private Convex storage. That single action
   starts exactly one upload attempt. There is no upload during recording, on start, on
   permission denial, on cancelled start, on lifecycle cancellation, or on unload, and no
   separate Send/review control.
-- **No automatic retry.** A failure after **Stop & upload** stays visible with an explicit
-  retry action where retry is safe. There is no background transfer, automatic retry loop, or
-  automatic fallback.
-- **Visible failure.** A missing/malformed endpoint or token, a mismatched Origin, a rejected
-  token, an unreachable endpoint, or an oversized source must surface a clear failure with a
-  retry action where retry is safe. Do not silently degrade to local save, browser compile, a
-  relay, another endpoint, or a hidden queue. A manual retry may reuse the same stable UUID;
-  it must not create an unbounded retry loop.
+- **Visible failure and manual retry.** A missing/malformed endpoint or token, a mismatched
+  Origin, a rejected token, an unreachable endpoint, or an oversized source must surface a
+  clear failure with a retry action where retry is safe. There is no background transfer,
+  automatic retry loop, or automatic fallback. Do not silently degrade to local save, browser
+  compile, a relay, another endpoint, or a hidden queue. A manual retry may reuse the same
+  stable UUID; it must not create an unbounded retry loop.
 - **Backend contract (current target).** `POST /api/capture-upload` and its `OPTIONS`
   preflight accept `Content-Type: application/zip`, require the exact registered Origin and
   the site-scoped capability, and bound the request to 12 MiB. The server resolves the active
@@ -210,14 +201,10 @@ synthetic data; keep deployment and remote runs out of scope until explicitly re
 
 ### Legacy Sessions view (separate)
 
-The following relay-backed Sessions view remains the **legacy/separate** path for stored relay
-sessions. It is not fed by the portal embed upload. The portal embed still has no path into
-this gateway.
-
-The portal also keeps the **legacy/separate** authenticated, read-only Sessions view for stored
-relay sessions. It is not fed by the current portal embed. The view lists stored relay
-sessions and opens a session detail with its frames and a bundle download; its gateway and
-tenancy rules are unchanged.
+The **legacy/separate** authenticated, read-only Sessions view lists stored relay sessions and
+opens a session detail with its frames and a bundle download. It is not fed by the portal embed
+upload, and the portal embed has no path into this gateway; its gateway and tenancy rules are
+unchanged.
 
 - **Read gateway only.** Exactly four same-origin GET routes, `/api/sessions`,
   `/api/sessions/{id}`, `/api/sessions/{id}/frames/{n}`, and `/api/sessions/{id}/bundle.zip`,
@@ -577,17 +564,13 @@ of them runs `deploy:dry-run` or `cf-typegen`. Never print `.env.local`, secret 
   Sessions-gateway route, or relay delivery. Keep the 12 MiB bound, UUID idempotency, exact
   Origin/token checks, private storage, and processor-only source read in the Convex boundary.
   Do not add a second auth system, a public storage URL, or a browser compiler to this path.
-- The Sessions feature (`src/features/sessions/`) and its same-origin read-gateway server
-  routes own list, detail, frame display, and bundle download for the **legacy/separate** relay
-  sessions. Keep the relay HTTP details, token handling, no-store headers, and response
-  mapping in that gateway adapter, not in components. Do not add write actions, uploads, v1
-  reads, or a second session data store; do not connect this gateway to the portal embed
-  upload.
-- The Sessions feature (`src/features/sessions/`) and its same-origin read-gateway server
-  routes own list, detail, frame display, and bundle download for v2 sessions. Keep the relay
-  HTTP details, token handling, no-store headers, and response mapping in that gateway
-  adapter, not in components. Do not add write actions, uploads, v1 reads, or a second
-  session data store.
+- The Sessions feature (`src/features/sessions/`), its shared same-origin read gateway
+  (`src/features/read-gateway/server/`), and the queued/processed recording views
+  (`src/features/recordings/`) own list, detail, frame display, and bundle download for the
+  **legacy/separate** relay sessions and the portal queue. Keep relay and processor HTTP
+  details, token handling, no-store headers, and response mapping in those adapters, not in
+  components. Do not add write actions, uploads, v1 reads, or a second session data store; do
+  not connect the relay gateway to the portal embed upload.
 
 ## Module seams
 
