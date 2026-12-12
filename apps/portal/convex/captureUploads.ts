@@ -5,14 +5,21 @@ import { internalMutation, internalQuery, query } from './_generated/server';
 import type { MutationCtx } from './_generated/server';
 import type { Doc } from './_generated/dataModel';
 import {
+  CAPTURE_CLAIM_LEASE_MS,
+  CAPTURE_CLAIM_SCAN_LIMIT,
   CAPTURE_CLEANUP_BATCH,
+  CAPTURE_MAX_TRANSIENT_RETRIES,
   CAPTURE_MAX_UPLOAD_BYTES,
   CAPTURE_QUEUE_LIMIT,
   CAPTURE_RESERVATION_TTL_MS,
   CAPTURE_SOURCE_TTL_MS,
+  type CaptureRetryClass,
+  captureRetryDelayMs,
+  isCaptureClaimToken,
   isCaptureOrgId,
   isCaptureSessionId,
   isCaptureUploadId,
+  newCaptureClaimToken,
   newCaptureSessionId,
   normalizeCaptureOrigin,
 } from './lib/capturePolicy';
@@ -534,60 +541,78 @@ export const abandonUpload = internalMutation({
   },
 });
 
+const sourceResultValidator = v.union(
+  v.object({
+    kind: v.literal('source'),
+    storageId: v.id('_storage'),
+    sizeBytes: v.number(),
+  }),
+  v.object({ kind: v.literal('gone') }),
+  v.object({ kind: v.literal('stale') }),
+);
+
+function isSafeTimestamp(value: number | undefined): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0;
+}
+
 /**
- * Resolve one source for the server-only processor route.
- *
- * The organization pin comes from deployment configuration, never the request.
- * Expiration is checked here; an expired row and its file are deleted before
- * the route can read bytes. A reservation has no file yet and resolves to
- * `null`. This mutation never returns a public URL.
+ * A queued row is discoverable only when its IDs and timestamps are well
+ * formed, it has a file, it has not expired, its persisted retry deadline has
+ * passed, and no live claim holds it. Malformed rows are skipped rather than
+ * stalling claim or the legacy work list for other rows. An expired lease is
+ * intentionally eligible so a crashed processor cannot strand a job.
  */
-export const sourceForProcessor = internalMutation({
-  args: {
-    orgId: v.string(),
-    sessionId: v.string(),
-  },
-  returns: v.union(
-    v.null(),
-    v.object({
-      storageId: v.id('_storage'),
-      sizeBytes: v.number(),
-    }),
-  ),
-  handler: async (ctx, args) => {
-    if (!isCaptureOrgId(args.orgId) || !isCaptureSessionId(args.sessionId)) {
-      return null;
-    }
+function processorRowEligible(row: CaptureUploadDoc, now: number): boolean {
+  return (
+    row.status === 'queued' &&
+    isCaptureSessionId(row.sessionId) &&
+    isSafeTimestamp(row.expiresAt) &&
+    row.expiresAt > now &&
+    row.storageId !== undefined &&
+    (row.processorNextAttemptAt === undefined ||
+      (isSafeTimestamp(row.processorNextAttemptAt) && row.processorNextAttemptAt <= now)) &&
+    (row.processorLeaseExpiresAt === undefined ||
+      (isSafeTimestamp(row.processorLeaseExpiresAt) && row.processorLeaseExpiresAt <= now))
+  );
+}
 
-    const row = await ctx.db
-      .query('captureUploads')
-      .withIndex('by_org_session', (q) => q.eq('orgId', args.orgId).eq('sessionId', args.sessionId))
-      .unique();
+function orderTime(value: number | undefined): number {
+  return isSafeTimestamp(value) ? value : 0;
+}
 
-    if (row === null || row.status !== 'queued' || row.storageId === undefined) {
-      return null;
-    }
-    if (row.expiresAt <= Date.now()) {
-      await deleteUploadRow(ctx, row);
-      return null;
-    }
-    if (
-      !(await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
-        organizationId: args.orgId,
-      }))
-    ) {
-      return null;
-    }
-    return { storageId: row.storageId, sizeBytes: row.sizeBytes };
-  },
-});
+function processorAttemptOrder(left: CaptureUploadDoc, right: CaptureUploadDoc): number {
+  return (
+    orderTime(left.processorNextAttemptAt) - orderTime(right.processorNextAttemptAt) ||
+    orderTime(left.createdAt) - orderTime(right.createdAt) ||
+    orderTime(left.expiresAt) - orderTime(right.expiresAt)
+  );
+}
 
-/** Discover existing and new uploads without exposing jobs to the browser. */
+/**
+ * A legacy row that was never claimed may still use the tokenless protocol.
+ * Once a row has been claimed, every source read and outcome must present the
+ * current token while its lease is live. This rejects both a tokenless caller
+ * and an expired/ancient token during backoff, after a lease expires, or after
+ * a claim was released.
+ */
+function claimIsCurrent(
+  row: CaptureUploadDoc,
+  leaseToken: string | undefined,
+  now: number,
+): boolean {
+  const everClaimed = row.processorClaimToken !== undefined || (row.processorAttempts ?? 0) > 0;
+  if (leaseToken === undefined) return !everClaimed;
+  if (row.processorClaimToken !== leaseToken) return false;
+  return isSafeTimestamp(row.processorLeaseExpiresAt) && row.processorLeaseExpiresAt > now;
+}
+
+/** Discover eligible jobs without claiming them. Retained for older processors. */
 export const workForProcessor = internalQuery({
   args: { orgId: v.string() },
   returns: v.array(v.object({ sessionId: v.string(), expiresAt: v.number() })),
   handler: async (ctx, { orgId }) => {
     if (
+      !isCaptureOrgId(orgId) ||
       !(await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
         organizationId: orgId,
       }))
@@ -600,34 +625,247 @@ export const workForProcessor = internalQuery({
       .withIndex('by_org_status_expires', (q) =>
         q.eq('orgId', orgId).eq('status', 'queued').gt('expiresAt', now),
       )
-      .take(CAPTURE_QUEUE_LIMIT);
+      .take(CAPTURE_CLAIM_SCAN_LIMIT);
     return rows
-      .filter((row) => row.storageId !== undefined)
+      .filter((row) => processorRowEligible(row, now))
+      .sort(processorAttemptOrder)
       .map(({ sessionId, expiresAt }) => ({ sessionId, expiresAt }));
   },
 });
 
-/** The processor acknowledges only after a durable result (or a terminal input error). */
-export const recordProcessingOutcome = internalMutation({
-  args: { orgId: v.string(), sessionId: v.string(), status: processingOutcome },
-  returns: v.boolean(),
-  handler: async (ctx, { orgId, sessionId, status }) => {
+/**
+ * Atomically claim one eligible job for this processor instance.
+ *
+ * The query and patch run in one serializable mutation, so concurrent claims
+ * cannot both hold the same row. The returned lease token is the only proof an
+ * outcome or source read may present; a later claim replaces it, making the
+ * abandoned worker's result stale. A lease that expired without a new claim is
+ * recovered by this same mutation. Claiming increments only the diagnostic
+ * attempt count; the explicit-failure retry budget is untouched.
+ */
+export const claimProcessorJob = internalMutation({
+  args: { orgId: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      sessionId: v.string(),
+      expiresAt: v.number(),
+      leaseToken: v.string(),
+      attempt: v.number(),
+    }),
+  ),
+  handler: async (ctx, { orgId }) => {
+    if (
+      !isCaptureOrgId(orgId) ||
+      !(await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
+        organizationId: orgId,
+      }))
+    ) {
+      return null;
+    }
+
+    const now = Date.now();
+    const rows = await ctx.db
+      .query('captureUploads')
+      .withIndex('by_org_status_expires', (q) =>
+        q.eq('orgId', orgId).eq('status', 'queued').gt('expiresAt', now),
+      )
+      .take(CAPTURE_CLAIM_SCAN_LIMIT);
+    const row = rows
+      .filter((candidate) => processorRowEligible(candidate, now))
+      .sort(processorAttemptOrder)[0];
+    if (row === undefined) return null;
+
+    const attempt = (row.processorAttempts ?? 0) + 1;
+    const leaseToken = newCaptureClaimToken();
+    await ctx.db.patch(row._id, {
+      processorClaimToken: leaseToken,
+      processorClaimedAt: now,
+      processorLeaseExpiresAt: now + CAPTURE_CLAIM_LEASE_MS,
+      processorAttempts: attempt,
+      processorNextAttemptAt: now,
+      processorLastFailureClass: undefined,
+    });
+    return {
+      sessionId: row.sessionId,
+      expiresAt: row.expiresAt,
+      leaseToken,
+      attempt,
+    };
+  },
+});
+
+/**
+ * Resolve one source for the server-only processor route.
+ *
+ * The organization pin comes from deployment configuration, never the request.
+ * Expiration is checked here; an expired row and its file are deleted before
+ * the route can read bytes. A reservation has no file yet and resolves to
+ * `gone`. When a row has ever been claimed, only the current unexpired lease
+ * token may read it; anything else is reported as `stale` so an abandoned
+ * worker stops instead of racing a new claim. This mutation never returns a
+ * public URL.
+ */
+export const sourceForProcessor = internalMutation({
+  args: {
+    orgId: v.string(),
+    sessionId: v.string(),
+    leaseToken: v.optional(v.string()),
+  },
+  returns: sourceResultValidator,
+  handler: async (ctx, args) => {
+    if (
+      !isCaptureOrgId(args.orgId) ||
+      !isCaptureSessionId(args.sessionId) ||
+      (args.leaseToken !== undefined && !isCaptureClaimToken(args.leaseToken))
+    ) {
+      return { kind: 'gone' as const };
+    }
+
     const row = await ctx.db
       .query('captureUploads')
-      .withIndex('by_org_session', (q) => q.eq('orgId', orgId).eq('sessionId', sessionId))
+      .withIndex('by_org_session', (q) => q.eq('orgId', args.orgId).eq('sessionId', args.sessionId))
       .unique();
-    if (row === null || row.expiresAt <= Date.now()) return false;
-    if (row.status === status) return true;
-    if (row.status !== 'queued' || row.storageId === undefined) return false;
+
+    if (
+      row === null ||
+      row.status !== 'queued' ||
+      row.storageId === undefined ||
+      !isCaptureSessionId(row.sessionId)
+    ) {
+      return { kind: 'gone' as const };
+    }
+    const now = Date.now();
+    if (!isSafeTimestamp(row.expiresAt) || row.expiresAt <= now) {
+      await deleteUploadRow(ctx, row);
+      return { kind: 'gone' as const };
+    }
+    if (!claimIsCurrent(row, args.leaseToken, now)) {
+      return { kind: 'stale' as const };
+    }
+    if (
+      !(await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
+        organizationId: args.orgId,
+      }))
+    ) {
+      return { kind: 'gone' as const };
+    }
+    return { kind: 'source' as const, storageId: row.storageId, sizeBytes: row.sizeBytes };
+  },
+});
+
+const outcomeResultValidator = v.union(
+  v.object({ kind: v.literal('recorded') }),
+  v.object({ kind: v.literal('duplicate') }),
+  v.object({ kind: v.literal('failed') }),
+  v.object({ kind: v.literal('stale') }),
+  v.object({ kind: v.literal('gone') }),
+);
+
+const retryClassValidator = v.union(
+  v.literal('source'),
+  v.literal('asr'),
+  v.literal('artifact'),
+  v.literal('internal'),
+);
+
+/**
+ * Record a terminal result or persist a transient retry.
+ *
+ * Terminal outcomes delete the raw source only after the processor has already
+ * durably published (or definitively rejected) the input, and an idempotent
+ * repeat of the same terminal status is accepted without repeating the
+ * transition. A transient `retry` keeps the source, releases the live lease but
+ * retains the last token as a stale marker, and stores an exponentially growing
+ * `processorNextAttemptAt` so backoff survives a restart. Only explicit retry
+ * reports increment the finite retry budget; lost acknowledgements and expired
+ * leases do not. After the budget is exhausted the row becomes terminal
+ * `failed`. Any outcome without the current unexpired token is `stale`; it must
+ * never overwrite a newer worker's state.
+ */
+export const recordProcessingOutcome = internalMutation({
+  args: {
+    orgId: v.string(),
+    sessionId: v.string(),
+    status: v.union(processingOutcome, v.literal('retry')),
+    leaseToken: v.optional(v.string()),
+    failureClass: v.optional(retryClassValidator),
+  },
+  returns: outcomeResultValidator,
+  handler: async (ctx, args) => {
+    if (
+      !isCaptureOrgId(args.orgId) ||
+      !isCaptureSessionId(args.sessionId) ||
+      (args.leaseToken !== undefined && !isCaptureClaimToken(args.leaseToken))
+    ) {
+      return { kind: 'gone' as const };
+    }
+
+    const row = await ctx.db
+      .query('captureUploads')
+      .withIndex('by_org_session', (q) => q.eq('orgId', args.orgId).eq('sessionId', args.sessionId))
+      .unique();
+    if (row === null) return { kind: 'gone' as const };
+    const now = Date.now();
+    if (!isSafeTimestamp(row.expiresAt) || row.expiresAt <= now) return { kind: 'gone' as const };
+    if (row.status === args.status) return { kind: 'duplicate' as const };
+    if (
+      row.status !== 'queued' ||
+      row.storageId === undefined ||
+      !isCaptureSessionId(row.sessionId)
+    ) {
+      return { kind: 'gone' as const };
+    }
+    if (!claimIsCurrent(row, args.leaseToken, now)) {
+      return { kind: 'stale' as const };
+    }
+
+    if (args.status === 'retry') {
+      const failureClass: CaptureRetryClass = args.failureClass ?? 'internal';
+      const retryCount = (row.processorRetryCount ?? 0) + 1;
+      if (retryCount >= CAPTURE_MAX_TRANSIENT_RETRIES) {
+        await ctx.storage.delete(row.storageId);
+        await ctx.db.patch(row._id, {
+          status: 'failed',
+          storageId: undefined,
+          processorClaimToken: undefined,
+          processorClaimedAt: undefined,
+          processorLeaseExpiresAt: undefined,
+          processorNextAttemptAt: undefined,
+          processorRetryCount: retryCount,
+          processorLastFailureClass: failureClass,
+        });
+        return { kind: 'failed' as const };
+      }
+      // Keep the last token as a stale marker, but release the lease. A retry
+      // during backoff must not be accepted from a tokenless or expired caller.
+      await ctx.db.patch(row._id, {
+        processorClaimedAt: undefined,
+        processorLeaseExpiresAt: undefined,
+        processorNextAttemptAt: now + captureRetryDelayMs(retryCount),
+        processorRetryCount: retryCount,
+        processorLastFailureClass: failureClass,
+      });
+      return { kind: 'recorded' as const };
+    }
+
     await ctx.storage.delete(row.storageId);
-    await ctx.db.patch(row._id, { status, storageId: undefined });
+    await ctx.db.patch(row._id, {
+      status: args.status,
+      storageId: undefined,
+      processorClaimToken: undefined,
+      processorClaimedAt: undefined,
+      processorLeaseExpiresAt: undefined,
+      processorNextAttemptAt: undefined,
+      processorLastFailureClass: undefined,
+    });
     // Only the first terminal processed transition starts private automation,
     // and only for the current disclosure marker. A failure outcome and an
     // idempotent repeat returned above. `row` is the document read before this
     // patch, so the enqueue sees the finalized upload's organization, marker,
     // session, and expiry.
-    if (status === 'processed') await enqueueSessionAutomation(ctx, row);
-    return true;
+    if (args.status === 'processed') await enqueueSessionAutomation(ctx, row);
+    return { kind: 'recorded' as const };
   },
 });
 

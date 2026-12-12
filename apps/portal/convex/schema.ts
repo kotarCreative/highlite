@@ -87,6 +87,21 @@ export const captureUploads = defineTable({
   metadata: v.optional(v.record(v.string(), v.string())),
   workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2), v.literal(3))),
   storageId: v.optional(v.id('_storage')),
+  /**
+   * Durable processor lifecycle. All fields are optional so rows written by an
+   * older deployment remain readable. A live claim holds the row out of work
+   * discovery; an expired lease is recoverable by the next atomic claim.
+   */
+  processorClaimToken: v.optional(v.string()),
+  processorClaimedAt: v.optional(v.number()),
+  processorLeaseExpiresAt: v.optional(v.number()),
+  processorAttempts: v.optional(v.number()),
+  /** Count of explicit transient failure reports, separate from claim attempts. */
+  processorRetryCount: v.optional(v.number()),
+  processorNextAttemptAt: v.optional(v.number()),
+  processorLastFailureClass: v.optional(
+    v.union(v.literal('source'), v.literal('asr'), v.literal('artifact'), v.literal('internal')),
+  ),
   createdAt: v.number(),
   expiresAt: v.number(),
 })

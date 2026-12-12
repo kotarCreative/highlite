@@ -5,9 +5,12 @@ import { httpAction } from './_generated/server';
 import { verifyCaptureCapability } from './lib/captureCapability';
 import { readCaptureProcessorConfig, readCaptureSigningSecret } from './lib/captureConfig';
 import {
+  CAPTURE_CLAIM_HEADER_LOWER,
   CAPTURE_MAX_UPLOAD_BYTES,
+  isCaptureClaimToken,
   isCaptureSessionId,
   isCaptureUploadId,
+  isCaptureRetryClass,
   normalizeCaptureOrigin,
   parseCaptureCapability,
   readBearerToken,
@@ -430,6 +433,12 @@ function processorOrg(request: Request): string | Response {
   return config.orgId;
 }
 
+function processorLease(request: Request): string | null | 'invalid' {
+  const value = request.headers.get(CAPTURE_CLAIM_HEADER_LOWER);
+  if (value === null) return null;
+  return isCaptureClaimToken(value) ? value : 'invalid';
+}
+
 export const captureUploadSource = httpAction(async (ctx, request) => {
   const orgId = processorOrg(request);
   if (typeof orgId !== 'string') return orgId;
@@ -440,18 +449,27 @@ export const captureUploadSource = httpAction(async (ctx, request) => {
     return opaqueError(400);
   }
   const sessionId = ids[0]!;
+  const leaseToken = processorLease(request);
+  if (leaseToken === 'invalid') return opaqueError(400);
 
-  let source: { storageId: GenericId<'_storage'>; sizeBytes: number } | null;
+  let source:
+    | { kind: 'source'; storageId: GenericId<'_storage'>; sizeBytes: number }
+    | { kind: 'gone' }
+    | { kind: 'stale' };
   try {
     source = await ctx.runMutation(internal.captureUploads.sourceForProcessor, {
       orgId,
       sessionId,
+      ...(leaseToken !== null ? { leaseToken } : {}),
     });
   } catch {
     return opaqueError(503);
   }
 
-  if (source === null) {
+  if (source.kind === 'stale') {
+    return opaqueError(409);
+  }
+  if (source.kind === 'gone') {
     return opaqueError(404);
   }
 
@@ -472,6 +490,7 @@ export const captureUploadSource = httpAction(async (ctx, request) => {
   });
 });
 
+/** Legacy read-only discovery. New processors use the atomic claim route. */
 export const captureUploadWork = httpAction(async (ctx, request) => {
   const orgId = processorOrg(request);
   if (typeof orgId !== 'string') return orgId;
@@ -484,29 +503,53 @@ export const captureUploadWork = httpAction(async (ctx, request) => {
   }
 });
 
+export const captureUploadClaim = httpAction(async (ctx, request) => {
+  const orgId = processorOrg(request);
+  if (typeof orgId !== 'string') return orgId;
+  if (new URL(request.url).search) return opaqueError(400);
+  try {
+    const job = await ctx.runMutation(internal.captureUploads.claimProcessorJob, { orgId });
+    return jsonResponse(200, { job });
+  } catch {
+    return opaqueError(503);
+  }
+});
+
 export const captureUploadOutcome = httpAction(async (ctx, request) => {
   const orgId = processorOrg(request);
   if (typeof orgId !== 'string') return orgId;
   const params = new URL(request.url).searchParams;
   const sessionId = params.get('id');
   const status = params.get('status');
-  if (
-    params.size !== 2 ||
-    sessionId === null ||
-    !isCaptureSessionId(sessionId) ||
-    (status !== 'processed' && status !== 'failed')
-  ) {
+  const rawFailureClass = params.get('class');
+  const retryClass =
+    rawFailureClass !== null && status === 'retry' && isCaptureRetryClass(rawFailureClass)
+      ? rawFailureClass
+      : null;
+  const hasExpectedParams =
+    sessionId !== null &&
+    isCaptureSessionId(sessionId) &&
+    (status === 'processed' || status === 'failed' || status === 'retry') &&
+    (rawFailureClass === null || retryClass !== null) &&
+    (rawFailureClass === null || status === 'retry');
+  if (!hasExpectedParams || params.size !== (rawFailureClass === null ? 2 : 3)) {
     return opaqueError(400);
   }
+  const leaseToken = processorLease(request);
+  if (leaseToken === 'invalid') return opaqueError(400);
+
   try {
     const saved = await ctx.runMutation(internal.captureUploads.recordProcessingOutcome, {
       orgId,
-      sessionId,
-      status,
+      sessionId: sessionId!,
+      status: status!,
+      ...(leaseToken !== null ? { leaseToken } : {}),
+      ...(retryClass !== null ? { failureClass: retryClass } : {}),
     });
-    return saved
-      ? new Response(null, { status: 204, headers: responseHeaders() })
-      : opaqueError(404);
+    if (saved.kind === 'recorded' || saved.kind === 'duplicate' || saved.kind === 'failed') {
+      return new Response(null, { status: 204, headers: responseHeaders() });
+    }
+    return opaqueError(saved.kind === 'stale' ? 409 : 404);
   } catch {
     return opaqueError(503);
   }

@@ -15,19 +15,81 @@ and one Better Auth organization.
 
 ## What it does
 
-1. Polls `GET /api/capture-upload/work` with the processor bearer token, oldest first.
-2. Downloads one bounded source ZIP at a time from
-   `GET /api/capture-upload/source?id=<sessionId>`.
+1. Atomically claims one eligible job with `POST /api/capture-upload/claim` and the processor
+   bearer token. The response carries a per-job lease token, expiry, and persisted attempt
+   number.
+2. Downloads that one bounded source ZIP at a time from
+   `GET /api/capture-upload/source?id=<sessionId>` with the same lease token.
 3. Extracts it under hard limits with no symlinks, traversal, duplicates, or encrypted entries.
 4. Transcribes recorded narration locally with Parakeet when the source has microphone audio but no
    transcript. Empty ASR output remains empty; the processor never invents narration.
 5. Compiles with the canonical compiler and atomically publishes only `frames/` plus
    `processor.json`.
-6. Acknowledges `processed` only after publication. Definitively invalid archives are
-   acknowledged `failed`; transient failures leave the job queued.
+6. Acknowledges the terminal `processed` or `failed` outcome with the lease token only after
+   publication (or a definitive input rejection). A transient failure is reported as `retry`
+   with a bounded class, and Convex persists the next-attempt deadline.
 
 A source without narration still compiles. `processor.json` then reports
 `transcriptAvailable: false` and every frame has an empty `transcript`.
+
+### Job lifecycle, leases, and retries
+
+Convex owns the durable lifecycle. Every claim runs in one serializable mutation, so two
+processors cannot claim the same row. The returned lease token is required on the source read
+and on the outcome while that lease is live. An expired token is stale even before another
+claim replaces it. After a retry releases the lease, the last token remains as a stale marker:
+a tokenless or expired-token source/outcome is rejected during backoff. Only a row that has
+never been claimed may still use the legacy tokenless protocol.
+
+- **Recovery.** A processor crash, lost outcome response, or restarted process leaves the row
+  queued with its source. After the lease expires the next claim recovers it. If a complete
+  artifact directory was already published, the processor re-acknowledges `processed` without
+  downloading or compiling again.
+- **Persisted backoff.** An explicit transient report stores a retry count, a bounded failure
+  class, and `processorNextAttemptAt`. The first wait is 15 seconds and doubles per explicit
+  failure up to one hour. The deadline lives on the Convex row, so restarting the processor
+  does not reset it. Lost acknowledgements and expired-lease reclaims do not consume this
+  budget.
+- **Finite retries.** After five explicit transient failures the row becomes terminal
+  `failed`, removes the raw source, and stops retrying. This bound applies only to real
+  job-specific failure reports; it is not spent by a crash or a lost response.
+- **Terminal classification.** Invalid archives/manifests, unavailable manifest audio, and
+  malformed or oversized ASR output are terminal `failed`. Source extraction I/O, ASR spawn,
+  timeout or non-zero exit, and artifact publication failures are transient `retry` classes.
+  The provider's stderr, transcript text, paths, and raw error strings are never sent to Convex.
+- **Idempotency.** A repeated terminal report for the same row is accepted as a duplicate and
+  does not delete or rewrite the source a second time. Only the first `processed` transition
+  dispatches session automation, as before.
+- **Malformed rows.** A queued row with an invalid capture ID or unsafe expiry is skipped by
+  both atomic claim and the legacy work list, so one bad row cannot stall the others.
+- **Artifact safety.** A stale, expired-token, or gone server answer never deletes a locally
+  valid publication. Only local expiry reaping removes it; a recovered claim can still
+  re-acknowledge a complete published result.
+- **Expiry and quota.** Expiry, the 20-live-slot cap, private storage, and cleanup are
+  unchanged. An expired row is never claimable; the raw source is removed only on a terminal
+  outcome or expiry cleanup.
+
+The older read-only `GET /api/capture-upload/work` route remains available for an older
+processor during a rollout. It does not claim or lease a row, and it hides rows inside a
+persisted retry deadline or a live claim.
+
+### Rollout and compatibility
+
+1. Deploy the Convex change first. It only adds optional row fields and the `/claim` route;
+   existing `/work`, `/source`, and `/outcome` callers keep working against unclaimed rows.
+2. Upgrade the processor next. It switches to `/claim` and sends the lease header. Do not run an
+   old and a new processor against the same organization at the same time: the old one does not
+   understand leases, and its outcome can be rejected as stale after a new claim.
+3. Verify one synthetic recording end to end. A row claimed by an old processor has no lease, so
+   its legacy outcome is still accepted until the new processor claims it. Once claimed, only
+   the matching lease can complete or read it.
+4. There is no browser change. The embed still uploads one raw ZIP to the same Convex route and
+   receives the same queued response. No new environment variable is required.
+
+Rows written before this change have no lifecycle fields and are treated as immediately
+eligible with attempt count zero. An upgrade does not need a data migration, and a rollback to
+the old processor can still use `/work` and legacy outcomes for rows that are not currently
+claimed.
 
 ## Artifact read contract
 
@@ -260,8 +322,10 @@ The crate has unit and integration-style tests for:
 - artifact DTO shape, one-based frame lookup, expiry, removal, and reaping;
 - bearer/Origin enforcement, no-store headers, no CORS, and opaque 404s;
 - bounded child-process success, timeout/group kill, non-zero exit, and output caps;
-- the full poll → extract → compile → publish → acknowledge path with a fake queue,
+- the full claim → extract → compile → publish → acknowledge path with a fake queue,
   including idempotent re-acknowledgement and no-narration behavior;
+- claim recovery after a lost outcome write, a stale outcome that preserves a published
+  artifact, transient ASR retry classification, and terminal invalid-ASR classification;
 - the ephemeral endpoint's data-URL frame shape, empty/narration transcript, no-store headers,
   configured-origin CORS/preflight, Origin/content-type/oversize/invalid-input rejection,
   landing-contract output bounds, concurrency exhaustion, timeout, and removal of the
@@ -281,8 +345,13 @@ cargo fmt -p capture-processor -- --check
   claimed. The portal Worker's read routes and org pin are outside this crate.
 - The read service has no built-in rate limiter; keep it loopback/private, require TLS at the
   proxy, and add proxy-level bounds if exposed beyond one Worker.
-- ASR, compiler, render, and disk failures are treated as transient and leave the job queued
-  until the source expires. Only archive/manifest validation failures are terminal `failed`.
-  An operator should watch the queue if a capture is known to be corrupt at the image level.
+- ASR environment failures (spawn, timeout, non-zero exit) and artifact publication failures
+  are transient and keep retrying with bounded backoff for at most five explicit failures.
+  Invalid archives/manifests, unavailable audio, and malformed or oversized ASR output are
+  terminal `failed`. An operator should watch the queue if a capture is known to be corrupt at
+  the image level.
+- The claim lease is one hour and is not renewed mid-job. Keep the configured ASR timeout below
+  that bound. A longer job can be reclaimed and do duplicate work, but stale outcome protection
+  prevents the first worker from overwriting the second worker's state.
 - One processor and one artifact directory serve one organization. It is not a multi-tenant
   service.

@@ -1019,16 +1019,38 @@ does not add transcripts to already processed recordings.
    and authorized frame/detail reads. Verify also with microphone disabled and with an
    account outside the workspace. This guide does not provision or deploy anything.
 
-The processor fetches its bounded job list and source over a server-only channel. It publishes
-only the selected frame PNGs and associated transcript/captions. After the processor reports a
-terminal outcome, Convex removes the raw ZIP and keeps only the result state and existing labels
-until the original seven-day deadline. Artifacts expire at that same deadline; no raw ZIP,
-compiled bundle, audio track, or full archive is offered through the portal. Every frame and
-detail read revalidates current membership and the processed row; no public links or caches are
-used. The first processor deployment covers one workspace, not every workspace with an embed.
+The processor claims one job at a time over a server-only channel. The claim is atomic and
+returns an expiring per-job lease; the same unexpired lease is required to read that source and
+to record the outcome, so an abandoned worker cannot race a newer claim. A live lease hides the
+row from new claims, an expired lease is recoverable, and a complete published result is
+re-acknowledged after a lost outcome response without recompiling. After a retry, the last token
+stays as a stale marker, so a tokenless or expired-token caller is rejected during backoff; only
+rows that were never claimed keep the legacy tokenless protocol.
+
+Only a terminal `processed` or `failed` outcome removes the raw ZIP; a retryable
+source/ASR/publication failure keeps it and persists a bounded exponential next-attempt deadline
+on the row, so a processor restart cannot reset the backoff. Only explicit job-specific failures
+consume the finite retry budget (five); a lost acknowledgement or an expired-lease reclaim does
+not. Invalid archives, unavailable audio, and malformed ASR output are terminal failures, and a
+queued row with a malformed ID or expiry is skipped instead of blocking other work.
+
+The processor publishes only the selected frame PNGs and associated transcript/captions. After
+the processor reports a terminal outcome, Convex removes the raw ZIP and keeps only the result
+state and existing labels until the original seven-day deadline. Artifacts expire at that same
+deadline; no raw ZIP, compiled bundle, audio track, or full archive is offered through the
+portal. Every frame and detail read revalidates current membership and the processed row; no
+public links or caches are used. The first processor deployment covers one workspace, not every
+workspace with an embed.
 
 For the host page, add the exact Convex `.site` origin to `connect-src`; see
 [CSP and embedding](#csp-and-embedding). Do not add `*.convex.site` or any wildcard.
+
+Rollout is ordered and needs no browser change: deploy this Convex schema and route set first,
+then upgrade the processor. The schema only adds optional lifecycle fields, and the legacy
+read-only `GET /api/capture-upload/work` route remains for a not-yet-upgraded processor. Do not
+run an old and a new processor against the same organization at the same time; an old processor
+does not send a lease, and after a new claim its outcome is rejected as stale. Existing queued
+rows without lifecycle fields are immediately eligible, and the browser contract is unchanged.
 
 A local smoke test for an implementing operator:
 

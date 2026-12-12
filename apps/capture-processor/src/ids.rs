@@ -16,6 +16,17 @@ pub fn is_capture_session_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
+/// `^clm_[A-Za-z0-9_-]{20,64}$` — one server-issued processor claim lease.
+pub fn is_capture_claim_token(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("clm_") else {
+        return false;
+    };
+    (20..=64).contains(&rest.len())
+        && rest
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 /// A bounded opaque token used for processor and artifact credentials.
 pub fn is_valid_secret(value: &str) -> bool {
     (32..=512).contains(&value.len())
@@ -51,6 +62,23 @@ mod tests {
             assert!(!is_capture_session_id(value), "{value:?}");
         }
         assert!(!is_capture_session_id(&format!("cap_{}", "a".repeat(65))));
+    }
+
+    #[test]
+    fn accepts_only_server_shaped_claim_tokens() {
+        assert!(is_capture_claim_token(&format!("clm_{}", "a".repeat(32))));
+        let short = format!("clm_{}", "a".repeat(19));
+        let long = format!("clm_{}", "a".repeat(65));
+        for value in [
+            "",
+            "clm_",
+            short.as_str(),
+            long.as_str(),
+            "cap_aaaaaaaaaaaaaaaaaaaaaaaa",
+            "clm_aaaaaaaaaaaaaaaaaaaa/",
+        ] {
+            assert!(!is_capture_claim_token(value), "{value:?}");
+        }
     }
 
     #[test]

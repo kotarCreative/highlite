@@ -1,7 +1,10 @@
 //! Server-only client for the Convex processor routes.
 //!
-//! Requests carry only the processor bearer token. The processor never sends
-//! an `Origin`, never follows a redirect, and bounds every response body.
+//! Requests carry only the processor bearer token. A claimed job also carries
+//! its opaque lease token on the source read and outcome write, so a worker
+//! whose lease was replaced cannot read or overwrite the newer claim. The
+//! processor never sends an `Origin`, never follows a redirect, and bounds
+//! every response body.
 
 use std::fmt;
 use std::time::Duration;
@@ -12,24 +15,53 @@ use serde::Deserialize;
 
 use crate::archive::MAX_COMPRESSED_BYTES;
 use crate::config::Config;
-use crate::ids::is_capture_session_id;
+use crate::ids::{is_capture_claim_token, is_capture_session_id};
 
-const MAX_JOBS_PER_POLL: usize = 100;
-const WORK_PATH: &str = "/api/capture-upload/work";
+const MAX_CLAIM_BYTES: usize = 64 * 1024;
+const CLAIM_PATH: &str = "/api/capture-upload/claim";
 const SOURCE_PATH: &str = "/api/capture-upload/source";
 const OUTCOME_PATH: &str = "/api/capture-upload/outcome";
+const LEASE_HEADER: &str = "x-highlite-processor-lease";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryClass {
+    Source,
+    Asr,
+    Artifact,
+    Internal,
+}
+
+impl RetryClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Asr => "asr",
+            Self::Artifact => "artifact",
+            Self::Internal => "internal",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Processed,
     Failed,
+    Retry(RetryClass),
 }
 
 impl Outcome {
-    pub fn as_str(self) -> &'static str {
+    pub fn status(self) -> &'static str {
         match self {
             Self::Processed => "processed",
             Self::Failed => "failed",
+            Self::Retry(_) => "retry",
+        }
+    }
+
+    fn retry_class(self) -> Option<RetryClass> {
+        match self {
+            Self::Retry(class) => Some(class),
+            _ => None,
         }
     }
 }
@@ -39,6 +71,8 @@ pub enum OutcomeAck {
     Recorded,
     /// The row expired or is no longer live. The raw result is gone.
     Gone,
+    /// A newer claim replaced this lease. The result must not be applied.
+    Stale,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +80,10 @@ pub struct Job {
     pub session_id: String,
     /// Epoch milliseconds.
     pub expires_at: u64,
+    /// Opaque, server-issued proof of this claim.
+    pub lease_token: String,
+    /// One-based attempt count persisted by the server.
+    pub attempt: u64,
 }
 
 #[derive(Debug)]
@@ -54,6 +92,8 @@ pub enum ApiError {
     Auth,
     /// The source or row no longer exists.
     Gone,
+    /// Another claim replaced this worker's lease.
+    Stale,
     /// The source is larger than the contract allows.
     TooLarge,
     /// A bounded server response could not be understood.
@@ -67,6 +107,7 @@ impl fmt::Display for ApiError {
         formatter.write_str(match self {
             Self::Auth => "processor credentials were rejected",
             Self::Gone => "the source is no longer available",
+            Self::Stale => "the processor claim is no longer current",
             Self::TooLarge => "the source exceeds the download bound",
             Self::InvalidResponse => "the processor response was invalid",
             Self::Transient(_) => "a transient processor request failed",
@@ -88,15 +129,17 @@ impl ApiError {
 
 #[async_trait]
 pub trait ProcessorApi: Send + Sync {
-    async fn work(&self) -> Result<Vec<Job>, ApiError>;
-    async fn source(&self, session_id: &str) -> Result<Vec<u8>, ApiError>;
-    async fn outcome(&self, session_id: &str, status: Outcome) -> Result<OutcomeAck, ApiError>;
+    /// Atomically claim one eligible job, or `None` when the queue is empty or
+    /// every row is inside its persisted retry deadline or another live lease.
+    async fn claim(&self) -> Result<Option<Job>, ApiError>;
+    async fn source(&self, job: &Job) -> Result<Vec<u8>, ApiError>;
+    async fn outcome(&self, job: &Job, status: Outcome) -> Result<OutcomeAck, ApiError>;
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WorkResponse {
-    jobs: Vec<JobResponse>,
+struct ClaimResponse {
+    job: Option<JobResponse>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +147,8 @@ struct WorkResponse {
 struct JobResponse {
     session_id: String,
     expires_at: u64,
+    lease_token: String,
+    attempt: u64,
 }
 
 pub struct ConvexClient {
@@ -145,11 +190,27 @@ impl ConvexClient {
     }
 }
 
+fn validate_job(job: JobResponse) -> Result<Job, ApiError> {
+    if !is_capture_session_id(&job.session_id)
+        || job.expires_at == 0
+        || !is_capture_claim_token(&job.lease_token)
+        || job.attempt == 0
+    {
+        return Err(ApiError::InvalidResponse);
+    }
+    Ok(Job {
+        session_id: job.session_id,
+        expires_at: job.expires_at,
+        lease_token: job.lease_token,
+        attempt: job.attempt,
+    })
+}
+
 #[async_trait]
 impl ProcessorApi for ConvexClient {
-    async fn work(&self) -> Result<Vec<Job>, ApiError> {
-        let url = self.endpoint(WORK_PATH, None)?;
-        let response = self.send(self.client.get(url)).await?;
+    async fn claim(&self) -> Result<Option<Job>, ApiError> {
+        let url = self.endpoint(CLAIM_PATH, None)?;
+        let response = self.send(self.client.post(url)).await?;
         match response.status() {
             StatusCode::OK => {}
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(ApiError::Auth),
@@ -160,39 +221,26 @@ impl ProcessorApi for ConvexClient {
             .bytes()
             .await
             .map_err(|_| ApiError::InvalidResponse)?;
-        if bytes.len() > 1024 * 1024 {
+        if bytes.len() > MAX_CLAIM_BYTES {
             return Err(ApiError::InvalidResponse);
         }
-        let body: WorkResponse =
+        let body: ClaimResponse =
             serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidResponse)?;
-        if body.jobs.len() > MAX_JOBS_PER_POLL {
-            return Err(ApiError::InvalidResponse);
-        }
-        let mut jobs = Vec::with_capacity(body.jobs.len());
-        for job in body.jobs {
-            if !is_capture_session_id(&job.session_id) || job.expires_at == 0 {
-                return Err(ApiError::InvalidResponse);
-            }
-            jobs.push(Job {
-                session_id: job.session_id,
-                expires_at: job.expires_at,
-            });
-        }
-        // The server promises oldest first; enforce it so a bounded list is
-        // processed in a deterministic order even if that changes.
-        jobs.sort_by_key(|job| job.expires_at);
-        Ok(jobs)
+        body.job.map(validate_job).transpose()
     }
 
-    async fn source(&self, session_id: &str) -> Result<Vec<u8>, ApiError> {
-        if !is_capture_session_id(session_id) {
+    async fn source(&self, job: &Job) -> Result<Vec<u8>, ApiError> {
+        if !is_capture_session_id(&job.session_id) || !is_capture_claim_token(&job.lease_token) {
             return Err(ApiError::InvalidResponse);
         }
-        let url = self.endpoint(SOURCE_PATH, Some(session_id))?;
-        let mut response = self.send(self.client.get(url)).await?;
+        let url = self.endpoint(SOURCE_PATH, Some(&job.session_id))?;
+        let mut response = self
+            .send(self.client.get(url).header(LEASE_HEADER, &job.lease_token))
+            .await?;
         match response.status() {
             StatusCode::OK => {}
             StatusCode::NOT_FOUND => return Err(ApiError::Gone),
+            StatusCode::CONFLICT => return Err(ApiError::Stale),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(ApiError::Auth),
             status => return Err(ApiError::transient(status)),
         }
@@ -216,16 +264,22 @@ impl ProcessorApi for ConvexClient {
         Ok(bytes)
     }
 
-    async fn outcome(&self, session_id: &str, status: Outcome) -> Result<OutcomeAck, ApiError> {
-        if !is_capture_session_id(session_id) {
+    async fn outcome(&self, job: &Job, status: Outcome) -> Result<OutcomeAck, ApiError> {
+        if !is_capture_session_id(&job.session_id) || !is_capture_claim_token(&job.lease_token) {
             return Err(ApiError::InvalidResponse);
         }
-        let mut url = self.endpoint(OUTCOME_PATH, Some(session_id))?;
-        url.query_pairs_mut().append_pair("status", status.as_str());
-        let response = self.send(self.client.post(url)).await?;
+        let mut url = self.endpoint(OUTCOME_PATH, Some(&job.session_id))?;
+        url.query_pairs_mut().append_pair("status", status.status());
+        if let Some(class) = status.retry_class() {
+            url.query_pairs_mut().append_pair("class", class.as_str());
+        }
+        let response = self
+            .send(self.client.post(url).header(LEASE_HEADER, &job.lease_token))
+            .await?;
         match response.status() {
             StatusCode::OK | StatusCode::NO_CONTENT => Ok(OutcomeAck::Recorded),
             StatusCode::NOT_FOUND => Ok(OutcomeAck::Gone),
+            StatusCode::CONFLICT => Ok(OutcomeAck::Stale),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Auth),
             status => Err(ApiError::transient(status)),
         }
@@ -258,8 +312,8 @@ mod tests {
     fn builds_the_documented_paths_without_a_path_prefix() {
         let client = ConvexClient::new(&config()).unwrap();
         assert_eq!(
-            client.endpoint(WORK_PATH, None).unwrap().as_str(),
-            "https://example.convex.site/api/capture-upload/work"
+            client.endpoint(CLAIM_PATH, None).unwrap().as_str(),
+            "https://example.convex.site/api/capture-upload/claim"
         );
         assert_eq!(
             client
@@ -276,6 +330,7 @@ mod tests {
         query: Option<String>,
         authorization: Option<String>,
         origin: Option<String>,
+        lease: Option<String>,
     }
 
     type SeenLog = std::sync::Arc<std::sync::Mutex<Vec<Seen>>>;
@@ -297,19 +352,28 @@ mod tests {
                 .get(axum::http::header::ORIGIN)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned),
+            lease: headers
+                .get(LEASE_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
         });
     }
 
-    async fn fake_work(
+    const SESSION: &str = "cap_0123456789abcdefghijABCD";
+    const LEASE: &str = "clm_0123456789abcdefghijABCDEFGH";
+
+    async fn fake_claim(
         axum::extract::State(seen): axum::extract::State<SeenLog>,
         headers: axum::http::HeaderMap,
     ) -> axum::Json<serde_json::Value> {
-        record(&headers, &seen, WORK_PATH.to_owned(), None);
+        record(&headers, &seen, CLAIM_PATH.to_owned(), None);
         axum::Json(serde_json::json!({
-            "jobs": [{
-                "sessionId": "cap_0123456789abcdefghijABCD",
-                "expiresAt": chrono_like_future()
-            }]
+            "job": {
+                "sessionId": SESSION,
+                "expiresAt": chrono_like_future(),
+                "leaseToken": LEASE,
+                "attempt": 2
+            }
         }))
     }
 
@@ -343,12 +407,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn talks_to_the_documented_routes_with_server_only_headers() {
+    async fn claims_and_talks_to_the_documented_routes_with_server_only_headers() {
         use axum::routing::{get, post};
 
         let seen: SeenLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let app = axum::Router::new()
-            .route(WORK_PATH, get(fake_work))
+            .route(CLAIM_PATH, post(fake_claim))
             .route(SOURCE_PATH, get(fake_source))
             .route(OUTCOME_PATH, post(fake_outcome))
             .with_state(seen.clone());
@@ -361,21 +425,24 @@ mod tests {
         let mut config = config();
         config.convex_site = Url::parse(&format!("http://{address}")).unwrap();
         let client = ConvexClient::new(&config).unwrap();
-        let session = "cap_0123456789abcdefghijABCD";
 
-        let jobs = client.work().await.unwrap();
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].session_id, session);
-        assert_eq!(client.source(session).await.unwrap(), b"PK\x03\x04source");
+        let job = client.claim().await.unwrap().expect("a claimed job");
+        assert_eq!(job.session_id, SESSION);
+        assert_eq!(job.lease_token, LEASE);
+        assert_eq!(job.attempt, 2);
+        assert_eq!(client.source(&job).await.unwrap(), b"PK\x03\x04source");
         assert_eq!(
-            client.outcome(session, Outcome::Processed).await.unwrap(),
+            client
+                .outcome(&job, Outcome::Retry(RetryClass::Asr))
+                .await
+                .unwrap(),
             OutcomeAck::Recorded
         );
 
         server.abort();
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 3);
-        assert_eq!(seen[0].path, WORK_PATH);
+        assert_eq!(seen[0].path, CLAIM_PATH);
         assert_eq!(seen[1].path, SOURCE_PATH);
         assert_eq!(
             seen[1].query.as_deref(),
@@ -384,7 +451,7 @@ mod tests {
         assert_eq!(seen[2].path, OUTCOME_PATH);
         assert_eq!(
             seen[2].query.as_deref(),
-            Some("id=cap_0123456789abcdefghijABCD&status=processed")
+            Some("id=cap_0123456789abcdefghijABCD&status=retry&class=asr")
         );
         for request in seen.iter() {
             assert_eq!(
@@ -392,6 +459,35 @@ mod tests {
                 Some("Bearer pppppppppppppppppppppppppppppppp")
             );
             assert!(request.origin.is_none());
+        }
+        assert_eq!(seen[0].lease, None);
+        assert_eq!(seen[1].lease.as_deref(), Some(LEASE));
+        assert_eq!(seen[2].lease.as_deref(), Some(LEASE));
+    }
+
+    #[test]
+    fn rejects_an_invalid_claim_shape() {
+        for job in [
+            JobResponse {
+                session_id: SESSION.to_owned(),
+                expires_at: 0,
+                lease_token: LEASE.to_owned(),
+                attempt: 1,
+            },
+            JobResponse {
+                session_id: SESSION.to_owned(),
+                expires_at: 1,
+                lease_token: "cap_bad".to_owned(),
+                attempt: 1,
+            },
+            JobResponse {
+                session_id: SESSION.to_owned(),
+                expires_at: 1,
+                lease_token: LEASE.to_owned(),
+                attempt: 0,
+            },
+        ] {
+            assert!(validate_job(job).is_err());
         }
     }
 }

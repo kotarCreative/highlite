@@ -17,6 +17,12 @@ export const CAPTURE_MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 /** Maximum live slots (reserved + queued) for one workspace. */
 export const CAPTURE_QUEUE_LIMIT = 20;
 
+/**
+ * Bounded scan for processor discovery. The live cap is 20, but skipping a few
+ * malformed legacy/corrupt rows must not hide the valid rows behind them.
+ */
+export const CAPTURE_CLAIM_SCAN_LIMIT = CAPTURE_QUEUE_LIMIT * 5;
+
 /** Temporary retention for a queued raw source and its stored file. */
 export const CAPTURE_SOURCE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -29,6 +35,39 @@ export const CAPTURE_RESERVATION_TTL_MS = 2 * 60 * 1000;
 
 /** Browser-visible ingest and server-only processor tokens are base64url. */
 export const CAPTURE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,}$/;
+
+/**
+ * Per-job processor lease. A claim is atomic and short-lived: while it is live
+ * another claim skips the row. A source read or outcome must present the
+ * current token while that lease is still live; an expired token is stale even
+ * if no later claim has replaced it yet.
+ */
+export const CAPTURE_CLAIM_LEASE_MS = 60 * 60 * 1000;
+export const CAPTURE_CLAIM_TOKEN_PATTERN = /^clm_[A-Za-z0-9_-]{20,64}$/;
+export const CAPTURE_CLAIM_HEADER = 'X-Highlite-Processor-Lease';
+export const CAPTURE_CLAIM_HEADER_LOWER = CAPTURE_CLAIM_HEADER.toLowerCase();
+
+/**
+ * Persisted transient retry policy. Only an explicit retry report increments
+ * `processorRetryCount`; a lost acknowledgement or an expired lease does not.
+ * The first explicit failure waits one base interval and each later one
+ * doubles it up to the cap. At the finite retry ceiling the row becomes a
+ * terminal `failed` instead of retrying forever.
+ */
+export const CAPTURE_RETRY_BASE_MS = 15 * 1000;
+export const CAPTURE_RETRY_MAX_MS = 60 * 60 * 1000;
+export const CAPTURE_MAX_TRANSIENT_RETRIES = 5;
+
+export type CaptureRetryClass = 'source' | 'asr' | 'artifact' | 'internal';
+
+export function captureRetryDelayMs(attempts: number): number {
+  const bounded = Math.min(Math.max(Math.trunc(attempts), 1), 12);
+  return Math.min(CAPTURE_RETRY_MAX_MS, CAPTURE_RETRY_BASE_MS * 2 ** (bounded - 1));
+}
+
+export function isCaptureRetryClass(value: string): value is CaptureRetryClass {
+  return value === 'source' || value === 'asr' || value === 'artifact' || value === 'internal';
+}
 
 /**
  * Versioned site-capability token format: `s1_<publicKey>_<mac>`.
@@ -112,6 +151,10 @@ export function isCaptureSessionId(value: string): boolean {
   return CAPTURE_SESSION_ID_PATTERN.test(value);
 }
 
+export function isCaptureClaimToken(value: string): boolean {
+  return CAPTURE_CLAIM_TOKEN_PATTERN.test(value);
+}
+
 /**
  * Normalize the configured exact browser Origin. The existing embed origin
  * policy owns HTTPS/loopback rules, bare-origin shape, and canonicalization.
@@ -154,4 +197,16 @@ export function newCaptureSessionId(): string {
   }
   const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return `cap_${encoded}`;
+}
+
+/** Mint the opaque bearer for one processor claim. It is never browser-visible. */
+export function newCaptureClaimToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `clm_${encoded}`;
 }

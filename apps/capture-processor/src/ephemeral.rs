@@ -168,7 +168,7 @@ impl From<SourceError> for ProcessError {
     fn from(error: SourceError) -> Self {
         match error {
             SourceError::Invalid(_) => Self::InvalidArchive,
-            SourceError::Transient(_) => Self::ProcessingFailed,
+            SourceError::Transient { .. } => Self::ProcessingFailed,
         }
     }
 }

@@ -8,6 +8,7 @@ import schema from './schema';
 import betterAuthSchema from './betterAuth/schema';
 import { createCaptureCapability } from './lib/captureCapability';
 import {
+  CAPTURE_MAX_TRANSIENT_RETRIES,
   CAPTURE_MAX_UPLOAD_BYTES,
   CAPTURE_QUEUE_LIMIT,
   parseCaptureCapability,
@@ -1414,10 +1415,45 @@ describe('hosted capture processing', () => {
   const processorHeaders = { Authorization: `Bearer ${PROCESSOR_TOKEN}` };
   const workPath = '/api/capture-upload/work';
 
-  function finish(t: Test, id: string, status: string, headers = processorHeaders) {
-    return t.fetch(`/api/capture-upload/outcome?id=${id}&status=${status}`, {
+  function finish(
+    t: Test,
+    id: string,
+    status: string,
+    headers = processorHeaders,
+    options: { leaseToken?: string; failureClass?: string } = {},
+  ) {
+    const query = new URLSearchParams({ id, status });
+    if (options.failureClass !== undefined) query.set('class', options.failureClass);
+    return t.fetch(`/api/capture-upload/outcome?${query.toString()}`, {
       method: 'POST',
-      headers,
+      headers: {
+        ...headers,
+        ...(options.leaseToken !== undefined
+          ? { 'X-Highlite-Processor-Lease': options.leaseToken }
+          : {}),
+      },
+    });
+  }
+
+  function claim(t: Test, headers: Record<string, string> = processorHeaders) {
+    return t.fetch('/api/capture-upload/claim', { method: 'POST', headers });
+  }
+
+  async function claimed(t: Test) {
+    const response = await claim(t);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    const payload = (await response.json()) as {
+      job: { sessionId: string; expiresAt: number; leaseToken: string; attempt: number } | null;
+    };
+    return payload.job;
+  }
+
+  async function captureRow(t: Test, sessionId: string) {
+    return await t.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      return rows.find((row) => row.sessionId === sessionId) ?? null;
     });
   }
 
@@ -1544,5 +1580,333 @@ describe('hosted capture processing', () => {
       jobs: [],
     });
     expect((await source(t, sessionId)).status).toBe(404);
+  });
+
+  test('claims one job atomically and rejects a stale source or outcome token', async () => {
+    const t = newTest();
+    const { seed, site } = await setupCapture(t, { slug: 'hosted-claim', role: 'member' });
+    const { sessionId } = await (await upload(t, site)).json();
+
+    expect((await claim(t, {})).status).toBe(401);
+    expect((await claim(t, { ...processorHeaders, Origin: ORIGIN })).status).toBe(403);
+    expect((await t.fetch(`${workPath}?extra=1`, { headers: processorHeaders })).status).toBe(400);
+    expect(
+      (
+        await t.fetch('/api/capture-upload/claim?extra=1', {
+          method: 'POST',
+          headers: processorHeaders,
+        })
+      ).status,
+    ).toBe(400);
+
+    const first = await claimed(t);
+    expect(first).toMatchObject({ sessionId, attempt: 1 });
+    expect(first!.leaseToken).toMatch(/^clm_/);
+    expect(first!.expiresAt).toBeGreaterThan(Date.now());
+
+    // A live lease holds the row out of discovery and out of a second claim,
+    // but the legacy read-only work route still reports no job.
+    expect(await claimed(t)).toBeNull();
+    expect(await (await t.fetch(workPath, { headers: processorHeaders })).json()).toEqual({
+      jobs: [],
+    });
+
+    // A worker without the current lease cannot read the source.
+    expect((await source(t, sessionId, { token: null })).status).toBe(401);
+    const noLeaseSource = await t.fetch(`/api/capture-upload/source?id=${sessionId}`, {
+      headers: processorHeaders,
+    });
+    expect(noLeaseSource.status).toBe(409);
+    const wrongLeaseSource = await t.fetch(`/api/capture-upload/source?id=${sessionId}`, {
+      headers: {
+        ...processorHeaders,
+        'X-Highlite-Processor-Lease': 'clm_aaaaaaaaaaaaaaaaaaaaaaaa',
+      },
+    });
+    expect(wrongLeaseSource.status).toBe(409);
+    const leasedSource = await t.fetch(`/api/capture-upload/source?id=${sessionId}`, {
+      headers: {
+        ...processorHeaders,
+        'X-Highlite-Processor-Lease': first!.leaseToken,
+      },
+    });
+    expect(leasedSource.status).toBe(200);
+
+    // A stale outcome cannot overwrite the current claim.
+    expect(
+      (
+        await finish(t, sessionId, 'processed', processorHeaders, {
+          leaseToken: 'clm_aaaaaaaaaaaaaaaaaaaaaaaa',
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await finish(t, sessionId, 'processed', processorHeaders, {
+          leaseToken: first!.leaseToken,
+        })
+      ).status,
+    ).toBe(204);
+    expect(await claimed(t)).toBeNull();
+    expect(await storedFileCount(t)).toBe(0);
+    expect(await captureRow(t, sessionId)).toMatchObject({ status: 'processed' });
+    expect(seed.orgId).toBeTruthy();
+  });
+
+  test('recovers an expired claim with a new token and rejects the abandoned worker', async () => {
+    const t = newTest();
+    const { site } = await setupCapture(t, { slug: 'hosted-recover', role: 'member' });
+    const { sessionId } = await (await upload(t, site)).json();
+
+    const first = await claimed(t);
+    expect(first).not.toBeNull();
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      const row = rows.find((candidate) => candidate.sessionId === sessionId)!;
+      await ctx.db.patch(row._id, { processorLeaseExpiresAt: Date.now() - 1 });
+    });
+
+    const second = await claimed(t);
+    expect(second).toMatchObject({ sessionId, attempt: 2 });
+    expect(second!.leaseToken).not.toBe(first!.leaseToken);
+
+    expect(
+      (
+        await finish(t, sessionId, 'processed', processorHeaders, {
+          leaseToken: first!.leaseToken,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await finish(t, sessionId, 'processed', processorHeaders, {
+          leaseToken: second!.leaseToken,
+        })
+      ).status,
+    ).toBe(204);
+  });
+
+  test('persists bounded exponential backoff and terminal classification', async () => {
+    const t = newTest();
+    const { site } = await setupCapture(t, { slug: 'hosted-backoff', role: 'member' });
+    const { sessionId } = await (await upload(t, site)).json();
+
+    const job = await claimed(t);
+    expect(job).not.toBeNull();
+    expect(
+      (
+        await finish(t, job!.sessionId, 'retry', processorHeaders, {
+          leaseToken: job!.leaseToken,
+          failureClass: 'asr',
+        })
+      ).status,
+    ).toBe(204);
+    const afterRetry = await captureRow(t, job!.sessionId);
+    expect(afterRetry).toMatchObject({
+      status: 'queued',
+      processorAttempts: 1,
+      processorRetryCount: 1,
+      processorLastFailureClass: 'asr',
+    });
+    expect(afterRetry?.processorClaimToken).toBe(job!.leaseToken);
+    expect(afterRetry?.processorLeaseExpiresAt).toBeUndefined();
+    const firstDelay = afterRetry!.processorNextAttemptAt! - Date.now();
+    expect(firstDelay).toBeGreaterThan(0);
+    expect(firstDelay).toBeLessThanOrEqual(60_000);
+
+    // A persisted deadline hides the row from both work and claim until it
+    // passes; the attempt count is not reset by a processor restart.
+    expect(await claimed(t)).toBeNull();
+    expect(await (await t.fetch(workPath, { headers: processorHeaders })).json()).toEqual({
+      jobs: [],
+    });
+
+    // During backoff the released claim token is already expired, and a
+    // previously claimed row never accepts a tokenless caller again.
+    expect((await source(t, sessionId, { token: null })).status).toBe(401);
+    const tokenlessSource = await t.fetch(`/api/capture-upload/source?id=${sessionId}`, {
+      headers: processorHeaders,
+    });
+    expect(tokenlessSource.status).toBe(409);
+    const oldTokenSource = await t.fetch(`/api/capture-upload/source?id=${sessionId}`, {
+      headers: {
+        ...processorHeaders,
+        'X-Highlite-Processor-Lease': job!.leaseToken,
+      },
+    });
+    expect(oldTokenSource.status).toBe(409);
+    expect(
+      (
+        await finish(t, sessionId, 'processed', processorHeaders, {
+          leaseToken: job!.leaseToken,
+        })
+      ).status,
+    ).toBe(409);
+    expect((await finish(t, sessionId, 'processed', processorHeaders)).status).toBe(409);
+    expect(await captureRow(t, sessionId)).toMatchObject({ status: 'queued' });
+    expect(await storedFileCount(t)).toBe(1);
+
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      const row = rows.find((candidate) => candidate.sessionId === sessionId)!;
+      await ctx.db.patch(row._id, { processorNextAttemptAt: Date.now() - 1 });
+    });
+    const retryJob = await claimed(t);
+    expect(retryJob).toMatchObject({ sessionId, attempt: 2 });
+
+    expect(
+      (
+        await finish(t, retryJob!.sessionId, 'retry', processorHeaders, {
+          leaseToken: retryJob!.leaseToken,
+          failureClass: 'source',
+        })
+      ).status,
+    ).toBe(204);
+    const afterSecondRetry = await captureRow(t, job!.sessionId);
+    expect(afterSecondRetry).toMatchObject({
+      processorRetryCount: 2,
+      processorClaimToken: retryJob!.leaseToken,
+    });
+    const secondDelay = afterSecondRetry!.processorNextAttemptAt! - Date.now();
+    expect(secondDelay).toBeGreaterThan(firstDelay);
+    expect(secondDelay).toBeLessThanOrEqual(120_000);
+
+    // Stale and malformed retry reports are rejected without changing the row.
+    expect(
+      (
+        await finish(t, retryJob!.sessionId, 'retry', processorHeaders, {
+          leaseToken: 'clm_aaaaaaaaaaaaaaaaaaaaaaaa',
+          failureClass: 'source',
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await finish(t, retryJob!.sessionId, 'bad-status', processorHeaders, {
+          leaseToken: retryJob!.leaseToken,
+          failureClass: 'unknown',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await finish(t, retryJob!.sessionId, 'retry', processorHeaders, {
+          leaseToken: retryJob!.leaseToken,
+          failureClass: 'unknown',
+        })
+      ).status,
+    ).toBe(400);
+
+    // A terminal result still removes the source and does not enter the retry
+    // path. The attempt count remains diagnostic until the row expires.
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      const row = rows.find((candidate) => candidate.sessionId === sessionId)!;
+      await ctx.db.patch(row._id, { processorNextAttemptAt: Date.now() - 1 });
+    });
+    const terminalJob = await claimed(t);
+    expect(terminalJob).toMatchObject({ sessionId, attempt: 3 });
+    expect(
+      (
+        await finish(t, terminalJob!.sessionId, 'failed', processorHeaders, {
+          leaseToken: terminalJob!.leaseToken,
+        })
+      ).status,
+    ).toBe(204);
+    expect(await captureRow(t, sessionId)).toMatchObject({
+      status: 'failed',
+      processorAttempts: 3,
+    });
+    expect(await storedFileCount(t)).toBe(0);
+    expect(await claimed(t)).toBeNull();
+  });
+
+  test('bounds explicit retries without spending the budget on reclaims', async () => {
+    const t = newTest();
+    const { site } = await setupCapture(t, { slug: 'hosted-retry-budget', role: 'member' });
+    const { sessionId } = await (await upload(t, site)).json();
+
+    // An expired lease is reclaimable and must not count as a job-specific
+    // failure. Do it twice before the first explicit retry report.
+    let job = await claimed(t);
+    for (let reclaim = 0; reclaim < 2; reclaim++) {
+      await t.run(async (ctx) => {
+        const rows = await ctx.db.query('captureUploads').collect();
+        const row = rows.find((candidate) => candidate.sessionId === sessionId)!;
+        await ctx.db.patch(row._id, { processorLeaseExpiresAt: Date.now() - 1 });
+      });
+      job = await claimed(t);
+      expect(job).not.toBeNull();
+      expect((await captureRow(t, sessionId))?.processorRetryCount).toBeUndefined();
+    }
+
+    for (let attempt = 1; attempt <= CAPTURE_MAX_TRANSIENT_RETRIES; attempt++) {
+      expect(
+        (
+          await finish(t, sessionId, 'retry', processorHeaders, {
+            leaseToken: job!.leaseToken,
+            failureClass: 'asr',
+          })
+        ).status,
+      ).toBe(204);
+      const row = await captureRow(t, sessionId);
+      expect(row?.processorRetryCount).toBe(attempt);
+      if (attempt === CAPTURE_MAX_TRANSIENT_RETRIES) {
+        expect(row).toMatchObject({ status: 'failed' });
+        expect(row?.storageId).toBeUndefined();
+        expect(row?.processorClaimToken).toBeUndefined();
+        expect(await storedFileCount(t)).toBe(0);
+        expect(await claimed(t)).toBeNull();
+        break;
+      }
+      expect(row?.status).toBe('queued');
+      await t.run(async (ctx) => {
+        const rows = await ctx.db.query('captureUploads').collect();
+        const candidate = rows.find((row) => row.sessionId === sessionId)!;
+        await ctx.db.patch(candidate._id, { processorNextAttemptAt: Date.now() - 1 });
+      });
+      job = await claimed(t);
+      expect(job).not.toBeNull();
+    }
+  });
+
+  test('skips malformed IDs and expiry instead of blocking claim or work', async () => {
+    const t = newTest();
+    const { seed } = await setupCapture(t, { slug: 'hosted-malformed', role: 'member' });
+    const now = Date.now();
+    const sessionId = 'cap_valid_malformed_queue_0001';
+
+    // More malformed rows than the live queue cap must not hide a valid row.
+    for (let index = 0; index < 25; index++) {
+      await seedQueuedRow(t, {
+        orgId: seed.orgId,
+        uploadId: uuid(900 + index),
+        sessionId: `not-a-capture-session-${index}`,
+        createdAt: now + index,
+        expiresAt: now + 60_000 + index,
+      });
+    }
+    await seedQueuedRow(t, {
+      orgId: seed.orgId,
+      uploadId: uuid(950),
+      sessionId: 'cap_expired_but_malformed_expiry',
+      createdAt: now,
+      expiresAt: 0,
+    });
+    await seedQueuedRow(t, {
+      orgId: seed.orgId,
+      uploadId: uuid(951),
+      sessionId,
+      createdAt: now + 100,
+      expiresAt: now + 120_000,
+    });
+
+    const work = await t.fetch(workPath, { headers: processorHeaders });
+    expect(work.status).toBe(200);
+    expect((await work.json()).jobs).toEqual([{ sessionId, expiresAt: now + 120_000 }]);
+
+    const job = await claimed(t);
+    expect(job).toMatchObject({ sessionId, attempt: 1 });
+    expect(job!.leaseToken).toMatch(/^clm_/);
   });
 });
