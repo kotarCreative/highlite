@@ -5,6 +5,8 @@ import {
   RAW_CAPTURE_SESSION_METADATA_HEADER,
   RAW_CAPTURE_UPLOAD_MAX_BYTES,
   RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER,
+  RawCaptureUploadError,
+  videoCaptureStatus,
   type ContinuousVideoProvider,
   type FrameProvider,
   type HighliteManifest,
@@ -106,6 +108,38 @@ describe('SDK continuous source video', () => {
       expect(bundle.manifest.captureWarnings).not.toContain(
         'Continuous source video is unavailable in this browser.',
       );
+    } finally {
+      await controller.destroy();
+    }
+  });
+});
+
+describe('SDK continuous video truncation', () => {
+  it('records the cap warning and emits one truncation event after finalize', async () => {
+    stubSdkBrowser();
+    const provider = videoFrameProvider(new Blob(['video'], { type: 'video/webm' }));
+    provider.getVideoCaptureStatus = () => videoCaptureStatus(8 * 1024 * 1024, 120_000, 'duration');
+    const controller = createHighlite({
+      ui: 'headless',
+      capture: { microphone: false, frames: 'prompt', video: true, interactions: false },
+      clock: { now: () => 1_000 },
+      frameProvider: provider,
+    });
+    const truncated: string[] = [];
+    controller.on('capture-truncated', ({ limit, message }) => {
+      truncated.push(`${limit}:${message}`);
+    });
+
+    try {
+      await controller.start();
+      const bundle = await controller.stop();
+
+      expect(truncated).toHaveLength(1);
+      expect(truncated[0]).toMatch(/^duration:.*2 minute/);
+      expect(bundle.manifest.captureWarnings).toContain(
+        'Source video reached the 2 minute recording cap and was truncated. The captured portion is kept.',
+      );
+      expect(bundle.manifest.artifacts.video).toBe('video.webm');
     } finally {
       await controller.destroy();
     }
@@ -296,10 +330,11 @@ describe('SDK raw capture upload', () => {
     }
   });
 
-  it('rejects a capture above the 12 MiB cap before making a request', async () => {
+  it('rejects a provably oversized capture before building the ZIP or making a request', async () => {
     stubSdkBrowser();
     const fetchMock = vi.fn(async () => queuedResponse());
     vi.stubGlobal('fetch', fetchMock);
+    const generate = vi.spyOn(JSZip.prototype, 'generateAsync');
     const { controller } = await captureWithVideo(
       new Blob([new Uint8Array(RAW_CAPTURE_UPLOAD_MAX_BYTES)], { type: 'video/webm' }),
     );
@@ -307,7 +342,57 @@ describe('SDK raw capture upload', () => {
     try {
       await expect(
         controller.uploadRaw({ endpoint: uploadEndpoint, token: uploadToken }),
-      ).rejects.toThrow(/12 MiB upload limit/);
+      ).rejects.toMatchObject({
+        name: 'RawCaptureUploadError',
+        code: 'oversized',
+        retryable: false,
+        message: 'The raw capture exceeds the 12 MiB upload limit.',
+      });
+      expect(generate).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      generate.mockRestore();
+      await controller.destroy();
+    }
+  });
+
+  it('marks transient HTTP failures retryable and permanent rejections terminal', async () => {
+    stubSdkBrowser();
+    const { controller } = await captureWithVideo();
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('{}', { status: 503 })),
+      );
+      await expect(
+        controller.uploadRaw({ endpoint: uploadEndpoint, token: uploadToken }),
+      ).rejects.toMatchObject({ code: 'http', retryable: true });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('{}', { status: 403 })),
+      );
+      await expect(
+        controller.uploadRaw({ endpoint: uploadEndpoint, token: uploadToken }),
+      ).rejects.toMatchObject({ code: 'http', retryable: false });
+    } finally {
+      await controller.destroy();
+    }
+  });
+
+  it('uses a typed configuration failure without touching the capture', async () => {
+    stubSdkBrowser();
+    const fetchMock = vi.fn(async () => queuedResponse());
+    vi.stubGlobal('fetch', fetchMock);
+    const { controller } = await captureWithVideo();
+
+    try {
+      const error = await controller
+        .uploadRaw({ endpoint: '', token: uploadToken })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(RawCaptureUploadError);
+      expect(error).toMatchObject({ code: 'not_configured', retryable: false });
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       await controller.destroy();

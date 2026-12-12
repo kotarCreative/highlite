@@ -76,7 +76,9 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
   after a completed capture releases the SDK bundle and revokes object URLs.
 - **Visible failure and manual retry.** A failure after **Stop & upload** must stay visible
   with an explicit retry action. There is no automatic retry; a manual retry may reuse the
-  same stable UUID.
+  same stable UUID. A provably oversized store-only archive is terminal and must not offer a
+  retry, while a transient rejection may. Continuous source video stops at the shared SDK
+  byte/time cap and reports truncation without discarding the captured portion.
 - **Transient queued stage, not processed.** The upload response distinguishes a transient
   `queued` stage from `processed`; the current portal embed produces a transiently queued raw
   source only. Never label it compiled, processed, transcribed, or ready.

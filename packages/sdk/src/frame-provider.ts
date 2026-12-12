@@ -1,4 +1,11 @@
 import type { FrameProvider } from '@highlite/core';
+import {
+  VIDEO_CAPTURE_MAX_BYTES,
+  VIDEO_CAPTURE_MAX_DURATION_MS,
+  videoCaptureStatus,
+  type VideoCaptureStatus,
+  type VideoCaptureTruncation,
+} from './capture-budget';
 
 interface CurrentTabDisplayOptions extends DisplayMediaStreamOptions {
   /** Chromium-only: preselect the tab that is asking instead of the last shared surface. */
@@ -23,6 +30,11 @@ export interface ContinuousVideoProvider {
   startVideo(): Promise<boolean>;
   /** Stop recording and return the retained bytes, or null when none were captured. */
   finishVideo(): Promise<Blob | null>;
+  /**
+   * Latest recorder snapshot, including whether the byte or time cap ended the
+   * recording early. Optional for third-party providers.
+   */
+  getVideoCaptureStatus?(): VideoCaptureStatus | null;
 }
 
 /** Modest encoder bounds keep a first-pilot upload near the 12 MiB request cap. */
@@ -33,8 +45,6 @@ const VIDEO_MIME_CANDIDATES = [
   'video/mp4',
 ] as const;
 const VIDEO_BITS_PER_SECOND = 500_000;
-const MAX_VIDEO_BYTES = 8 * 1024 * 1024;
-const MAX_VIDEO_DURATION_MS = 120_000;
 const VIDEO_CHUNK_INTERVAL_MS = 1_000;
 
 export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideoProvider {
@@ -45,6 +55,9 @@ export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideo
   #videoChunks: Blob[] = [];
   #videoMimeType = '';
   #videoBytes = 0;
+  #videoStartedAt: number | undefined;
+  #videoTruncation: VideoCaptureTruncation = null;
+  #videoLastStatus: VideoCaptureStatus | null = null;
   #videoTimer: ReturnType<typeof setTimeout> | undefined;
   #videoStopPromise: Promise<void> | undefined;
 
@@ -118,31 +131,56 @@ export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideo
       });
       this.#videoMimeType = recorder.mimeType || mimeType;
       this.#videoBytes = 0;
+      this.#videoStartedAt = Date.now();
+      this.#videoTruncation = null;
+      this.#videoLastStatus = null;
       this.#videoChunks = [];
       this.#videoStopPromise = undefined;
       recorder.addEventListener('dataavailable', (event: BlobEvent) => {
         if (event.data.size === 0) return;
         this.#videoChunks.push(event.data);
         this.#videoBytes += event.data.size;
-        if (this.#videoBytes >= MAX_VIDEO_BYTES) void this.#stopVideoRecorder();
+        if (this.#videoBytes >= VIDEO_CAPTURE_MAX_BYTES) {
+          this.#videoTruncation ??= 'bytes';
+          void this.#stopVideoRecorder();
+        }
       });
       recorder.start(VIDEO_CHUNK_INTERVAL_MS);
       this.#videoRecorder = recorder;
       this.#videoTimer = setTimeout(() => {
         this.#videoTimer = undefined;
+        this.#videoTruncation ??= 'duration';
         void this.#stopVideoRecorder();
-      }, MAX_VIDEO_DURATION_MS);
+      }, VIDEO_CAPTURE_MAX_DURATION_MS);
       return true;
     } catch {
       this.#videoRecorder = undefined;
       this.#videoChunks = [];
       this.#videoBytes = 0;
+      this.#videoStartedAt = undefined;
+      this.#videoTruncation = null;
       return false;
     }
   }
 
+  getVideoCaptureStatus(): VideoCaptureStatus | null {
+    if (this.#videoLastStatus) return this.#videoLastStatus;
+    if (this.#videoStartedAt === undefined) return null;
+    return videoCaptureStatus(
+      this.#videoBytes,
+      Date.now() - this.#videoStartedAt,
+      this.#videoTruncation,
+    );
+  }
+
   async finishVideo(): Promise<Blob | null> {
     await this.#stopVideoRecorder();
+    const elapsedMs =
+      this.#videoStartedAt === undefined
+        ? 0
+        : Math.min(VIDEO_CAPTURE_MAX_DURATION_MS, Date.now() - this.#videoStartedAt);
+    this.#videoLastStatus = videoCaptureStatus(this.#videoBytes, elapsedMs, this.#videoTruncation);
+    this.#videoStartedAt = undefined;
     const chunks = this.#videoChunks;
     this.#videoChunks = [];
     this.#videoBytes = 0;

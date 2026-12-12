@@ -1,4 +1,9 @@
-import type { HighliteBundle, HighliteController, HighliteEventHandler } from '@highlite/sdk';
+import {
+  estimateRawCaptureSize,
+  type HighliteBundle,
+  type HighliteController,
+  type HighliteEventHandler,
+} from '@highlite/sdk';
 import { encodeSessionMetadataHeader } from '../../convex/lib/sessionMetadata';
 
 export const EMBED_UPLOAD_UI_ATTRIBUTE = 'data-highlite-embed-upload';
@@ -14,6 +19,11 @@ export const EMBED_UPLOAD_STATUS_COPY = {
   missingVideo: 'No source video was recorded, so this capture cannot be uploaded.',
   interrupted:
     'Recording stopped before Stop & upload, so nothing was uploaded. Dismiss to discard this capture.',
+  approachingLimit: 'The capture is close to the 12 MiB upload limit.',
+  oversized:
+    'The capture exceeds the 12 MiB upload limit, so nothing was uploaded. This capture cannot be retried.',
+  videoTruncated:
+    'Source video reached its recording cap and was truncated. The captured portion will be uploaded.',
 } as const;
 
 export type EmbedUploadPhase = 'idle' | 'preparing' | 'uploading' | 'queued' | 'failed';
@@ -22,6 +32,8 @@ export interface EmbedUploadState {
   visible: boolean;
   phase: EmbedUploadPhase;
   message: string;
+  /** Non-blocking budget or truncation advice; keeps the panel open when set. */
+  notice: string | null;
   canRetry: boolean;
   canDismiss: boolean;
 }
@@ -62,6 +74,7 @@ function closedState(): EmbedUploadState {
     visible: false,
     phase: 'idle',
     message: '',
+    notice: null,
     canRetry: false,
     canDismiss: false,
   };
@@ -74,9 +87,18 @@ function hasSourceVideo(bundle: HighliteBundle): boolean {
   return video instanceof Blob && video.size > 0;
 }
 
-function failureMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return EMBED_UPLOAD_STATUS_COPY.failed;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function failureDetails(error: unknown): { message: string; allowRetry: boolean } {
+  const message =
+    error instanceof Error && error.message ? error.message : EMBED_UPLOAD_STATUS_COPY.failed;
+  // The SDK marks known failures explicitly. An older or third-party rejection
+  // stays visibly retryable, matching the previous behavior.
+  const allowRetry =
+    isRecord(error) && typeof error.retryable === 'boolean' ? error.retryable : true;
+  return { message, allowRetry };
 }
 
 /**
@@ -101,6 +123,7 @@ export function createEmbedUploadFlow(
   let destroyed = false;
   let frozenMetadataHeader: string | undefined;
   let metadataCaptured = false;
+  let captureTruncation: string | null = null;
   const listeners = new Set<(state: EmbedUploadState) => void>();
 
   const emit = (): void => {
@@ -133,6 +156,7 @@ export function createEmbedUploadFlow(
     pendingBundle = null;
     frozenMetadataHeader = undefined;
     metadataCaptured = false;
+    captureTruncation = null;
     const wasVisible = state.visible;
     state = closedState();
     if (wasVisible) emit();
@@ -159,6 +183,7 @@ export function createEmbedUploadFlow(
       visible: true,
       phase: 'failed',
       message,
+      notice: captureTruncation,
       canRetry: allowRetry,
       canDismiss: true,
     };
@@ -173,17 +198,36 @@ export function createEmbedUploadFlow(
       fail(EMBED_UPLOAD_STATUS_COPY.missingVideo, false);
       return;
     }
+
+    const estimate = estimateRawCaptureSize(bundle);
+    if (estimate.phase === 'over_limit') {
+      // The shared estimator proves the STORE archive is over the hard cap, so
+      // do not build or send it. This is not a retryable failure.
+      fail(EMBED_UPLOAD_STATUS_COPY.oversized, false);
+      return;
+    }
     retryable = true;
+
+    const advice: string[] = [];
+    if (estimate.phase === 'near_limit') {
+      advice.push(EMBED_UPLOAD_STATUS_COPY.approachingLimit);
+    }
+    if (captureTruncation) advice.push(captureTruncation);
 
     abortAttempt();
     attemptToken += 1;
     const token = attemptToken;
     const current = new AbortController();
     abort = current;
+    const uploadingMessage =
+      advice.length > 0
+        ? `${EMBED_UPLOAD_STATUS_COPY.uploading} ${advice.join(' ')}`
+        : EMBED_UPLOAD_STATUS_COPY.uploading;
     state = {
       visible: true,
       phase: 'uploading',
-      message: EMBED_UPLOAD_STATUS_COPY.uploading,
+      message: uploadingMessage,
+      notice: advice.length > 0 ? advice.join(' ') : null,
       canRetry: false,
       canDismiss: true,
     };
@@ -214,7 +258,11 @@ export function createEmbedUploadFlow(
         state = {
           visible: true,
           phase: 'queued',
-          message: EMBED_UPLOAD_STATUS_COPY.queued,
+          message:
+            advice.length > 0
+              ? `${EMBED_UPLOAD_STATUS_COPY.queued} ${advice.join(' ')}`
+              : EMBED_UPLOAD_STATUS_COPY.queued,
+          notice: advice.length > 0 ? advice.join(' ') : null,
           canRetry: false,
           canDismiss: true,
         };
@@ -223,7 +271,8 @@ export function createEmbedUploadFlow(
       .catch((error: unknown) => {
         if (destroyed || token !== attemptToken) return;
         abort = null;
-        fail(failureMessage(error), true);
+        const failure = failureDetails(error);
+        fail(failure.message, failure.allowRetry);
       });
   };
 
@@ -249,6 +298,7 @@ export function createEmbedUploadFlow(
       visible: true,
       phase: 'preparing',
       message: EMBED_UPLOAD_STATUS_COPY.preparing,
+      notice: captureTruncation,
       canRetry: false,
       canDismiss: true,
     };
@@ -268,6 +318,10 @@ export function createEmbedUploadFlow(
     captureMetadata();
     start(bundle);
   };
+  const onCaptureTruncated: HighliteEventHandler<'capture-truncated'> = ({ message }) => {
+    if (destroyed) return;
+    captureTruncation = message || EMBED_UPLOAD_STATUS_COPY.videoTruncated;
+  };
   const onRecordingStarted = (): void => {
     reset();
   };
@@ -278,6 +332,7 @@ export function createEmbedUploadFlow(
   controller.on('recording-stopped', onRecordingStopped);
   controller.on('processing-started', onProcessingStarted);
   controller.on('processing-complete', onProcessingComplete);
+  controller.on('capture-truncated', onCaptureTruncated);
   controller.on('recording-started', onRecordingStarted);
   controller.on('cancelled', onCancelled);
 
@@ -316,6 +371,7 @@ export function createEmbedUploadFlow(
       controller.off('recording-stopped', onRecordingStopped);
       controller.off('processing-started', onProcessingStarted);
       controller.off('processing-complete', onProcessingComplete);
+      controller.off('capture-truncated', onCaptureTruncated);
       controller.off('recording-started', onRecordingStarted);
       controller.off('cancelled', onCancelled);
       const wasVisible = state.visible;
@@ -424,7 +480,9 @@ export function mountEmbedUploadUi(
     } else {
       controller.setLauncherFeedback(null);
     }
-    host.hidden = current.phase !== 'failed';
+    // Budget and truncation advice stays visible without turning a successful
+    // upload into a failure panel.
+    host.hidden = current.phase !== 'failed' && current.notice === null;
     if (host.hidden) return;
     status.textContent = current.message;
     retryButton.hidden = !current.canRetry;

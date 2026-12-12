@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { HighliteBundle } from '@highlite/sdk';
+import {
+  RAW_CAPTURE_UPLOAD_MAX_BYTES,
+  RAW_CAPTURE_UPLOAD_WARNING_BYTES,
+  type HighliteBundle,
+} from '@highlite/sdk';
 import { decodeSessionMetadataHeader } from '../../convex/lib/sessionMetadata';
 import {
   createEmbedUploadFlow,
@@ -52,7 +56,7 @@ function createFakeController() {
   };
 }
 
-function bundle(withVideo = true): HighliteBundle {
+function bundle(withVideo = true, videoBytes = 3): HighliteBundle {
   return {
     manifest: {
       schemaVersion: '0.1.0',
@@ -71,7 +75,7 @@ function bundle(withVideo = true): HighliteBundle {
     },
     summary: '# Capture',
     files: withVideo
-      ? { 'video.webm': new Blob([new Uint8Array([1, 2, 3])], { type: 'video/webm' }) }
+      ? { 'video.webm': new Blob([new Uint8Array(videoBytes)], { type: 'video/webm' }) }
       : {},
     processing: { kind: 'raw' },
   };
@@ -163,7 +167,7 @@ describe('createEmbedUploadFlow', () => {
 
   it('omits the workflow disclosure when the embed did not configure it', () => {
     const fake = createFakeController();
-    const flow = createEmbedUploadFlow(fake.controller, options);
+    createEmbedUploadFlow(fake.controller, options);
     fake.emit('processing-complete', { bundle: bundle(), deliberate: true });
 
     expect(fake.calls[0]!.options.workflowDisclosureHeader).toBeUndefined();
@@ -202,6 +206,68 @@ describe('createEmbedUploadFlow', () => {
     fake.calls[1]!.resolve({ sessionId: 'queued-session', status: 'queued' });
     await vi.waitFor(() => expect(flow.getState().phase).toBe('queued'));
     expect(seen.some((state) => state.phase === 'failed')).toBe(true);
+  });
+
+  it('refuses a provably oversized capture without building or sending it', () => {
+    const fake = createFakeController();
+    const flow = createEmbedUploadFlow(fake.controller, options);
+    fake.emit('processing-complete', {
+      bundle: bundle(true, RAW_CAPTURE_UPLOAD_MAX_BYTES),
+      deliberate: true,
+    });
+
+    expect(fake.uploadRaw).not.toHaveBeenCalled();
+    expect(flow.getState()).toMatchObject({
+      phase: 'failed',
+      message: EMBED_UPLOAD_STATUS_COPY.oversized,
+      canRetry: false,
+      canDismiss: true,
+    });
+    flow.retry();
+    expect(fake.uploadRaw).not.toHaveBeenCalled();
+  });
+
+  it('shows approaching-limit and video-truncation feedback while uploading', async () => {
+    const fake = createFakeController();
+    const flow = createEmbedUploadFlow(fake.controller, options);
+
+    fake.emit('capture-truncated', {
+      kind: 'video',
+      limit: 'duration',
+      message: EMBED_UPLOAD_STATUS_COPY.videoTruncated,
+    });
+    fake.emit('processing-complete', {
+      bundle: bundle(true, RAW_CAPTURE_UPLOAD_WARNING_BYTES),
+      deliberate: true,
+    });
+
+    expect(flow.getState().phase).toBe('uploading');
+    expect(flow.getState().message).toContain(EMBED_UPLOAD_STATUS_COPY.approachingLimit);
+    expect(flow.getState().message).toContain(EMBED_UPLOAD_STATUS_COPY.videoTruncated);
+    expect(flow.getState().notice).toContain(EMBED_UPLOAD_STATUS_COPY.approachingLimit);
+
+    fake.calls[0]!.resolve({ sessionId: 'queued-session', status: 'queued' });
+    await vi.waitFor(() => expect(flow.getState().phase).toBe('queued'));
+    expect(flow.getState().message).toContain(EMBED_UPLOAD_STATUS_COPY.approachingLimit);
+    expect(flow.getState().notice).toContain(EMBED_UPLOAD_STATUS_COPY.videoTruncated);
+  });
+
+  it('honors a typed terminal failure hint and keeps typed retryable failures manual', async () => {
+    const fake = createFakeController();
+    const flow = createEmbedUploadFlow(fake.controller, options);
+
+    fake.emit('processing-complete', { bundle: bundle(), deliberate: true });
+    fake.calls[0]!.reject(
+      Object.assign(new Error('Capture upload failed: HTTP 403'), {
+        code: 'http',
+        retryable: false,
+      }),
+    );
+    await vi.waitFor(() => expect(flow.getState().phase).toBe('failed'));
+    expect(flow.getState()).toMatchObject({ canRetry: false, canDismiss: true });
+
+    flow.retry();
+    expect(fake.uploadRaw).toHaveBeenCalledTimes(1);
   });
 
   it('never uploads a bundle without retained source video and does not offer a retry', () => {

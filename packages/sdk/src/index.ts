@@ -16,6 +16,13 @@ import {
   ANNOTATION_FADE_DURATION_MS,
   ANNOTATION_LINE_WIDTH,
 } from './annotation';
+import {
+  RAW_CAPTURE_UPLOAD_MAX_BYTES,
+  captureArchiveEntries,
+  estimateRawCaptureEntries,
+  videoCaptureLimitMessage,
+  type CaptureArchiveEntry,
+} from './capture-budget';
 import { describeEnvironment } from './environment';
 import {
   accessibleLabel,
@@ -45,6 +52,23 @@ import { performUpload } from './upload-transport';
 export { MetadataValidationError, decodeMetadataValue } from './metadata';
 export type { ContinuousVideoProvider } from './frame-provider';
 export type { LauncherFeedback, ToolbarUiCopy } from './toolbar';
+export {
+  RAW_CAPTURE_UPLOAD_MAX_BYTES,
+  RAW_CAPTURE_UPLOAD_WARNING_BYTES,
+  VIDEO_CAPTURE_MAX_BYTES,
+  VIDEO_CAPTURE_MAX_DURATION_MS,
+  VIDEO_CAPTURE_WARNING_BYTES,
+  VIDEO_CAPTURE_WARNING_DURATION_MS,
+  estimateRawCaptureSize,
+  videoCaptureLimitMessage,
+  videoCaptureStatus,
+} from './capture-budget';
+export type {
+  CaptureSizePhase,
+  RawCaptureSizeEstimate,
+  VideoCaptureStatus,
+  VideoCaptureTruncation,
+} from './capture-budget';
 
 export type {
   Annotation,
@@ -117,8 +141,6 @@ export interface RelayUploadResult {
   summary?: string;
 }
 
-/** The first-pilot raw-source route accepts at most this many ZIP bytes. */
-export const RAW_CAPTURE_UPLOAD_MAX_BYTES = 12 * 1024 * 1024;
 /** A small-link upload must not hold the finish control open forever. */
 export const RAW_CAPTURE_UPLOAD_TIMEOUT_MS = 120_000;
 /** Header chosen by the portal embed for its bounded, opaque session labels. */
@@ -161,6 +183,35 @@ export interface RawCaptureUploadOptions {
 export interface RawCaptureUploadResult {
   sessionId: string;
   status: 'queued';
+}
+
+export type RawCaptureUploadErrorCode =
+  | 'not_configured'
+  | 'invalid_header'
+  | 'invalid_signal'
+  | 'no_capture'
+  | 'aborted'
+  | 'released'
+  | 'oversized'
+  | 'http'
+  | 'invalid_response'
+  | 'network';
+
+/**
+ * A known raw-upload failure with a stable code and an explicit retry hint.
+ * `retryable` is advice for a visible manual retry only; the SDK never retries
+ * on its own. The per-capture upload id is preserved across safe retries.
+ */
+export class RawCaptureUploadError extends Error {
+  readonly code: RawCaptureUploadErrorCode;
+  readonly retryable: boolean;
+
+  constructor(code: RawCaptureUploadErrorCode, message: string, retryable = false) {
+    super(message);
+    this.name = 'RawCaptureUploadError';
+    this.code = code;
+    this.retryable = retryable;
+  }
 }
 
 export interface HighliteUploadOptions {
@@ -209,6 +260,15 @@ export interface HighliteEvents {
   'processing-complete': { bundle: HighliteBundle; deliberate: boolean };
   'relay-uploaded': { result: RelayUploadResult };
   'relay-failed': { error: unknown; message: string };
+  /**
+   * The recorder stopped an artifact at its shared byte or time cap. The
+   * capture keeps the recorded portion and remains uploadable.
+   */
+  'capture-truncated': {
+    kind: 'video';
+    limit: 'bytes' | 'duration';
+    message: string;
+  };
   error: { error: unknown; message: string };
   cancelled: { sessionId: string };
 }
@@ -383,6 +443,21 @@ function abortError(message: string): Error {
   const error = new Error(message);
   error.name = 'AbortError';
   return error;
+}
+
+function rawUploadAbortError(message: string): RawCaptureUploadError {
+  const error = new RawCaptureUploadError('aborted', message, false);
+  error.name = 'AbortError';
+  return error;
+}
+
+function isAbortError(error: unknown): boolean {
+  return isRecord(error) && error.name === 'AbortError';
+}
+
+/** HTTP failures are retryable only when repeating the idempotent request can help. */
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
 }
 
 const SDK_ARCHIVE_PATHS = [
@@ -991,10 +1066,16 @@ class Highlite implements HighliteController {
 
   async uploadRaw(options: RawCaptureUploadOptions): Promise<RawCaptureUploadResult> {
     if (typeof options.endpoint !== 'string' || options.endpoint.length === 0) {
-      throw new Error('Configure the raw capture upload endpoint before uploading.');
+      throw new RawCaptureUploadError(
+        'not_configured',
+        'Configure the raw capture upload endpoint before uploading.',
+      );
     }
     if (typeof options.token !== 'string' || options.token.length === 0) {
-      throw new Error('Configure the raw capture upload token before uploading.');
+      throw new RawCaptureUploadError(
+        'not_configured',
+        'Configure the raw capture upload token before uploading.',
+      );
     }
     const sessionMetadataHeader = options.sessionMetadataHeader;
     if (sessionMetadataHeader !== undefined) {
@@ -1004,7 +1085,10 @@ class Highlite implements HighliteController {
         sessionMetadataHeader.length > RAW_CAPTURE_SESSION_METADATA_MAX_LENGTH ||
         !/^[A-Za-z0-9_-]+$/.test(sessionMetadataHeader)
       ) {
-        throw new TypeError('The raw capture session metadata header is invalid.');
+        throw new RawCaptureUploadError(
+          'invalid_header',
+          'The raw capture session metadata header is invalid.',
+        );
       }
     }
     const workflowDisclosureHeader = options.workflowDisclosureHeader;
@@ -1015,72 +1099,136 @@ class Highlite implements HighliteController {
         workflowDisclosureHeader.length > RAW_CAPTURE_WORKFLOW_DISCLOSURE_MAX_LENGTH ||
         !/^[1-9][0-9]{0,7}$/.test(workflowDisclosureHeader)
       ) {
-        throw new TypeError('The raw capture workflow disclosure header is invalid.');
+        throw new RawCaptureUploadError(
+          'invalid_header',
+          'The raw capture workflow disclosure header is invalid.',
+        );
       }
     }
     const signal = options.signal;
     if (signal !== undefined && !isAbortSignal(signal)) {
-      throw new TypeError('Highlite raw upload signal must be an AbortSignal.');
+      throw new RawCaptureUploadError(
+        'invalid_signal',
+        'Highlite raw upload signal must be an AbortSignal.',
+      );
     }
     const bundle = this.#bundle;
-    if (!bundle) throw new Error('Stop Highlite before uploading its bundle.');
-    if (signal?.aborted) throw abortError('The Highlite raw upload was aborted.');
+    if (!bundle) {
+      throw new RawCaptureUploadError('no_capture', 'Stop Highlite before uploading its bundle.');
+    }
+    if (signal?.aborted) throw rawUploadAbortError('The Highlite raw upload was aborted.');
 
     const sessionToken = this.#sessionToken;
+    const entries = this.#archiveEntries(bundle, options.extraFiles);
+    // Refuse a provably oversized STORE archive before spending main-thread time
+    // building it. The exact archive check below remains authoritative.
+    if (estimateRawCaptureEntries(entries).phase === 'over_limit') {
+      throw new RawCaptureUploadError(
+        'oversized',
+        'The raw capture exceeds the 12 MiB upload limit.',
+      );
+    }
+
     // Source video is already compressed, so STORE avoids needless DEFLATE work on
     // the main thread and keeps the raw bytes unchanged for backend extraction.
-    const archive = await this.#createArchive(bundle, options.extraFiles, 'STORE');
-    if (signal?.aborted) throw abortError('The Highlite raw upload was aborted.');
+    const archive = await this.#createArchiveFromEntries(entries, 'STORE');
+    if (signal?.aborted) throw rawUploadAbortError('The Highlite raw upload was aborted.');
     if (sessionToken !== this.#sessionToken) {
-      throw abortError('The Highlite capture was released before its upload was sent.');
+      throw new RawCaptureUploadError(
+        'released',
+        'The Highlite capture was released before its upload was sent.',
+      );
     }
     if (archive.size > RAW_CAPTURE_UPLOAD_MAX_BYTES) {
-      throw new Error('The raw capture exceeds the 12 MiB upload limit.');
+      throw new RawCaptureUploadError(
+        'oversized',
+        'The raw capture exceeds the 12 MiB upload limit.',
+      );
     }
 
     this.#rawUploadId ??= createUploadId();
     const uploadId = this.#rawUploadId;
-    return performUpload(
-      {
-        url: options.endpoint,
-        headers: {
-          'Content-Type': 'application/zip',
-          Authorization: `Bearer ${options.token}`,
-          'X-Highlite-Upload-Id': uploadId,
-          ...(sessionMetadataHeader !== undefined
-            ? { [RAW_CAPTURE_SESSION_METADATA_HEADER]: sessionMetadataHeader }
-            : {}),
-          ...(workflowDisclosureHeader !== undefined
-            ? { [RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER]: workflowDisclosureHeader }
-            : {}),
+    try {
+      return await performUpload(
+        {
+          url: options.endpoint,
+          headers: {
+            'Content-Type': 'application/zip',
+            Authorization: `Bearer ${options.token}`,
+            'X-Highlite-Upload-Id': uploadId,
+            ...(sessionMetadataHeader !== undefined
+              ? { [RAW_CAPTURE_SESSION_METADATA_HEADER]: sessionMetadataHeader }
+              : {}),
+            ...(workflowDisclosureHeader !== undefined
+              ? { [RAW_CAPTURE_WORKFLOW_DISCLOSURE_HEADER]: workflowDisclosureHeader }
+              : {}),
+          },
+          body: archive,
+          timeoutMs: RAW_CAPTURE_UPLOAD_TIMEOUT_MS,
+          ...(signal ? { signal } : {}),
+          referrerPolicy: 'no-referrer',
         },
-        body: archive,
-        timeoutMs: RAW_CAPTURE_UPLOAD_TIMEOUT_MS,
-        ...(signal ? { signal } : {}),
-        referrerPolicy: 'no-referrer',
-      },
-      async (response) => {
-        if (!response.ok) {
-          throw new Error(`Capture upload failed: HTTP ${response.status}`);
+        async (response) => {
+          if (!response.ok) {
+            throw new RawCaptureUploadError(
+              'http',
+              `Capture upload failed: HTTP ${response.status}`,
+              isRetryableHttpStatus(response.status),
+            );
+          }
+          const text = await response.text();
+          let payload: unknown = {};
+          try {
+            payload = text ? JSON.parse(text) : {};
+          } catch {
+            throw new RawCaptureUploadError(
+              'invalid_response',
+              'Capture upload failed: the server returned an unexpected response.',
+              true,
+            );
+          }
+          if (
+            !isRecord(payload) ||
+            typeof payload.sessionId !== 'string' ||
+            payload.sessionId.length === 0 ||
+            payload.status !== 'queued'
+          ) {
+            throw new RawCaptureUploadError(
+              'invalid_response',
+              'Capture upload failed: the server returned an unexpected response.',
+              true,
+            );
+          }
+          return { sessionId: payload.sessionId, status: 'queued' as const };
+        },
+      );
+    } catch (error) {
+      if (error instanceof RawCaptureUploadError) throw error;
+      if (isAbortError(error)) {
+        if (signal?.aborted) {
+          throw rawUploadAbortError('The Highlite raw upload was aborted.');
         }
-        const text = await response.text();
-        let payload: unknown = {};
-        try {
-          payload = text ? JSON.parse(text) : {};
-        } catch {
-          throw new Error('Capture upload failed: the server returned an unexpected response.');
-        }
-        if (
-          !isRecord(payload) ||
-          typeof payload.sessionId !== 'string' ||
-          payload.sessionId.length === 0 ||
-          payload.status !== 'queued'
-        ) {
-          throw new Error('Capture upload failed: the server returned an unexpected response.');
-        }
-        return { sessionId: payload.sessionId, status: 'queued' as const };
-      },
-    );
+        throw new RawCaptureUploadError(
+          'network',
+          'Capture upload timed out. Try the upload again.',
+          true,
+        );
+      }
+      throw new RawCaptureUploadError(
+        'network',
+        `Capture upload failed: ${safeMessage(error)}`,
+        true,
+      );
+    }
+  }
+
+  #archiveEntries(
+    bundle: HighliteBundle,
+    extraFiles?: Readonly<Record<string, Blob>>,
+  ): CaptureArchiveEntry[] {
+    // Validate every name and collision before creating the ZIP or touching files.
+    const extras = collectExtraFiles(bundle, extraFiles);
+    return captureArchiveEntries(bundle, extras);
   }
 
   async #createArchive(
@@ -1088,16 +1236,15 @@ class Highlite implements HighliteController {
     extraFiles?: Readonly<Record<string, Blob>>,
     compression: 'DEFLATE' | 'STORE' = 'DEFLATE',
   ): Promise<Blob> {
-    // Validate every name and collision before creating the ZIP or touching files.
-    const extras = collectExtraFiles(bundle, extraFiles);
+    return this.#createArchiveFromEntries(this.#archiveEntries(bundle, extraFiles), compression);
+  }
+
+  async #createArchiveFromEntries(
+    entries: ReadonlyArray<CaptureArchiveEntry>,
+    compression: 'DEFLATE' | 'STORE',
+  ): Promise<Blob> {
     const zip = new JSZip();
-    zip.file('manifest.json', JSON.stringify(bundle.manifest, null, 2));
-    zip.file('summary.md', bundle.summary);
-    zip.file('web/interactions.json', JSON.stringify(bundle.manifest.timeline, null, 2));
-    zip.file('web/targets.json', JSON.stringify(bundle.manifest.targets, null, 2));
-    zip.file('web/annotations.json', JSON.stringify(bundle.manifest.annotations, null, 2));
-    for (const [path, blob] of Object.entries(bundle.files)) zip.file(path, blob);
-    for (const [name, blob] of extras) zip.file(name, blob);
+    for (const entry of entries) zip.file(entry.path, entry.data);
     return zip.generateAsync({ type: 'blob', compression });
   }
 
@@ -1359,6 +1506,16 @@ class Highlite implements HighliteController {
     if (typeof provider?.finishVideo !== 'function') return;
     try {
       const blob = await provider.finishVideo();
+      const status = provider.getVideoCaptureStatus?.() ?? null;
+      if (status?.truncation) {
+        const message = videoCaptureLimitMessage(status.truncation);
+        this.#addWarning(message);
+        this.#emit('capture-truncated', {
+          kind: 'video',
+          limit: status.truncation,
+          message,
+        });
+      }
       if (blob && blob.size > 0) {
         this.#videoBlob = blob;
         return;
