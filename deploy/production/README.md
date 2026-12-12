@@ -75,6 +75,51 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Architecture hardening release — 2026-12-12
+
+- **Commits:** `5263774`..`f970ecd` (eight). Adds the durable processor claim/lease/retry
+  lifecycle, SDK capture budgets with typed upload failures, one automation plan/approval gate,
+  one MCP connection lifecycle owner, extracted SDK lifecycle/archive/delivery modules,
+  versioned processor contract fixtures, domain-oriented Convex modules, and `docs/architecture.md`.
+- **Convex:** production `useful-salamander-394` deployed from `f970ecd`, message
+  `portal f970ecd`. A production dry run confirmed the target and no index deletion. The push is
+  additive: claim/lease/attempt/retry fields and the persisted `retry` status on
+  `captureUploads`; no table, index, cron, environment, or secret change. Schema validation
+  completed. The push regenerated Better Auth bindings with formatting-only drift, which was
+  reverted and not part of the release tree.
+- **Capture processor (Homebox):** rebuilt from `f970ecd`; `highlite-capture-processor` SHA-256
+  `520420191f4aef9233087937626b7863589a26e7ea566fd15450befd76d21868` and
+  `highlite-compiler` SHA-256
+  `ee87a570192ca4dbf4ed81bd9ca213c7276ef47d8f27a82b03bc7c8ab9a707fe`. Pre-release binaries were
+  `6991d5856c741e75b5427d1e0642c04d71708f2ac40dccb61c88855d0088acae` and
+  `290884c075e1f35eed2938708fa1c5deed3464a318d1eca99eae59644f4e8be3`; the off-repo backup is
+  `~/.local/share/highlite-capture-backups/rollout-20261212T090348/`. The unit had been stopped
+  since 2026-12-11 20:22; it was started on 2026-12-12 09:04:49 CST and listens on
+  `127.0.0.1:8789`. `highlite-capture-test-tunnel.service` was not restarted, so the pinned
+  origin is unchanged.
+- **Portal Worker:** `4b8c6046-ae6b-4b18-a3ce-e414adb03b26` at 100%, message `portal f970ecd`.
+  Rollback version: `80e76a9a-c72b-4f0e-ad52-26d59a684cc1` (`portal 2a904e55bda4`). No settings,
+  secrets, bindings, domain, Convex variables, executor, or tunnel changed.
+- **Roadmap order:** Convex first (the new claim/retry protocol), then the processor, then the
+  Worker, as recorded in [`docs/architecture.md`](../../docs/architecture.md). The old processor's
+  read-only `/work` path remains for a paired rollback only; do not run old and new processors
+  concurrently against one organization.
+- **Verification:** root `pnpm check` passed for every commit and the production dry run passed.
+  Live `/` redirected to `/sessions` with 307; `/sessions`, `/sign-in`, `/admin`, `/workflows`,
+  and `/integrations` returned 200. Live `/embed/v2.js` returned 200 with SHA-256
+  `f359c12f043a8a1ac617575ff9520d2408ca6adc891803ab8f5be9013a55bde8` (the capture-budget
+  warnings changed it); `/embed/compiler-v2.wasm` returned 200 unchanged at
+  `6ea4b947460b38fb4ba844aa46579ce2a4a4967c2a3ddb56c772166240b9940c`. Unauthenticated
+  `POST /api/capture-upload/claim` and `GET /api/capture-upload/work` returned 401. The processor
+  is active and logs no queue errors.
+- **Not exercised:** a real browser upload through claim, processing, and artifact read;
+  ASR/transcription; retry exhaustion and lease recovery in production; signed-in portal,
+  automation, and integration flows. No capture was uploaded and no automation ran.
+- **Rollback:** restore the previous processor binaries from the backup and restart only
+  `highlite-capture-processor-test.service`; roll the Worker back to
+  `80e76a9a-c72b-4f0e-ad52-26d59a684cc1`; redeploy Convex from `c9e443e` only as part of that
+  paired rollback. The additive schema is compatible with the older code.
+
 ## Landing animation release — 2026-12-11
 
 - **Commit:** `2a904e55bda4`. The hero example now draws the annotation and arrow, reveals the
