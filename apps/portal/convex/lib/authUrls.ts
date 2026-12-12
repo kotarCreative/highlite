@@ -5,7 +5,7 @@
  * `SITE_URL`; a caller-supplied callback URL is never trusted on its own.
  */
 
-import { normalizeEmbedOrigin } from './embedPolicy';
+import { normalizeEmbedOrigin } from '../captures/embedPolicy';
 import type { AuthEmailMessage } from './mail';
 
 export type { AuthEmailMessage };

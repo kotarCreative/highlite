@@ -7,7 +7,7 @@ import type { ReadGatewayErrorCode } from '../../read-gateway/server/responses';
 import {
   parseRecordingFrameIndex,
   parseRecordingId,
-} from '../../../../convex/lib/recordingContract';
+} from '../../../../convex/captures/recordingContract';
 
 export type RecordingResource =
   | { kind: 'detail'; sessionId: string }

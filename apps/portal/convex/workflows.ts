@@ -4,11 +4,15 @@ import type { GenericId as Id } from 'convex/values';
 import { mutation, query } from './_generated/server';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import { appError } from './lib/errors';
-import { getIntegrationProvider } from './lib/integrationProviders';
+import { getIntegrationProvider } from './integrations/integrationProviders';
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
-import { validateWorkflowGraph, workflowConnectionIds } from './lib/workflowPolicy';
-import type { WorkflowConnectionSummary, WorkflowDraft, WorkflowGraph } from './lib/workflowPolicy';
-import { workflowDraftValidator, workflowGraphValidator } from './lib/workflowValidators';
+import { validateWorkflowGraph, workflowConnectionIds } from './automations/workflowPolicy';
+import type {
+  WorkflowConnectionSummary,
+  WorkflowDraft,
+  WorkflowGraph,
+} from './automations/workflowPolicy';
+import { workflowDraftValidator, workflowGraphValidator } from './automations/workflowValidators';
 import { ensureWorkspace, findWorkspaceByOrgId } from './lib/workspaces';
 
 /**

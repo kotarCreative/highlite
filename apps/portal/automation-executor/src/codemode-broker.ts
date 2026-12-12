@@ -10,7 +10,7 @@
  * model capability and it carries no tools.
  */
 
-import { workflowPlanToolName } from '../../convex/lib/workflowPlan';
+import { workflowPlanToolName } from '../../convex/automations/workflowPlan';
 import { isPlainRecord } from './protocol';
 import { toolFromBroker } from './broker';
 import type { CodeModeBrokerProps, ExecutorEnv, ToolResult } from './types';

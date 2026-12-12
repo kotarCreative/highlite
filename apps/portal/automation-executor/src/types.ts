@@ -1,6 +1,6 @@
 /** Shared, serializable types for the executor host and its sandbox entry. */
 
-import type { WorkflowPlan } from '../../convex/lib/workflowPlan';
+import type { WorkflowPlan } from '../../convex/automations/workflowPlan';
 
 export type ProviderId = 'openai' | 'anthropic';
 

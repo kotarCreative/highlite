@@ -11,7 +11,7 @@
  * echoes submitted credential material.
  */
 
-import type { JiraPreview } from './workflowOutput';
+import type { JiraPreview } from '../automations/workflowOutput';
 
 export const MAX_INTEGRATIONS_PER_WORKSPACE = 20;
 export const MAX_INTEGRATION_LABEL_LENGTH = 80;

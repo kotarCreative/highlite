@@ -6,8 +6,8 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { api, components } from './_generated/api';
 import schema from './schema';
 import betterAuthSchema from './betterAuth/schema';
-import { verifyCaptureCapability } from './lib/captureCapability';
-import { parseCaptureCapability } from './lib/capturePolicy';
+import { verifyCaptureCapability } from './captures/captureCapability';
+import { parseCaptureCapability } from './captures/capturePolicy';
 import {
   buildAcceptInvitationUrl,
   buildInvitationEmail,

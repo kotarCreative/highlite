@@ -597,7 +597,7 @@ Record the environment, request path, resolved key, and observed limits for the 
   does not turn it into session labels. Do not put secrets, tokens, user data, or capture
   content in it. Session labels come only from the host page's
   [`window.highlite`](#host-session-labels).
-- **Embed policy has one owner.** `convex/lib/embedPolicy.ts` owns origin, public-key, and
+- **Embed policy has one owner.** `convex/captures/embedPolicy.ts` owns origin, public-key, and
   bounded metadata rules. `convex/lib/validation.ts` adapts them to Convex errors, and
   `src/lib/embed.ts` adapts them to browser errors; neither restates the bounds.
 - **No capture data in Convex.** Configuration only, apart from the current temporary raw
@@ -1254,7 +1254,7 @@ and security model.
   and tool modes. It remains the path for restricting egress to reviewed hosts; a workspace does
   not need it to add its own server.
 
-Adding a provider is one entry in `convex/lib/integrationProviders.ts`; the catalog and form are
+Adding a provider is one entry in `convex/integrations/integrationProviders.ts`; the catalog and form are
 generated from it.
 
 ## Admin area

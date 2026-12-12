@@ -1,4 +1,4 @@
-import { EMBED_NAME_MAX_LENGTH, normalizeEmbedOrigin } from '../../../convex/lib/embedPolicy';
+import { EMBED_NAME_MAX_LENGTH, normalizeEmbedOrigin } from '../../../convex/captures/embedPolicy';
 import { createWorkspaceSlug } from './slug';
 import { activateWorkspace } from './workspace-activation';
 

@@ -1,11 +1,11 @@
 import { components, internal } from '../_generated/api';
 import type { Doc, Id } from '../_generated/dataModel';
 import type { MutationCtx, QueryCtx } from '../_generated/server';
-import { isIntegrationSecretStorageConfigured } from './integrationSecrets';
+import { isIntegrationSecretStorageConfigured } from '../integrations/integrationSecrets';
 import { automationExecutorConfig } from './automationExecutor';
-import { mcpTargetFor } from './mcp';
+import { mcpTargetFor } from '../integrations/mcp';
 import { workflowRecordingConfig } from './workflowRecording';
-import { findWorkspaceByOrgId } from './workspaces';
+import { findWorkspaceByOrgId } from '../lib/workspaces';
 import {
   MODEL_AUTOMATION_DISCLOSURE_VERSION,
   REVIEWED_ISSUE_DISCLOSURE_VERSION,

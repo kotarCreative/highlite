@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { RecordingFetch } from './recordingArtifacts';
+import type { RecordingFetch } from '../captures/recordingArtifacts';
 import {
   readWorkflowRecording,
   WORKFLOW_RECORDING_MAX_BYTES,

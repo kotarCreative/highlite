@@ -4,7 +4,10 @@ import test from 'node:test';
 import { CodeMode, Tool } from '@opencode/codemode';
 import { Effect } from 'effect';
 
-import { compileWorkflowPlanSource, validateWorkflowPlan } from '../../convex/lib/workflowPlan.ts';
+import {
+  compileWorkflowPlanSource,
+  validateWorkflowPlan,
+} from '../../convex/automations/workflowPlan.ts';
 
 type ToolCall = { name: string; args: Record<string, unknown> };
 

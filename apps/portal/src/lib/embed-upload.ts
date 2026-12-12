@@ -1,5 +1,8 @@
-import { isCaptureCapabilityToken, parseCaptureCapability } from '../../convex/lib/capturePolicy';
-import { normalizeEmbedOrigin } from '../../convex/lib/embedPolicy';
+import {
+  isCaptureCapabilityToken,
+  parseCaptureCapability,
+} from '../../convex/captures/capturePolicy';
+import { normalizeEmbedOrigin } from '../../convex/captures/embedPolicy';
 
 export const EMBED_UPLOAD_ENDPOINT_ATTRIBUTE = 'data-highlite-upload-endpoint';
 export const EMBED_UPLOAD_TOKEN_ATTRIBUTE = 'data-highlite-upload-token';

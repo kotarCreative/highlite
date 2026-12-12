@@ -6,14 +6,14 @@ import {
   MAX_INTEGRATIONS_PER_WORKSPACE,
   normalizeIntegrationLabel,
   normalizeProviderConfig,
-} from './lib/integrationPolicy';
-import { getIntegrationProvider } from './lib/integrationProviders';
+} from './integrations/integrationPolicy';
+import { getIntegrationProvider } from './integrations/integrationProviders';
 import {
   configValidator,
   connectionDto,
   connectionValidator,
   encryptedSecretValidator,
-} from './lib/integrationValidators';
+} from './integrations/integrationValidators';
 import { requireAdminForExpectedOrg } from './lib/tenant';
 import { ensureWorkspace, findWorkspaceByOrgId } from './lib/workspaces';
 

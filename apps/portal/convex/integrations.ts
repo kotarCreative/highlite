@@ -9,9 +9,12 @@ import {
   normalizeProviderConfig,
   normalizeSecretInput,
   toIntegrationCatalogEntry,
-} from './lib/integrationPolicy';
-import type { IntegrationTestResult } from './lib/integrationPolicy';
-import { getIntegrationProvider, listIntegrationProviders } from './lib/integrationProviders';
+} from './integrations/integrationPolicy';
+import type { IntegrationTestResult } from './integrations/integrationPolicy';
+import {
+  getIntegrationProvider,
+  listIntegrationProviders,
+} from './integrations/integrationProviders';
 import {
   IntegrationSecretError,
   decryptIntegrationSecret,
@@ -20,15 +23,15 @@ import {
   isIntegrationSecretStorageConfigured,
   loadIntegrationSecretKey,
   parseStoredSecret,
-} from './lib/integrationSecrets';
+} from './integrations/integrationSecrets';
 import {
   configValidator,
   connectionDto,
   connectionValidator,
   providerValidator,
   testResultValidator,
-} from './lib/integrationValidators';
-import type { ConnectionDto, ConnectionTestDto } from './lib/integrationValidators';
+} from './integrations/integrationValidators';
+import type { ConnectionDto, ConnectionTestDto } from './integrations/integrationValidators';
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
 import { findWorkspaceByOrgId } from './lib/workspaces';
 

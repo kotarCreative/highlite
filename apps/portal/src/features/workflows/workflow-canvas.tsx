@@ -19,7 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { cn } from '@/lib/utils';
-import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/lib/workflowPlan';
+import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/automations/workflowPlan';
 import {
   buildWorkflowGraph,
   clampWorkflowScale,

@@ -1,5 +1,5 @@
 import type { Id } from '@/features/backend/api';
-import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/lib/workflowPlan';
+import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/automations/workflowPlan';
 
 /**
  * DTOs returned by the named-automation queries.

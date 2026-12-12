@@ -2,7 +2,7 @@ import type {
   WorkflowPlan,
   WorkflowPlanFlowStep,
   WorkflowStep,
-} from '../../../convex/lib/workflowPlan';
+} from '../../../convex/automations/workflowPlan';
 
 /**
  * Pure geometry for the executable workflow canvas.

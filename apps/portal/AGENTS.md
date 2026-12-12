@@ -94,7 +94,7 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
 - The embed no longer applies legacy site metadata as session labels. The SDK's static
   `metadata(scope, values)` API and its legacy `embed` context-chunk wire format stay
   unchanged for standalone callers. Host labels come only from `window.highlite.addVar` and
-  use the bounded shared policy in `convex/lib/sessionMetadata.ts`; they are snapshotted once
+  use the bounded shared policy in `convex/captures/sessionMetadata.ts`; they are snapshotted once
   at deliberate Stop & upload, sent only in `X-Highlite-Session-Metadata`, and are not part
   of the ZIP, manifest, public config DTO, or compiler input. Never log or authorize from
   labels.
@@ -337,7 +337,7 @@ connection for execution.
 - **Credentials are write-only.** The Integrations form may accept provider credentials.
   They are never prefilled, returned, logged, or included in an error or DTO. Do not add
   credential inputs to the embed, site configuration, team, or Sessions views.
-- **Encrypted at rest.** `convex/lib/integrationSecrets.ts` encrypts the credential map with
+- **Encrypted at rest.** `convex/integrations/integrationSecrets.ts` encrypts the credential map with
   AES-256-GCM before an internal mutation stores it. AAD binds ciphertext to the provider and
   Better Auth organization. The key is the server-only Convex deployment variable
   `HIGHLITE_INTEGRATION_SECRET_KEY` (32 random bytes, base64 or base64url); a missing or
@@ -346,7 +346,7 @@ connection for execution.
 - **Ciphertext only.** `integrationSecrets` stores `iv` and `ciphertext`; `integrations`
   stores non-secret config and status. Only server actions decrypt for provider tests or the
   scoped workflow execution below. Never persist plaintext or workflow capture text in Convex.
-- **One registry.** Providers are declared in `convex/lib/integrationProviders.ts` with
+- **One registry.** Providers are declared in `convex/integrations/integrationProviders.ts` with
   non-secret config fields, write-only secret fields, capabilities, and a read-only test. Adding
   a provider is a registry entry plus its test; use one of the shared auth transports rather than
   a per-provider credential flow. Model providers keep fixed endpoints and must not accept an
@@ -369,7 +369,7 @@ connection for execution.
   trusted servers. Do not claim SSRF-proof behavior or reviewed-tool guarantees for an
   admin-supplied server; hardening and allowlisting are a later decision. The native Jira
   integration is legacy, and relay recipes remain separate. The transport is the official
-  `@modelcontextprotocol/client` package, wrapped by `convex/lib/mcp.ts` so the endpoint,
+  `@modelcontextprotocol/client` package, wrapped by `convex/integrations/mcp.ts` so the endpoint,
   redirect, byte, session, live-grant, and no-uncertain-retry rules above stay in one owner.
 
 ## Session automations
@@ -424,7 +424,7 @@ invalidate the active grants. Never activate or replay legacy graph or automatio
   visibly rather than guessed. A plan may contain no judge step; in that case it is deterministic
   and makes zero model calls at runtime.
 - The written plan, not a model turn, decides tools, arguments, branches, and writes. A generated
-  plan is rendered as the exact flowchart and compiled by the canonical `convex/lib/workflowPlan.ts`
+  plan is rendered as the exact flowchart and compiled by the canonical `convex/automations/workflowPlan.ts`
   into a confined `@opencode/codemode` script. The request never supplies runner source. An
   optional judge step has no tools and returns a bounded typed decision; it cannot rewrite the
   plan.
@@ -595,11 +595,11 @@ Build deep modules: a small interface that owns a decision, with policy, errors,
 adapters behind it. Put the seam where behavior changes, not merely where files split.
 
 - **Pure policy owns the rules.** Name, origin, metadata, key, role, and formatting rules
-  live in framework-free modules (`convex/lib/embedPolicy.ts`, `convex/lib/validation.ts`,
+  live in framework-free modules (`convex/captures/embedPolicy.ts`, `convex/lib/validation.ts`,
   `src/lib/embed.ts`, feature `roles.ts`/`format.ts`). They take data and return data or a
   stable code; they do not read React state, Convex context, or the DOM. Backend functions,
   routes, and components call them instead of restating bounds.
-- **Shared embed policy has one owner.** `convex/lib/embedPolicy.ts` owns origin, public
+- **Shared embed policy has one owner.** `convex/captures/embedPolicy.ts` owns origin, public
   key, and bounded metadata rules. `convex/lib/validation.ts` and `src/lib/embed.ts` adapt
   its typed results to their own error types.
 - **The browser compiler is one deep module.** `src/lib/embed-compiler.ts` exposes the SDK
@@ -707,7 +707,7 @@ an authorization source.
   by `workspaces.by_org`, then verify the embed's `workspaceId`. Do not fetch an embed by
   `_id` alone.
 - Embed origins are exact origins, normalized by
-  `convex/lib/embedPolicy.ts#normalizeEmbedOrigin` and adapted for the backend by
+  `convex/captures/embedPolicy.ts#normalizeEmbedOrigin` and adapted for the backend by
   `convex/lib/validation.ts#normalizeWebsiteOrigin`: HTTPS anywhere, plain HTTP only for
   loopback development, and no paths, queries, fragments, credentials, or wildcards.
   Compare exact strings; do not invent subdomain matching.
@@ -756,7 +756,7 @@ never carries a relay endpoint, relay token, or any upload capability.
   all: it is emitted only after `convex/lib/tenant.ts`-backed membership validation succeeds
   for the caller's asserted workspace, and it reveals no endpoint, token, organization, or
   third party. Do not serve stale cached data on failure.
-- Validation policy lives in `convex/lib/embedPolicy.ts` (origin, public key, and bounded
+- Validation policy lives in `convex/captures/embedPolicy.ts` (origin, public key, and bounded
   metadata) and `convex/lib/validation.ts` (name, key generation, and backend error
   adaptation). Reuse `normalizeWebsiteOrigin`, `normalizeEmbedName`, `normalizeMetadata`,
   and `generatePublicKey`; do not duplicate limits or URL rules in components. The

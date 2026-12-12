@@ -9,7 +9,7 @@ import {
   captureUploadSource,
   captureUploadWork,
 } from './captureUploadHttp';
-import { AUTOMATION_BROKER_PATH } from './lib/automationExecutor';
+import { AUTOMATION_BROKER_PATH } from './automations/automationExecutor';
 import { automationBroker } from './sessionAutomationHttp';
 
 const http = httpRouter();

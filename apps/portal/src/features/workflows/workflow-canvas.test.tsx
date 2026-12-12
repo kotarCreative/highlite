@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { buildWorkflowPlan, workflowPlanFlow } from '../../../convex/lib/workflowPlan';
+import { buildWorkflowPlan, workflowPlanFlow } from '../../../convex/automations/workflowPlan';
 import { WorkflowCanvas } from './workflow-canvas';
 
 const planResult = buildWorkflowPlan({

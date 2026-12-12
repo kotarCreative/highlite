@@ -15,7 +15,7 @@ deployment.
   executor key. It never supplies runner source, a model selection, a provider
   credential, or arbitrary tool authority.
 - The host compiles the plan to a confined script with
-  `convex/lib/workflowPlan.ts`. Each request calls `WorkerLoader.load()` for a
+  `convex/automations/workflowPlan.ts`. Each request calls `WorkerLoader.load()` for a
   fresh sandbox with `globalOutbound: null` and per-run CPU/subrequest
   ceilings. The sandbox bundle comes from `sandbox/codemode.ts` and the
   installed `@opencode/codemode`.

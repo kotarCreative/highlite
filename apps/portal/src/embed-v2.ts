@@ -1,5 +1,5 @@
 import { createHighlite } from '@highlite/sdk';
-import { WORKFLOW_DISCLOSURE_HEADER_VALUE } from '../convex/lib/workflowDisclosure';
+import { WORKFLOW_DISCLOSURE_HEADER_VALUE } from '../convex/automations/workflowDisclosure';
 import { isSupportedPortalOrigin } from './lib/embed';
 import { mountEmbedSetupError } from './lib/embed-setup-error';
 import { readRequiredEmbedUploadConfig } from './lib/embed-upload';

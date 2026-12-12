@@ -7,7 +7,7 @@
  * stale. The token is never stored in Convex; it is revalidated on enable.
  */
 
-import { readIntegrationSecretKeyBytes } from './integrationSecrets';
+import { readIntegrationSecretKeyBytes } from '../integrations/integrationSecrets';
 
 export const MAX_WORKFLOW_PLAN_APPROVAL_TOKEN = 16_384;
 

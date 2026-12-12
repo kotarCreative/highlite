@@ -1,4 +1,8 @@
-import { EMBED_NAME_MAX_LENGTH, normalizeEmbedOrigin, validateEmbedMetadata } from './embedPolicy';
+import {
+  EMBED_NAME_MAX_LENGTH,
+  normalizeEmbedOrigin,
+  validateEmbedMetadata,
+} from '../captures/embedPolicy';
 import { appError } from './errors';
 
 /**
@@ -17,7 +21,7 @@ export {
   EMBED_ORIGIN_MAX_LENGTH as MAX_ORIGIN_LENGTH,
   EMBED_PUBLIC_KEY_PATTERN as PUBLIC_KEY_PATTERN,
   isValidPublicKey,
-} from './embedPolicy';
+} from '../captures/embedPolicy';
 
 function hasDisallowedControlCharacters(value: string): boolean {
   for (const character of value) {

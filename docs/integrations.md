@@ -27,7 +27,7 @@ There are three ways to connect a remote MCP server. All appear under **MCP tool
 Integrations page and share the same tool-permission and automation rules.
 
 All three use the official MCP TypeScript client (`@modelcontextprotocol/client`, the split stable
-package) inside Convex, wrapped by `apps/portal/convex/lib/mcp.ts`. The client owns JSON-RPC
+package) inside Convex, wrapped by `apps/portal/convex/integrations/mcp.ts`. The client owns JSON-RPC
 framing, session negotiation, protocol-version agreement, and SSE parsing; the wrapper keeps the
 broker's invariants: the exact configured HTTPS endpoint is the only destination, redirects are
 never followed and the optional server-initiated GET stream is not opened, request and streamed
@@ -168,7 +168,7 @@ internal mutation  integrationStore
 
 ### Provider registry
 
-`apps/portal/convex/lib/integrationProviders.ts` is the single registry. Each entry declares:
+`apps/portal/convex/integrations/integrationProviders.ts` is the single registry. Each entry declares:
 
 - `id`, `name`, `category`, `description`, `docsUrl`;
 - non-secret `configFields` (text or select, validation bounds, defaults);
@@ -205,7 +205,7 @@ expiry. The run record and token are removed together; the client secret remains
 
 ### Credential encryption
 
-`apps/portal/convex/lib/integrationSecrets.ts` owns the crypto:
+`apps/portal/convex/integrations/integrationSecrets.ts` owns the crypto:
 
 - AES-256-GCM, 12-byte random IV, 128-bit tag.
 - AAD is `highlite.integration-credential.v1\n<providerId>\n<orgId>`, so a copied row cannot be
@@ -270,7 +270,7 @@ tools. Legacy credentials are not forwarded to MCP servers or migrated automatic
 
 ## Adding a provider
 
-1. Add one entry to `convex/lib/integrationProviders.ts`.
+1. Add one entry to `convex/integrations/integrationProviders.ts`.
 2. Declare only the non-secret config fields the provider needs. Keep model provider API paths
    and allowed hosts fixed in code; do not accept arbitrary model base URLs. The custom MCP
    entry is the deliberate exception: its URL is validated as public HTTPS, rejects redirects

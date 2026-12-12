@@ -4,18 +4,18 @@
  * This module is intentionally dependency-free and framework-free so the same
  * rules are used by the portal configuration UI, the public HTTP route, and the
  * bundled `embed/v2.js` runtime. Origin, metadata, and public-key policy lives
- * in `convex/lib/embedPolicy.ts`; this file adapts it to browser-friendly
+ * in `convex/captures/embedPolicy.ts`; this file adapts it to browser-friendly
  * return values and thrown/`null` errors.
  */
 
-import { parseCaptureCapability } from '../../convex/lib/capturePolicy';
+import { parseCaptureCapability } from '../../convex/captures/capturePolicy';
 import {
   isValidPublicKey,
   normalizeEmbedOrigin,
   normalizeRequestOrigin,
   parseEmbedMetadataText,
   validateEmbedMetadata,
-} from '../../convex/lib/embedPolicy';
+} from '../../convex/captures/embedPolicy';
 import {
   EMBED_UPLOAD_ENDPOINT_ATTRIBUTE,
   EMBED_UPLOAD_PATH,
@@ -31,7 +31,7 @@ export {
   EMBED_METADATA_MAX_TEXT_LENGTH,
   EMBED_METADATA_MAX_VALUE_LENGTH,
   EMBED_PUBLIC_KEY_PATTERN,
-} from '../../convex/lib/embedPolicy';
+} from '../../convex/captures/embedPolicy';
 
 /** The portal embed runtime. It records raw source and uploads only on Stop & upload. */
 export const EMBED_SCRIPT_PATH = '/embed/v2.js';

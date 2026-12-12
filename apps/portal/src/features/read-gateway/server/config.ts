@@ -8,7 +8,7 @@
  * Endpoint shapes deliberately stay with their owners: the relay endpoint must
  * be the exact `/v2/sessions` read base, while the processor origin is a bare
  * origin also used by the Convex workflow reader
- * (`convex/lib/recordingArtifactConfig.ts`). This module owns the common
+ * (`convex/captures/recordingArtifactConfig.ts`). This module owns the common
  * path-pinned endpoint check; it does not restate the processor's bare-origin
  * rule.
  */

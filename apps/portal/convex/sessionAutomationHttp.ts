@@ -7,9 +7,9 @@ import {
   automationExecutorConfig,
   automationJson,
   automationObject,
-} from './lib/automationExecutor';
-import { automationSecrets } from './lib/automationSecrets';
-import { withMcpConnection } from './lib/mcpConnection';
+} from './automations/automationExecutor';
+import { automationSecrets } from './automations/automationSecrets';
+import { withMcpConnection } from './integrations/mcpConnection';
 
 function json(value: unknown, status = 200) {
   return Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });

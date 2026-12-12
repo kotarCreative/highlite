@@ -6,12 +6,12 @@ import {
   createCaptureCapability,
   isValidCaptureSigningSecret,
   verifyCaptureCapability,
-} from './lib/captureCapability';
+} from './captureCapability';
 import {
   CAPTURE_CAPABILITY_MAC_LENGTH,
   isCaptureCapabilityToken,
   parseCaptureCapability,
-} from './lib/capturePolicy';
+} from './capturePolicy';
 
 const SECRET = 'capture_signing_secret_0123456789abcdefghijklmnopqrstuvwxyz';
 const OTHER_SECRET = 'capture_signing_secret_0123456789abcdefghijklmnopqrstuvwxyZ';

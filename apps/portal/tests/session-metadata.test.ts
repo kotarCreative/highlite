@@ -8,7 +8,7 @@ import {
   removeSessionMetadataValue,
   SESSION_METADATA_LIMITS,
   setSessionMetadataValue,
-} from '../convex/lib/sessionMetadata';
+} from '../convex/captures/sessionMetadata';
 
 describe('session metadata policy', () => {
   it('round-trips UTF-8 labels through the exact base64url header spelling', () => {

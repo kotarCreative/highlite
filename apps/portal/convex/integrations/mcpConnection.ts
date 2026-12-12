@@ -21,7 +21,7 @@
 
 import type { Infer } from 'convex/values';
 
-import { automationSecrets } from './automationSecrets';
+import { automationSecrets } from '../automations/automationSecrets';
 import {
   decryptIntegrationSecret,
   encryptIntegrationSecret,
@@ -32,7 +32,10 @@ import { MCP_OAUTH_PROVIDER_ID, mcpTargetFor, openMcpForAutomation } from './mcp
 import type { McpAutomationSession, McpAutomationTool, McpConnectionTarget } from './mcp';
 import { mintMcpOAuthToken } from './mcpOAuth';
 import type { McpOAuthFailureCode } from './mcpOAuth';
-import type { automationConnection, automationOAuthToken } from './sessionAutomationValidators';
+import type {
+  automationConnection,
+  automationOAuthToken,
+} from '../automations/sessionAutomationValidators';
 
 type AutomationConnection = Infer<typeof automationConnection>;
 

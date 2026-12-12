@@ -4,7 +4,7 @@ import {
   RAW_CAPTURE_UPLOAD_WARNING_BYTES,
   type HighliteBundle,
 } from '@highlite/sdk';
-import { decodeSessionMetadataHeader } from '../../convex/lib/sessionMetadata';
+import { decodeSessionMetadataHeader } from '../../convex/captures/sessionMetadata';
 import {
   createEmbedUploadFlow,
   EMBED_UPLOAD_STATUS_COPY,

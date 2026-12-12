@@ -1,5 +1,5 @@
 import type { Id } from '@/features/backend/api';
-import type { WorkflowPlan } from '../../../convex/lib/workflowPlan';
+import type { WorkflowPlan } from '../../../convex/automations/workflowPlan';
 import type { SessionAutomationDraft, WorkflowPlanPreview } from './types';
 
 export type BuilderState = {

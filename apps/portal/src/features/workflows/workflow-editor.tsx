@@ -25,7 +25,7 @@ import { toPortalError } from '@/features/backend/errors';
 import type { IntegrationsOverview } from '@/features/integrations/types';
 import { Eyebrow, MarkerUnderline } from '@/features/portal/brand';
 import { cn } from '@/lib/utils';
-import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/lib/workflowPlan';
+import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/automations/workflowPlan';
 import { isConnected, mcpConnectionChoices, MAX_AUTOMATION_PROMPT } from './automation-model';
 import { builderFromDraft, emptyBuilder, generationInputsChanged } from './plan-workflow-model';
 import type { BuilderState } from './plan-workflow-model';

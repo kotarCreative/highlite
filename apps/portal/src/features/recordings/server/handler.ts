@@ -11,7 +11,7 @@ import {
   readRecordingFrame,
   type RecordingFailureKind,
   type RecordingFetch,
-} from '../../../../convex/lib/recordingArtifacts';
+} from '../../../../convex/captures/recordingArtifacts';
 
 /**
  * Server-only gateway for processed portal recordings.

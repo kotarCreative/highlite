@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildWorkflowPlan, workflowPlanFlow } from '../../../convex/lib/workflowPlan';
+import { buildWorkflowPlan, workflowPlanFlow } from '../../../convex/automations/workflowPlan';
 import {
   buildWorkflowGraph,
   clampWorkflowScale,

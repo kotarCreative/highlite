@@ -2,8 +2,8 @@ import type { GenericId } from 'convex/values';
 
 import { internal } from './_generated/api';
 import { httpAction } from './_generated/server';
-import { verifyCaptureCapability } from './lib/captureCapability';
-import { readCaptureProcessorConfig, readCaptureSigningSecret } from './lib/captureConfig';
+import { verifyCaptureCapability } from './captures/captureCapability';
+import { readCaptureProcessorConfig, readCaptureSigningSecret } from './captures/captureConfig';
 import {
   CAPTURE_CLAIM_HEADER_LOWER,
   CAPTURE_MAX_UPLOAD_BYTES,
@@ -15,17 +15,17 @@ import {
   parseCaptureCapability,
   readBearerToken,
   safeEqual,
-} from './lib/capturePolicy';
+} from './captures/capturePolicy';
 import {
   decodeSessionMetadataHeader,
   SESSION_METADATA_HEADER_NAME,
   SESSION_METADATA_HEADER_NAME_LOWER,
-} from './lib/sessionMetadata';
+} from './captures/sessionMetadata';
 import {
   parseWorkflowDisclosureHeader,
   WORKFLOW_DISCLOSURE_HEADER_NAME,
   WORKFLOW_DISCLOSURE_HEADER_NAME_LOWER,
-} from './lib/workflowDisclosure';
+} from './automations/workflowDisclosure';
 
 /**
  * Edge adapter for the opt-in first-pilot raw-source upload.

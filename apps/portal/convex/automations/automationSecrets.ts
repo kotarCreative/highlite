@@ -5,7 +5,7 @@ import {
   integrationSecretAad,
   loadIntegrationSecretKey,
   parseStoredSecret,
-} from './integrationSecrets';
+} from '../integrations/integrationSecrets';
 import type { automationConnection } from './sessionAutomationValidators';
 
 /** Decrypt one connection's credential map for a server action. */

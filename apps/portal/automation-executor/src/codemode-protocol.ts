@@ -11,8 +11,8 @@ import {
   WORKFLOW_PLAN_ACTION,
   validateWorkflowPlan,
   workflowPlanToolName,
-} from '../../convex/lib/workflowPlan';
-import type { WorkflowPlan } from '../../convex/lib/workflowPlan';
+} from '../../convex/automations/workflowPlan';
+import type { WorkflowPlan } from '../../convex/automations/workflowPlan';
 import {
   PERMIT_PATTERN,
   RUN_ID_PATTERN,

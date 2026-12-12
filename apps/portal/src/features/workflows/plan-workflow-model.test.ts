@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildWorkflowPlan } from '../../../convex/lib/workflowPlan';
+import { buildWorkflowPlan } from '../../../convex/automations/workflowPlan';
 import {
   builderFromDraft,
   builderReady,

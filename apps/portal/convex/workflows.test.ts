@@ -7,7 +7,7 @@ import { describe, expect, test } from 'vitest';
 import { api, components } from './_generated/api';
 import betterAuthSchema from './betterAuth/schema';
 import schema from './schema';
-import type { WorkflowGraph, WorkflowNode } from './lib/workflowPolicy';
+import type { WorkflowGraph, WorkflowNode } from './automations/workflowPolicy';
 
 const modules = import.meta.glob(['./**/*.ts', '!./**/*.test.ts', '!./betterAuth/**']);
 const authModules = import.meta.glob(['./betterAuth/**/*.ts', '!./betterAuth/**/*.test.ts']);

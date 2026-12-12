@@ -6,18 +6,22 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { api, components, internal } from './_generated/api';
 import betterAuthSchema from './betterAuth/schema';
 import schema from './schema';
-import { AUTOMATION_BROKER_PATH, automationDigest, toolAlias } from './lib/automationExecutor';
+import {
+  AUTOMATION_BROKER_PATH,
+  automationDigest,
+  toolAlias,
+} from './automations/automationExecutor';
 import {
   INTEGRATION_SECRET_KEY_ENV,
   encryptIntegrationSecret,
   integrationSecretAad,
   loadIntegrationSecretKey,
-} from './lib/integrationSecrets';
-import { MCP_CUSTOM_PROVIDER_ID, MCP_OAUTH_PROVIDER_ID, MCP_SERVERS_ENV } from './lib/mcp';
+} from './integrations/integrationSecrets';
+import { MCP_CUSTOM_PROVIDER_ID, MCP_OAUTH_PROVIDER_ID, MCP_SERVERS_ENV } from './integrations/mcp';
 import { automationActionsUrl } from './sessionAutomationAction';
-import { enqueueSessionAutomation } from './lib/sessionAutomation';
-import { buildWorkflowPlan } from './lib/workflowPlan';
-import type { WorkflowPlan } from './lib/workflowPlan';
+import { enqueueSessionAutomation } from './automations/sessionAutomation';
+import { buildWorkflowPlan } from './automations/workflowPlan';
+import type { WorkflowPlan } from './automations/workflowPlan';
 
 const modules = import.meta.glob(['./**/*.ts', '!./**/*.test.ts', '!./betterAuth/**']);
 const authModules = import.meta.glob(['./betterAuth/**/*.ts', '!./betterAuth/**/*.test.ts']);

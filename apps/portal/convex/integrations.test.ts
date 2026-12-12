@@ -9,8 +9,8 @@ import {
   encryptIntegrationSecret,
   integrationSecretAad,
   loadIntegrationSecretKey,
-} from './lib/integrationSecrets';
-import { MCP_SERVERS_ENV } from './lib/mcp';
+} from './integrations/integrationSecrets';
+import { MCP_SERVERS_ENV } from './integrations/mcp';
 import betterAuthSchema from './betterAuth/schema';
 import schema from './schema';
 

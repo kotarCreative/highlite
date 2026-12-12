@@ -1,7 +1,7 @@
 import {
   parseArtifactOrigin,
   type RecordingArtifactConfig,
-} from '../../../../convex/lib/recordingArtifactConfig';
+} from '../../../../convex/captures/recordingArtifactConfig';
 import {
   parsePinnedOrgId,
   parseReadToken,
@@ -13,7 +13,7 @@ import {
  *
  * The three Worker/SSR names are unchanged. Token and organization validation
  * are the shared read-gateway rules. The bare processor origin keeps its own
- * rule in `convex/lib/recordingArtifactConfig.ts`, which the Convex workflow
+ * rule in `convex/captures/recordingArtifactConfig.ts`, which the Convex workflow
  * reader also uses; this adapter must not restate it.
  *
  * There is exactly one processor and one workspace per deployment: the

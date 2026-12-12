@@ -11,7 +11,7 @@ import {
   parseEmbedMetadataText,
   validateEmbedMetadata,
   type EmbedPolicyResult,
-} from '../convex/lib/embedPolicy';
+} from '../convex/captures/embedPolicy';
 import { normalizeMetadata, normalizeWebsiteOrigin } from '../convex/lib/validation';
 import {
   isSupportedPortalOrigin,

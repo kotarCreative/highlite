@@ -22,9 +22,9 @@ import {
   newCaptureClaimToken,
   newCaptureSessionId,
   normalizeCaptureOrigin,
-} from './lib/capturePolicy';
-import { enqueueSessionAutomation } from './lib/sessionAutomation';
-import { normalizeSessionMetadata } from './lib/sessionMetadata';
+} from './captures/capturePolicy';
+import { enqueueSessionAutomation } from './automations/sessionAutomation';
+import { normalizeSessionMetadata } from './captures/sessionMetadata';
 import { requireTenantForExpectedOrg } from './lib/tenant';
 import { isValidPublicKey, tryNormalizeWebsiteOrigin } from './lib/validation';
 

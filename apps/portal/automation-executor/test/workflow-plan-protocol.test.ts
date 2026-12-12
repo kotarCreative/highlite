@@ -5,7 +5,7 @@ import {
   WORKFLOW_PLAN_ACTION,
   buildWorkflowPlan,
   signWorkflowPlanGrant,
-} from '../../convex/lib/workflowPlan.ts';
+} from '../../convex/automations/workflowPlan.ts';
 import { parseCodeModeOutcome, parseCodeModeRunInput } from '../src/codemode-protocol.ts';
 
 const KEY = 'k'.repeat(43);

@@ -20,10 +20,10 @@
  * view; neither copy parses a different contract.
  */
 
-import { isCaptureSessionId } from './capturePolicy';
-import { readCaptureProcessorConfig } from './captureConfig';
-import { parseRecordingArtifactConfig } from './recordingArtifactConfig';
-import { readRecordingArtifact, type RecordingFetch } from './recordingArtifacts';
+import { isCaptureSessionId } from '../captures/capturePolicy';
+import { readCaptureProcessorConfig } from '../captures/captureConfig';
+import { parseRecordingArtifactConfig } from '../captures/recordingArtifactConfig';
+import { readRecordingArtifact, type RecordingFetch } from '../captures/recordingArtifacts';
 
 /** Maximum characters of recording text handed to a provider prompt. */
 export const WORKFLOW_RECORDING_MAX_CHARACTERS = 12_000;

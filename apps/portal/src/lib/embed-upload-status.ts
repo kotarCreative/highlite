@@ -4,7 +4,7 @@ import {
   type HighliteController,
   type HighliteEventHandler,
 } from '@highlite/sdk';
-import { encodeSessionMetadataHeader } from '../../convex/lib/sessionMetadata';
+import { encodeSessionMetadataHeader } from '../../convex/captures/sessionMetadata';
 
 export const EMBED_UPLOAD_UI_ATTRIBUTE = 'data-highlite-embed-upload';
 

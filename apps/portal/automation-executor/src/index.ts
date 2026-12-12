@@ -15,7 +15,10 @@
 
 import { WorkerEntrypoint } from 'cloudflare:workers';
 
-import { compileWorkflowPlanSource, workflowPlanGrantMatches } from '../../convex/lib/workflowPlan';
+import {
+  compileWorkflowPlanSource,
+  workflowPlanGrantMatches,
+} from '../../convex/automations/workflowPlan';
 import { judgeFromBroker, liveFromBroker } from './broker';
 import { codeModeToolFromBroker } from './codemode-broker';
 import {

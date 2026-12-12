@@ -9,7 +9,7 @@
 
 import type { AutomationTool, ProviderId, RunInput, RunStatus } from './types';
 
-/** Fixed broker path shared with `convex/lib/automationExecutor.ts`. */
+/** Fixed broker path shared with `convex/automations/automationExecutor.ts`. */
 export const AUTOMATION_BROKER_PATH = '/api/session-automation/broker';
 
 const EXECUTOR_KEY_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;

@@ -10,19 +10,19 @@ import { api, components, internal } from './_generated/api';
 import type { Doc } from './_generated/dataModel';
 import schema from './schema';
 import betterAuthSchema from './betterAuth/schema';
-import { createCaptureCapability } from './lib/captureCapability';
+import { createCaptureCapability } from './captures/captureCapability';
 import {
   CAPTURE_MAX_TRANSIENT_RETRIES,
   CAPTURE_MAX_UPLOAD_BYTES,
   CAPTURE_QUEUE_LIMIT,
   captureRetryDelayMs,
   parseCaptureCapability,
-} from './lib/capturePolicy';
+} from './captures/capturePolicy';
 import {
   encodeBase64Url,
   encodeSessionMetadataHeader,
   SESSION_METADATA_LIMITS,
-} from './lib/sessionMetadata';
+} from './captures/sessionMetadata';
 
 const modules = import.meta.glob(['./**/*.ts', '!./**/*.test.ts', '!./betterAuth/**']);
 const authModules = import.meta.glob(['./betterAuth/**/*.ts', '!./betterAuth/**/*.test.ts']);

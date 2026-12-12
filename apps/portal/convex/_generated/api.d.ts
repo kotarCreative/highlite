@@ -8,53 +8,49 @@
  * @module
  */
 
-import type {
-  ApiFromModules,
-  FilterApi,
-  FunctionReference,
-} from "convex/server";
 import type * as auth from "../auth.js";
+import type * as automations_automationExecutor from "../automations/automationExecutor.js";
+import type * as automations_automationModel from "../automations/automationModel.js";
+import type * as automations_automationSecrets from "../automations/automationSecrets.js";
+import type * as automations_sessionAutomation from "../automations/sessionAutomation.js";
+import type * as automations_sessionAutomationValidators from "../automations/sessionAutomationValidators.js";
+import type * as automations_workflowAuthoring from "../automations/workflowAuthoring.js";
+import type * as automations_workflowDisclosure from "../automations/workflowDisclosure.js";
+import type * as automations_workflowOutput from "../automations/workflowOutput.js";
+import type * as automations_workflowPlan from "../automations/workflowPlan.js";
+import type * as automations_workflowPlanApproval from "../automations/workflowPlanApproval.js";
+import type * as automations_workflowPolicy from "../automations/workflowPolicy.js";
+import type * as automations_workflowRecording from "../automations/workflowRecording.js";
+import type * as automations_workflowRunValidators from "../automations/workflowRunValidators.js";
+import type * as automations_workflowValidators from "../automations/workflowValidators.js";
 import type * as bootstrapOwner from "../bootstrapOwner.js";
 import type * as captureUploadHttp from "../captureUploadHttp.js";
 import type * as captureUploads from "../captureUploads.js";
+import type * as captures_captureCapability from "../captures/captureCapability.js";
+import type * as captures_captureConfig from "../captures/captureConfig.js";
+import type * as captures_capturePolicy from "../captures/capturePolicy.js";
+import type * as captures_embedPolicy from "../captures/embedPolicy.js";
+import type * as captures_recordingArtifactConfig from "../captures/recordingArtifactConfig.js";
+import type * as captures_recordingArtifacts from "../captures/recordingArtifacts.js";
+import type * as captures_recordingContract from "../captures/recordingContract.js";
+import type * as captures_sessionMetadata from "../captures/sessionMetadata.js";
 import type * as crons from "../crons.js";
 import type * as embeds from "../embeds.js";
 import type * as http from "../http.js";
 import type * as integrationStore from "../integrationStore.js";
 import type * as integrations from "../integrations.js";
+import type * as integrations_integrationPolicy from "../integrations/integrationPolicy.js";
+import type * as integrations_integrationProviders from "../integrations/integrationProviders.js";
+import type * as integrations_integrationSecrets from "../integrations/integrationSecrets.js";
+import type * as integrations_integrationValidators from "../integrations/integrationValidators.js";
+import type * as integrations_mcp from "../integrations/mcp.js";
+import type * as integrations_mcpConnection from "../integrations/mcpConnection.js";
+import type * as integrations_mcpOAuth from "../integrations/mcpOAuth.js";
 import type * as lib_authUrls from "../lib/authUrls.js";
-import type * as lib_automationExecutor from "../lib/automationExecutor.js";
-import type * as lib_automationModel from "../lib/automationModel.js";
-import type * as lib_automationSecrets from "../lib/automationSecrets.js";
-import type * as lib_captureCapability from "../lib/captureCapability.js";
-import type * as lib_captureConfig from "../lib/captureConfig.js";
-import type * as lib_capturePolicy from "../lib/capturePolicy.js";
-import type * as lib_embedPolicy from "../lib/embedPolicy.js";
 import type * as lib_errors from "../lib/errors.js";
-import type * as lib_integrationPolicy from "../lib/integrationPolicy.js";
-import type * as lib_integrationProviders from "../lib/integrationProviders.js";
-import type * as lib_integrationSecrets from "../lib/integrationSecrets.js";
-import type * as lib_integrationValidators from "../lib/integrationValidators.js";
 import type * as lib_mail from "../lib/mail.js";
-import type * as lib_mcp from "../lib/mcp.js";
-import type * as lib_mcpOAuth from "../lib/mcpOAuth.js";
-import type * as lib_recordingArtifactConfig from "../lib/recordingArtifactConfig.js";
-import type * as lib_recordingArtifacts from "../lib/recordingArtifacts.js";
-import type * as lib_recordingContract from "../lib/recordingContract.js";
-import type * as lib_sessionAutomation from "../lib/sessionAutomation.js";
-import type * as lib_sessionAutomationValidators from "../lib/sessionAutomationValidators.js";
-import type * as lib_sessionMetadata from "../lib/sessionMetadata.js";
 import type * as lib_tenant from "../lib/tenant.js";
 import type * as lib_validation from "../lib/validation.js";
-import type * as lib_workflowAuthoring from "../lib/workflowAuthoring.js";
-import type * as lib_workflowDisclosure from "../lib/workflowDisclosure.js";
-import type * as lib_workflowOutput from "../lib/workflowOutput.js";
-import type * as lib_workflowPlan from "../lib/workflowPlan.js";
-import type * as lib_workflowPlanApproval from "../lib/workflowPlanApproval.js";
-import type * as lib_workflowPolicy from "../lib/workflowPolicy.js";
-import type * as lib_workflowRecording from "../lib/workflowRecording.js";
-import type * as lib_workflowRunValidators from "../lib/workflowRunValidators.js";
-import type * as lib_workflowValidators from "../lib/workflowValidators.js";
 import type * as lib_workspaces from "../lib/workspaces.js";
 import type * as sessionAutomation from "../sessionAutomation.js";
 import type * as sessionAutomationAction from "../sessionAutomationAction.js";
@@ -62,57 +58,56 @@ import type * as sessionAutomationHttp from "../sessionAutomationHttp.js";
 import type * as workflows from "../workflows.js";
 import type * as workspaces from "../workspaces.js";
 
-/**
- * A utility for referencing Convex functions in your app's API.
- *
- * Usage:
- * ```js
- * const myFunctionReference = api.myModule.myFunction;
- * ```
- */
+import type {
+  ApiFromModules,
+  FilterApi,
+  FunctionReference,
+} from "convex/server";
+
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  "automations/automationExecutor": typeof automations_automationExecutor;
+  "automations/automationModel": typeof automations_automationModel;
+  "automations/automationSecrets": typeof automations_automationSecrets;
+  "automations/sessionAutomation": typeof automations_sessionAutomation;
+  "automations/sessionAutomationValidators": typeof automations_sessionAutomationValidators;
+  "automations/workflowAuthoring": typeof automations_workflowAuthoring;
+  "automations/workflowDisclosure": typeof automations_workflowDisclosure;
+  "automations/workflowOutput": typeof automations_workflowOutput;
+  "automations/workflowPlan": typeof automations_workflowPlan;
+  "automations/workflowPlanApproval": typeof automations_workflowPlanApproval;
+  "automations/workflowPolicy": typeof automations_workflowPolicy;
+  "automations/workflowRecording": typeof automations_workflowRecording;
+  "automations/workflowRunValidators": typeof automations_workflowRunValidators;
+  "automations/workflowValidators": typeof automations_workflowValidators;
   bootstrapOwner: typeof bootstrapOwner;
   captureUploadHttp: typeof captureUploadHttp;
   captureUploads: typeof captureUploads;
+  "captures/captureCapability": typeof captures_captureCapability;
+  "captures/captureConfig": typeof captures_captureConfig;
+  "captures/capturePolicy": typeof captures_capturePolicy;
+  "captures/embedPolicy": typeof captures_embedPolicy;
+  "captures/recordingArtifactConfig": typeof captures_recordingArtifactConfig;
+  "captures/recordingArtifacts": typeof captures_recordingArtifacts;
+  "captures/recordingContract": typeof captures_recordingContract;
+  "captures/sessionMetadata": typeof captures_sessionMetadata;
   crons: typeof crons;
   embeds: typeof embeds;
   http: typeof http;
   integrationStore: typeof integrationStore;
   integrations: typeof integrations;
+  "integrations/integrationPolicy": typeof integrations_integrationPolicy;
+  "integrations/integrationProviders": typeof integrations_integrationProviders;
+  "integrations/integrationSecrets": typeof integrations_integrationSecrets;
+  "integrations/integrationValidators": typeof integrations_integrationValidators;
+  "integrations/mcp": typeof integrations_mcp;
+  "integrations/mcpConnection": typeof integrations_mcpConnection;
+  "integrations/mcpOAuth": typeof integrations_mcpOAuth;
   "lib/authUrls": typeof lib_authUrls;
-  "lib/automationExecutor": typeof lib_automationExecutor;
-  "lib/automationModel": typeof lib_automationModel;
-  "lib/automationSecrets": typeof lib_automationSecrets;
-  "lib/captureCapability": typeof lib_captureCapability;
-  "lib/captureConfig": typeof lib_captureConfig;
-  "lib/capturePolicy": typeof lib_capturePolicy;
-  "lib/embedPolicy": typeof lib_embedPolicy;
   "lib/errors": typeof lib_errors;
-  "lib/integrationPolicy": typeof lib_integrationPolicy;
-  "lib/integrationProviders": typeof lib_integrationProviders;
-  "lib/integrationSecrets": typeof lib_integrationSecrets;
-  "lib/integrationValidators": typeof lib_integrationValidators;
   "lib/mail": typeof lib_mail;
-  "lib/mcp": typeof lib_mcp;
-  "lib/mcpOAuth": typeof lib_mcpOAuth;
-  "lib/recordingArtifactConfig": typeof lib_recordingArtifactConfig;
-  "lib/recordingArtifacts": typeof lib_recordingArtifacts;
-  "lib/recordingContract": typeof lib_recordingContract;
-  "lib/sessionAutomation": typeof lib_sessionAutomation;
-  "lib/sessionAutomationValidators": typeof lib_sessionAutomationValidators;
-  "lib/sessionMetadata": typeof lib_sessionMetadata;
   "lib/tenant": typeof lib_tenant;
   "lib/validation": typeof lib_validation;
-  "lib/workflowAuthoring": typeof lib_workflowAuthoring;
-  "lib/workflowDisclosure": typeof lib_workflowDisclosure;
-  "lib/workflowOutput": typeof lib_workflowOutput;
-  "lib/workflowPlan": typeof lib_workflowPlan;
-  "lib/workflowPlanApproval": typeof lib_workflowPlanApproval;
-  "lib/workflowPolicy": typeof lib_workflowPolicy;
-  "lib/workflowRecording": typeof lib_workflowRecording;
-  "lib/workflowRunValidators": typeof lib_workflowRunValidators;
-  "lib/workflowValidators": typeof lib_workflowValidators;
   "lib/workspaces": typeof lib_workspaces;
   sessionAutomation: typeof sessionAutomation;
   sessionAutomationAction: typeof sessionAutomationAction;
@@ -120,10 +115,28 @@ declare const fullApi: ApiFromModules<{
   workflows: typeof workflows;
   workspaces: typeof workspaces;
 }>;
+
+/**
+ * A utility for referencing Convex functions in your app's public API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = api.myModule.myFunction;
+ * ```
+ */
 export declare const api: FilterApi<
   typeof fullApi,
   FunctionReference<any, "public">
 >;
+
+/**
+ * A utility for referencing Convex functions in your app's internal API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = internal.myModule.myFunction;
+ * ```
+ */
 export declare const internal: FilterApi<
   typeof fullApi,
   FunctionReference<any, "internal">

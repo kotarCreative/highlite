@@ -7,14 +7,14 @@ import {
   automationJson,
   automationObject,
   toolAlias,
-} from './lib/automationExecutor';
-import { withMcpConnection } from './lib/mcpConnection';
-import { readWorkflowRecording } from './lib/workflowRecording';
+} from './automations/automationExecutor';
+import { withMcpConnection } from './integrations/mcpConnection';
+import { readWorkflowRecording } from './automations/workflowRecording';
 import {
   WORKFLOW_PLAN_ACTION,
   signWorkflowPlanGrant,
   workflowPlanToolName,
-} from './lib/workflowPlan';
+} from './automations/workflowPlan';
 
 /** The existing `/run` URL is validated by the executor config; derive its sibling. */
 export function automationActionsUrl(runUrl: string): string {

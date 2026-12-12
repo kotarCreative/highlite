@@ -24,8 +24,8 @@ import {
   isJiraProjectKey,
   isJiraTransitionId,
   JIRA_LIMITS,
-} from './workflowOutput';
-import type { JiraPreview } from './workflowOutput';
+} from '../automations/workflowOutput';
+import type { JiraPreview } from '../automations/workflowOutput';
 import {
   MCP_CUSTOM_PROVIDER_ID,
   MCP_OAUTH_PROVIDER_ID,

@@ -2,7 +2,7 @@ import {
   copySessionMetadata,
   removeSessionMetadataValue,
   setSessionMetadataValue,
-} from '../../convex/lib/sessionMetadata';
+} from '../../convex/captures/sessionMetadata';
 
 /**
  * Host-page API for the current browser session's labels.

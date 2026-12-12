@@ -1,8 +1,8 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
 
-import { workflowGraphValidator } from './lib/workflowValidators';
-import { workflowRunFields } from './lib/workflowRunValidators';
+import { workflowGraphValidator } from './automations/workflowValidators';
+import { workflowRunFields } from './automations/workflowRunValidators';
 import {
   automationConnectionPin,
   automationDraftFields,
@@ -14,7 +14,7 @@ import {
   reviewedIssueActivation,
   workflowPlanConnectionPin,
   workflowPlanValidator,
-} from './lib/sessionAutomationValidators';
+} from './automations/sessionAutomationValidators';
 
 /**
  * A workspace is the Convex-side tenant for one active Better Auth Organization.

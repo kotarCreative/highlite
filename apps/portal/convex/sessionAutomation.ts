@@ -4,31 +4,34 @@ import { action, internalMutation, internalQuery, mutation, query } from './_gen
 import { internal } from './_generated/api';
 import type { Id } from './_generated/dataModel';
 import { appError } from './lib/errors';
-import { automationJson } from './lib/automationExecutor';
-import { automationSecrets } from './lib/automationSecrets';
-import { mcpTargetFor } from './lib/mcp';
-import { withMcpConnection } from './lib/mcpConnection';
+import { automationJson } from './automations/automationExecutor';
+import { automationSecrets } from './automations/automationSecrets';
+import { mcpTargetFor } from './integrations/mcp';
+import { withMcpConnection } from './integrations/mcpConnection';
 import {
   authoringPayload,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
   parseAuthoringProviderResponse,
   validateAuthoringDraftTools,
-} from './lib/workflowAuthoring';
-import type { AuthoringToolDescriptor } from './lib/workflowAuthoring';
+} from './automations/workflowAuthoring';
+import type { AuthoringToolDescriptor } from './automations/workflowAuthoring';
 import {
   workflowPlanDigest,
   workflowPlanFlow,
   workflowPlanToolName,
   validateWorkflowPlan,
-} from './lib/workflowPlan';
+} from './automations/workflowPlan';
 import type {
   WorkflowArgumentSource,
   WorkflowPlan,
   WorkflowPlanFlowStep,
-} from './lib/workflowPlan';
-import { mintWorkflowPlanApproval, verifyWorkflowPlanApproval } from './lib/workflowPlanApproval';
-import type { WorkflowPlanApprovalConnection } from './lib/workflowPlanApproval';
+} from './automations/workflowPlan';
+import {
+  mintWorkflowPlanApproval,
+  verifyWorkflowPlanApproval,
+} from './automations/workflowPlanApproval';
+import type { WorkflowPlanApprovalConnection } from './automations/workflowPlanApproval';
 import {
   MAX_AUTOMATION_CALLS,
   MAX_AUTOMATION_MODEL_CALLS,
@@ -46,7 +49,7 @@ import {
   automationRateLimited,
   liveAutomation,
   normalizeAutomationName,
-} from './lib/sessionAutomation';
+} from './automations/sessionAutomation';
 import {
   automationConnection,
   automationOAuthToken,
@@ -57,7 +60,7 @@ import {
   sessionAutomationSaved,
   workflowPlanFlowStepValidator,
   workflowPlanValidator,
-} from './lib/sessionAutomationValidators';
+} from './automations/sessionAutomationValidators';
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
 import { findWorkspaceByOrgId } from './lib/workspaces';
 
