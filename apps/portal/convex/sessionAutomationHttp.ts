@@ -8,15 +8,8 @@ import {
   automationJson,
   automationObject,
 } from './lib/automationExecutor';
-import { MCP_OAUTH_PROVIDER_ID, openMcpForAutomation } from './lib/mcp';
-import { mintMcpOAuthToken } from './lib/mcpOAuth';
-import {
-  decryptIntegrationSecret,
-  encryptIntegrationSecret,
-  integrationSecretAad,
-  loadIntegrationSecretKey,
-} from './lib/integrationSecrets';
 import { automationSecrets } from './lib/automationSecrets';
+import { withMcpConnection } from './lib/mcpConnection';
 
 function json(value: unknown, status = 200) {
   return Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -414,89 +407,39 @@ export const automationBroker = httpAction(async (ctx, request) => {
       uncertain: false,
     };
     try {
-      const secrets = await automationSecrets(connection, claim.orgId);
-      let accessToken: string | undefined;
-      let ready = secrets !== null;
-
-      if (ready && connection.providerId === MCP_OAUTH_PROVIDER_ID) {
-        const key = await loadIntegrationSecretKey();
-        if (claim.oauthToken && key && claim.oauthToken.expiresAt > Date.now() + 5_000) {
-          try {
-            accessToken = await decryptIntegrationSecret(
-              key,
-              claim.oauthToken,
-              integrationSecretAad(connection.providerId, claim.orgId),
-            );
-          } catch {
-            accessToken = undefined;
-          }
-        }
-        if (!accessToken) {
-          const minted = await mintMcpOAuthToken({
-            config: connection.config,
-            secrets: secrets ?? {},
-            fetch,
-          });
-          if (!minted.ok || !key) {
-            ready = false;
-          } else {
-            accessToken = minted.token;
-            const encrypted = await encryptIntegrationSecret(
-              key,
-              minted.token,
-              integrationSecretAad(connection.providerId, claim.orgId),
-            );
-            await ctx.runMutation(internal.sessionAutomation.storeOAuthToken, {
-              ...claimArgs,
-              token: {
-                connectionId: connection.id,
-                keyVersion: encrypted.keyVersion,
-                iv: encrypted.iv,
-                ciphertext: encrypted.ciphertext,
-                expiresAt: minted.expiresAt,
-              },
-            });
-          }
-        }
-      }
-
-      if (ready && secrets) {
-        const mcp = await openMcpForAutomation({
-          providerId: connection.providerId,
-          config: connection.config,
-          secrets,
+      const opened = await withMcpConnection(
+        {
+          connection,
+          orgId: claim.orgId,
           fetch,
-          ...(accessToken ? { accessToken } : {}),
-        });
-        if (mcp) {
-          try {
-            const tool = mcp.tools.find(({ name }) => name === claim.name);
-            if (
-              tool &&
-              tool.mode === claim.mode &&
-              args &&
-              (await ctx.runMutation(internal.sessionAutomation.brokerMaySendTool, claimArgs))
-            ) {
-              result = await mcp.call(tool.name, args);
-              if (
-                result.ok &&
-                (Object.values(secrets).some(
-                  (secret) => secret && result.ok && result.text.includes(secret),
-                ) ||
-                  (accessToken && result.text.includes(accessToken)))
-              ) {
-                // An unexpected credential echo stays outside the sandbox.
-                result =
-                  claim.mode === 'read'
-                    ? { ok: false, uncertain: false }
-                    : { ok: true, text: 'Tool completed.' };
-              }
-            }
-          } finally {
-            await mcp.close?.();
+          credentials: {
+            kind: 'run',
+            stored: claim.oauthToken,
+            store: async (token) => {
+              await ctx.runMutation(internal.sessionAutomation.storeOAuthToken, {
+                ...claimArgs,
+                token,
+              });
+            },
+          },
+        },
+        async (mcp) => {
+          const tool = mcp.tools.find(({ name }) => name === claim.name);
+          if (!tool || tool.mode !== claim.mode || !args) return null;
+          if (!(await ctx.runMutation(internal.sessionAutomation.brokerMaySendTool, claimArgs))) {
+            return null;
           }
-        }
-      }
+          const callResult = await mcp.call(tool.name, args);
+          if (callResult.ok && mcp.leaksText(callResult.text)) {
+            // An unexpected credential echo stays outside the sandbox.
+            return claim.mode === 'read'
+              ? { ok: false as const, uncertain: false }
+              : { ok: true as const, text: 'Tool completed.' };
+          }
+          return callResult;
+        },
+      );
+      if (opened.ok && opened.value !== null) result = opened.value;
     } catch {
       result = { ok: false, uncertain: claim.mode !== 'read' };
     } finally {

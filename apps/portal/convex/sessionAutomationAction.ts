@@ -8,14 +8,7 @@ import {
   automationObject,
   toolAlias,
 } from './lib/automationExecutor';
-import { MCP_OAUTH_PROVIDER_ID, openMcpForAutomation } from './lib/mcp';
-import { mintMcpOAuthToken } from './lib/mcpOAuth';
-import {
-  encryptIntegrationSecret,
-  integrationSecretAad,
-  loadIntegrationSecretKey,
-} from './lib/integrationSecrets';
-import { automationSecrets } from './lib/automationSecrets';
+import { withMcpConnection } from './lib/mcpConnection';
 import { readWorkflowRecording } from './lib/workflowRecording';
 import {
   WORKFLOW_PLAN_ACTION,
@@ -71,54 +64,30 @@ export const run = internalAction({
 
       const discovered = await Promise.all(
         work.tools.map(async ({ connection }, index) => {
-          const secrets = await automationSecrets(connection, work.orgId);
-          if (!secrets) return null;
-          const oauth =
-            connection.providerId === MCP_OAUTH_PROVIDER_ID
-              ? await mintMcpOAuthToken({ config: connection.config, secrets, fetch })
-              : null;
-          if (oauth !== null && !oauth.ok) return null;
-          if (oauth?.ok) {
-            const key = await loadIntegrationSecretKey();
-            if (!key) return null;
-            const encrypted = await encryptIntegrationSecret(
-              key,
-              oauth.token,
-              integrationSecretAad(connection.providerId, work.orgId),
-            );
-            await ctx.runMutation(internal.sessionAutomation.storeOAuthToken, {
-              runId,
-              permitHash,
-              token: {
-                connectionId: connection.id,
-                keyVersion: encrypted.keyVersion,
-                iv: encrypted.iv,
-                ciphertext: encrypted.ciphertext,
-                expiresAt: oauth.expiresAt,
+          const opened = await withMcpConnection(
+            {
+              connection,
+              orgId: work.orgId,
+              fetch,
+              credentials: {
+                kind: 'run',
+                store: async (token) => {
+                  await ctx.runMutation(internal.sessionAutomation.storeOAuthToken, {
+                    runId,
+                    permitHash,
+                    token,
+                  });
+                },
               },
-            });
-          }
-          const mcp = await openMcpForAutomation({
-            providerId: connection.providerId,
-            config: connection.config,
-            secrets,
-            fetch,
-            ...(oauth?.ok ? { accessToken: oauth.token } : {}),
-          });
-          if (!mcp) return null;
-          try {
-            if (
-              mcp.tools.some(({ name }) => name.length > 64) ||
-              Object.values(secrets).some(
-                (secret) => secret && JSON.stringify(mcp.tools).includes(secret),
-              ) ||
-              (oauth?.ok && JSON.stringify(mcp.tools).includes(oauth.token))
-            )
-              return null;
-            return { index, connectionId: connection.id as string, tools: mcp.tools };
-          } finally {
-            await mcp.close?.();
-          }
+            },
+            async (mcp) => {
+              if (mcp.tools.some(({ name }) => name.length > 64) || mcp.leaksValue(mcp.tools)) {
+                return null;
+              }
+              return { index, connectionId: connection.id as string, tools: mcp.tools };
+            },
+          );
+          return opened.ok ? opened.value : null;
         }),
       );
       if (discovered.some((entry) => !entry)) return null;

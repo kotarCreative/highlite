@@ -13,7 +13,7 @@ import {
   integrationSecretAad,
   loadIntegrationSecretKey,
 } from './lib/integrationSecrets';
-import { MCP_CUSTOM_PROVIDER_ID, MCP_SERVERS_ENV } from './lib/mcp';
+import { MCP_CUSTOM_PROVIDER_ID, MCP_OAUTH_PROVIDER_ID, MCP_SERVERS_ENV } from './lib/mcp';
 import { automationActionsUrl } from './sessionAutomationAction';
 import { enqueueSessionAutomation } from './lib/sessionAutomation';
 import { buildWorkflowPlan } from './lib/workflowPlan';
@@ -411,16 +411,27 @@ function mockFetch(options: {
   provider?: () => Response;
   mcpTools?: Array<Record<string, unknown>>;
   mcpUrl?: string;
+  tokenUrl?: string;
+  token?: string;
 }) {
   const calls: Array<{ url: string; body?: unknown }> = [];
   const mcpUrl = options.mcpUrl ?? MCP_URL;
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const body =
-      typeof init?.body === 'string' && !url.startsWith(ARTIFACT_ORIGIN)
+      typeof init?.body === 'string' &&
+      !url.startsWith(ARTIFACT_ORIGIN) &&
+      init.body.startsWith('{')
         ? (JSON.parse(init.body) as unknown)
         : undefined;
     calls.push({ url, body });
+    if (options.tokenUrl && url === options.tokenUrl) {
+      return Response.json({
+        access_token: options.token ?? 'oauth-access-token',
+        token_type: 'Bearer',
+        expires_in: 120,
+      });
+    }
     if (url.startsWith(ARTIFACT_ORIGIN)) return Response.json(artifact(options.frames));
     if (url === EXECUTOR_URL || url === automationActionsUrl(EXECUTOR_URL)) {
       return options.executor
@@ -1109,6 +1120,101 @@ describe('generic workflow dispatch and broker', () => {
       args: { title: 'A title', body: 'A body' },
     });
     expect(await secondWrite.json()).toEqual({ ok: false, uncertain: false });
+  });
+
+  test('broker mints, reuses, and refreshes a run-scoped OAuth token', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'oauth-broker');
+    const oauthUrl = 'https://oauth-mcp.example.test/mcp';
+    const tokenUrl = 'https://auth.example.test/oauth/token';
+    const oauthSecret = 'oauth-client-secret-that-must-never-leak';
+    const oauthToolId = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: MCP_OAUTH_PROVIDER_ID,
+      config: {
+        url: oauthUrl,
+        tokenUrl,
+        clientId: 'highlite-client',
+        clientAuthMethod: 'basic',
+      },
+      secret: { clientSecret: oauthSecret },
+    });
+    const built = buildWorkflowPlan({
+      instruction: PROMPT,
+      modelConnectionId: fixture.modelId,
+      read: {
+        connectionId: oauthToolId,
+        toolName: 'lookup',
+        arguments: [{ name: 'query', source: { kind: 'input' } }],
+      },
+      write: null,
+    });
+    if (!built.ok) throw new Error(built.message);
+    await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 0,
+      plan: built.value,
+    });
+    const overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    await fixture.caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 1,
+      expectedActiveRevision: null,
+      approvalToken: overview!.planPreview!.approvalToken,
+    });
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+      status: 'processed',
+    });
+    const run = await startRun(t, fixture, capture);
+    await expect(
+      t.mutation(internal.sessionAutomation.grant, {
+        runId: run.runId,
+        permitHash: await automationDigest(run.permit),
+        tools: ['step.s0'],
+        modes: { 'step.s0': 'read' },
+      }),
+    ).resolves.toBe(true);
+
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      mcpUrl: oauthUrl,
+      tokenUrl,
+      token: 'oauth-access-token',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const call = () =>
+      broker(t, run.runId, run.permit, {
+        op: 'tool',
+        name: 'step.s0',
+        args: { query: 'setting' },
+      });
+
+    expect(await (await call()).json()).toEqual({ ok: true, text: 'ok' });
+    expect(calls.filter(({ url }) => url === tokenUrl)).toHaveLength(1);
+    const stored = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run.runId));
+    expect(stored?.oauthTokens).toHaveLength(1);
+    expect(JSON.stringify(stored)).not.toContain('oauth-access-token');
+    expect(JSON.stringify(stored)).not.toContain(oauthSecret);
+
+    expect(await (await call()).json()).toEqual({ ok: true, text: 'ok' });
+    expect(calls.filter(({ url }) => url === tokenUrl)).toHaveLength(1);
+
+    await t.run(async (ctx) => {
+      const row = await ctx.db.get('sessionAutomationRuns', run.runId);
+      await ctx.db.patch('sessionAutomationRuns', run.runId, {
+        oauthTokens: row!.oauthTokens!.map((token) => ({
+          ...token,
+          expiresAt: Date.now() + 1_000,
+        })),
+      });
+    });
+    expect(await (await call()).json()).toEqual({ ok: true, text: 'ok' });
+    expect(calls.filter(({ url }) => url === tokenUrl)).toHaveLength(2);
   });
 });
 

@@ -6,8 +6,8 @@ import type { Id } from './_generated/dataModel';
 import { appError } from './lib/errors';
 import { automationJson } from './lib/automationExecutor';
 import { automationSecrets } from './lib/automationSecrets';
-import { MCP_OAUTH_PROVIDER_ID, mcpTargetFor, openMcpForAutomation } from './lib/mcp';
-import { mintMcpOAuthToken } from './lib/mcpOAuth';
+import { mcpTargetFor } from './lib/mcp';
+import { withMcpConnection } from './lib/mcpConnection';
 import {
   authoringPayload,
   buildWorkflowPlanFromDraft,
@@ -642,85 +642,61 @@ export const generate = action({
     const descriptors: AuthoringToolDescriptor[] = [];
     for (const connectionId of args.connectionIds) {
       const connection = await loadConnection(connectionId);
-      if (connection.state !== 'connected') {
+      if (connection.state !== 'connected' || connection.secret === null) {
         return appError(
           'workflow_connections_required',
           'Every selected MCP connection must be connected.',
         );
       }
-      const target = mcpTargetFor(connection.providerId, connection.config);
-      if (!target || connection.secret === null) {
-        return appError(
-          'workflow_connections_required',
-          'A selected MCP connection is unavailable.',
-        );
-      }
-      const secrets = await automationSecrets(
+      const opened = await withMcpConnection(
         {
-          id: connectionId,
-          providerId: connection.providerId,
-          config: connection.config,
-          secret: connection.secret,
+          connection: {
+            id: connectionId,
+            providerId: connection.providerId,
+            config: connection.config,
+            secret: connection.secret,
+          },
+          orgId: connection.orgId,
+          fetch,
+          credentials: { kind: 'ephemeral' },
         },
-        connection.orgId,
-      );
-      if (!secrets) {
-        return appError(
-          'workflow_connections_required',
-          'A selected MCP credential could not be read.',
-        );
-      }
-      const oauth =
-        connection.providerId === MCP_OAUTH_PROVIDER_ID
-          ? await mintMcpOAuthToken({ config: connection.config, secrets, fetch })
-          : null;
-      if (oauth !== null && !oauth.ok) {
-        return appError(
-          'workflow_connections_required',
-          'A selected MCP credential could not be used.',
-        );
-      }
-      const mcp = await openMcpForAutomation({
-        providerId: connection.providerId,
-        config: connection.config,
-        secrets,
-        fetch,
-        ...(oauth?.ok ? { accessToken: oauth.token } : {}),
-      });
-      if (!mcp) {
-        return appError(
-          'workflow_connections_required',
-          'A selected MCP connection did not list tools.',
-        );
-      }
-      try {
-        for (const tool of mcp.tools) {
-          // Catalog tools keep their pinned read/automatic modes. A custom/OAuth
-          // endpoint is eligible for safe reads only; custom writes are rejected.
-          const eligible =
-            target.tools !== null
-              ? tool.mode === 'read' || tool.mode === 'write'
-              : tool.mode === 'read';
-          if (!eligible) continue;
-          const schema = tool.inputSchema;
-          if (new TextEncoder().encode(JSON.stringify(schema)).byteLength > 8_192) continue;
-          descriptors.push({
-            connectionId,
-            connectionName: connection.label,
-            toolName: tool.name,
-            description: tool.description.slice(0, 500),
-            inputSchema: schema,
-            mode: tool.mode === 'read' ? 'read' : 'write',
-          });
-          if (descriptors.length > 40) {
-            return appError(
-              'workflow_authoring_failed',
-              'Too many eligible tools; select fewer MCP connections.',
-            );
+        async (mcp) => {
+          for (const tool of mcp.tools) {
+            // Catalog tools keep their pinned read/automatic modes. A custom/OAuth
+            // endpoint is eligible for safe reads only; custom writes are rejected.
+            const eligible =
+              mcp.target.tools !== null
+                ? tool.mode === 'read' || tool.mode === 'write'
+                : tool.mode === 'read';
+            if (!eligible) continue;
+            const schema = tool.inputSchema;
+            if (new TextEncoder().encode(JSON.stringify(schema)).byteLength > 8_192) continue;
+            descriptors.push({
+              connectionId,
+              connectionName: connection.label,
+              toolName: tool.name,
+              description: tool.description.slice(0, 500),
+              inputSchema: schema,
+              mode: tool.mode === 'read' ? 'read' : 'write',
+            });
+            if (descriptors.length > 40) return 'too-many' as const;
           }
-        }
-      } finally {
-        await mcp.close?.();
+          return 'ok' as const;
+        },
+      );
+      if (!opened.ok) {
+        return appError(
+          'workflow_connections_required',
+          opened.code === 'credential_rejected'
+            ? 'A selected MCP credential could not be read.'
+            : 'A selected MCP connection did not list tools.',
+        );
+      }
+      if (opened.value === 'too-many') {
+        return appError(
+          'workflow_authoring_failed',
+          'Too many eligible tools; select fewer MCP connections.',
+        );
       }
     }
     if (descriptors.length === 0) {
