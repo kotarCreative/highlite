@@ -95,6 +95,17 @@ type PlanConnections = {
   }>;
 };
 
+type GatedWorkflowPlan = {
+  plan: WorkflowPlan;
+  /** Non-null when the exact plan exceeds a connection's write budget. */
+  writeIssue: string | null;
+  /** Null when a model or MCP connection is missing, revoked, or ineligible. */
+  connections: PlanConnections | null;
+  steps: WorkflowPlanFlowStep[];
+};
+
+type WorkflowPlanGate = { ok: true; value: GatedWorkflowPlan } | { ok: false; message: string };
+
 /**
  * Revalidate the exact plan against the caller's live workspace connections.
  * Catalog read tools must be pinned read-only and catalog write tools must be
@@ -195,12 +206,60 @@ async function planConnectionLabels(
   return labels;
 }
 
-async function planApprovalInput(
+/**
+ * The one gate every generated or saved plan passes before it is previewed,
+ * validated, saved, or enabled: structural validation, the per-connection
+ * write budget, live connection resolution, and the exact flowchart. Views use
+ * the result to decide whether a saved plan may render or mint a token; writes
+ * use `requireGatedPlan` to map the same result to their stable error codes.
+ */
+async function gateWorkflowPlan(
   ctx: Parameters<typeof automationConnectionFor>[0],
-  orgId: string,
   workspaceId: Id<'workspaces'>,
-  automationId: Id<'sessionAutomations'>,
-  revision: number,
+  value: unknown,
+): Promise<WorkflowPlanGate> {
+  const validated = validateWorkflowPlan(value);
+  if (!validated.ok) return { ok: false, message: validated.message };
+  const plan = validated.value;
+  const writeIssue = await planWriteBudgetIssue(ctx, workspaceId, plan);
+  const connections = await resolvePlanConnections(ctx, workspaceId, plan);
+  const labels = connections
+    ? await planConnectionLabels(ctx, connections)
+    : new Map<string, string>();
+  return {
+    ok: true,
+    value: { plan, writeIssue, connections, steps: workflowPlanFlow(plan, labels) },
+  };
+}
+
+/**
+ * Map a gate result to the operation's stable error. Validation and budget
+ * errors are shared; only the connection message differs by operation.
+ */
+function requireGatedPlan(
+  gate: WorkflowPlanGate,
+  connectionsMessage: string,
+): GatedWorkflowPlan & { connections: PlanConnections } {
+  if (!gate.ok) return appError('invalid_workflow', gate.message);
+  if (gate.value.writeIssue) return appError('invalid_workflow', gate.value.writeIssue);
+  const { connections } = gate.value;
+  if (!connections) return appError('workflow_connections_required', connectionsMessage);
+  return { ...gate.value, connections };
+}
+
+type PlanIdentity = {
+  orgId: string;
+  workspaceId: Id<'workspaces'>;
+  automationId: Id<'sessionAutomations'>;
+  revision: number;
+};
+
+/**
+ * The exact approval basis for one automation revision and its live pins.
+ * Preview mints a token from it; enable verifies against the same function.
+ */
+async function planApprovalInput(
+  identity: PlanIdentity,
   plan: WorkflowPlan,
   connections: PlanConnections,
 ) {
@@ -225,13 +284,29 @@ async function planApprovalInput(
     })),
   ];
   return {
-    orgId,
-    workspaceId: workspaceId as string,
-    automationId: automationId as string,
-    revision,
+    orgId: identity.orgId,
+    workspaceId: identity.workspaceId as string,
+    automationId: identity.automationId as string,
+    revision: identity.revision,
     planDigest: await workflowPlanDigest(plan),
     connections: approvalConnections,
   };
+}
+
+/**
+ * Mint the exact admin preview for a gated plan. A saved plan that is invalid,
+ * over budget, or no longer pinned to live connections never yields a token.
+ */
+async function planPreviewFor(
+  identity: PlanIdentity,
+  gate: GatedWorkflowPlan,
+): Promise<{ revision: number; steps: WorkflowPlanFlowStep[]; approvalToken: string } | null> {
+  if (gate.writeIssue || !gate.connections) return null;
+  const token = await mintWorkflowPlanApproval(
+    await planApprovalInput(identity, gate.plan, gate.connections),
+  );
+  if (!token) return null;
+  return { revision: identity.revision, steps: gate.steps, approvalToken: token };
 }
 
 async function visiblePlanConnections(
@@ -272,13 +347,21 @@ async function legacyAutomationFor(
   return rows.find((row) => row.name === undefined) ?? null;
 }
 
-function draftFromRow(row: NonNullable<Awaited<ReturnType<typeof legacyAutomationFor>>>) {
+/**
+ * Project the saved draft. The plan argument is the gated canonical plan, so a
+ * structurally invalid row stored before a contract change is omitted instead
+ * of breaking the query's return validator.
+ */
+function draftFromRow(
+  row: NonNullable<Awaited<ReturnType<typeof legacyAutomationFor>>>,
+  plan?: WorkflowPlan,
+) {
   return {
     revision: row.revision,
     prompt: row.prompt,
     modelId: row.modelId,
     toolIds: row.toolIds,
-    ...(row.plan ? { plan: row.plan } : {}),
+    ...(plan ? { plan } : {}),
   };
 }
 
@@ -366,20 +449,21 @@ export const overview = query({
       automationRunsFor(ctx, row._id),
     ]);
     const now = Date.now();
-    let planPreview: Awaited<ReturnType<typeof overviewPlanPreview>> | undefined;
-    if (row.plan) {
-      planPreview = await overviewPlanPreview(
-        ctx,
-        tenant.orgId,
-        workspace._id,
-        row._id,
-        row.revision,
-        row.plan,
-      );
-    }
+    const gate = row.plan ? await gateWorkflowPlan(ctx, workspace._id, row.plan) : null;
+    const planPreview = gate?.ok
+      ? await planPreviewFor(
+          {
+            orgId: tenant.orgId,
+            workspaceId: workspace._id,
+            automationId: row._id,
+            revision: row.revision,
+          },
+          gate.value,
+        )
+      : null;
     return {
       configured,
-      draft: draftFromRow(row),
+      draft: draftFromRow(row, gate?.ok ? gate.value.plan : undefined),
       activeRevision: active?.revision ?? null,
       ready: await activatedReady(ctx, configured, active),
       rateLimited: await automationRateLimited(ctx, workspace._id, now),
@@ -429,16 +513,25 @@ export const detail = query({
       visiblePlanConnections(ctx, workspace._id),
     ]);
     const plan = activation?.plan ?? row.plan;
-    let steps: WorkflowPlanFlowStep[] = [];
-    if (plan) {
-      const resolved = await resolvePlanConnections(ctx, workspace._id, plan);
-      const labels = resolved
-        ? await planConnectionLabels(ctx, resolved)
-        : new Map<string, string>();
-      steps = workflowPlanFlow(plan, labels);
-    }
-    const planPreview = row.plan
-      ? await overviewPlanPreview(ctx, tenant.orgId, workspace._id, row._id, row.revision, row.plan)
+    // Gate the plan the canvas would show, and the saved draft separately so a
+    // preview is never minted for a structurally invalid stored plan.
+    const canvasGate = plan ? await gateWorkflowPlan(ctx, workspace._id, plan) : null;
+    const draftGate =
+      row.plan === plan
+        ? canvasGate
+        : row.plan
+          ? await gateWorkflowPlan(ctx, workspace._id, row.plan)
+          : null;
+    const planPreview = draftGate?.ok
+      ? await planPreviewFor(
+          {
+            orgId: tenant.orgId,
+            workspaceId: workspace._id,
+            automationId: row._id,
+            revision: row.revision,
+          },
+          draftGate.value,
+        )
       : null;
     return {
       id: row._id,
@@ -449,15 +542,15 @@ export const detail = query({
       rateLimited: await automationRateLimited(ctx, workspace._id, now),
       runInProgress: runs.some((run) => run.status === 'queued' || run.status === 'running'),
       updatedAt: row.updatedAt ?? row.createdAt ?? row._creationTime,
-      draft: draftFromRow(row),
+      draft: draftFromRow(row, draftGate?.ok ? draftGate.value.plan : undefined),
       ...(planPreview ? { planPreview } : {}),
       planConnections,
-      ...(plan
+      ...(canvasGate?.ok
         ? {
             canvas: {
               source: activation?.plan ? ('active' as const) : ('draft' as const),
-              plan,
-              steps,
+              plan: canvasGate.value.plan,
+              steps: canvasGate.value.steps,
             },
           }
         : {}),
@@ -465,27 +558,6 @@ export const detail = query({
     };
   },
 });
-
-async function overviewPlanPreview(
-  ctx: Parameters<typeof automationConnectionFor>[0],
-  orgId: string,
-  workspaceId: Id<'workspaces'>,
-  automationId: Id<'sessionAutomations'>,
-  revision: number,
-  plan: WorkflowPlan,
-) {
-  const connections = await resolvePlanConnections(ctx, workspaceId, plan);
-  if (!connections) return null;
-  const token = await mintWorkflowPlanApproval(
-    await planApprovalInput(ctx, orgId, workspaceId, automationId, revision, plan, connections),
-  );
-  if (!token) return null;
-  return {
-    revision,
-    steps: workflowPlanFlow(plan, await planConnectionLabels(ctx, connections)),
-    approvalToken: token,
-  };
-}
 
 /** Build the exact plan and flowchart; side-effect free. */
 /**
@@ -737,21 +809,12 @@ export const validatePlan = internalQuery({
     const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
     const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
     if (!workspace) return appError('workflow_not_configured', 'Workspace setup is incomplete.');
-    const validated = validateWorkflowPlan(args.plan);
-    if (!validated.ok) return appError('invalid_workflow', validated.message);
-    const writeIssue = await planWriteBudgetIssue(ctx, workspace._id, validated.value);
-    if (writeIssue) return appError('invalid_workflow', writeIssue);
-    const connections = await resolvePlanConnections(ctx, workspace._id, validated.value);
-    if (!connections) {
-      return appError(
-        'workflow_connections_required',
-        'The generated plan used a connection or tool that is no longer eligible.',
-      );
-    }
-    return {
-      plan: validated.value,
-      steps: workflowPlanFlow(validated.value, await planConnectionLabels(ctx, connections)),
-    };
+    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
+    const gated = requireGatedPlan(
+      gate,
+      'The generated plan used a connection or tool that is no longer eligible.',
+    );
+    return { plan: gated.plan, steps: gated.steps };
   },
 });
 
@@ -802,24 +865,18 @@ export const createDraft = mutation({
         `This workspace already has ${MAX_AUTOMATIONS_PER_WORKSPACE} automations.`,
       );
     }
-    const validated = validateWorkflowPlan(args.plan);
-    if (!validated.ok) return appError('invalid_workflow', validated.message);
-    const writeIssue = await planWriteBudgetIssue(ctx, workspace._id, validated.value);
-    if (writeIssue) return appError('invalid_workflow', writeIssue);
+    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
+    if (!gate.ok) return appError('invalid_workflow', gate.message);
+    if (gate.value.writeIssue) return appError('invalid_workflow', gate.value.writeIssue);
     if (
       args.planDigest !== undefined &&
-      args.planDigest !== (await workflowPlanDigest(validated.value))
+      args.planDigest !== (await workflowPlanDigest(gate.value.plan))
     ) {
       return appError('workflow_conflict', 'Regenerate the plan before saving.');
     }
-    const connections = await resolvePlanConnections(ctx, workspace._id, validated.value);
-    if (!connections)
-      return appError(
-        'workflow_connections_required',
-        'Regenerate the plan with live workspace connections.',
-      );
+    const gated = requireGatedPlan(gate, 'Regenerate the plan with live workspace connections.');
     const now = Date.now();
-    const prompt = checkedPrompt(args.prompt, validated.value);
+    const prompt = checkedPrompt(args.prompt, gated.plan);
     const id = await ctx.db.insert('sessionAutomations', {
       workspaceId: workspace._id,
       name,
@@ -827,22 +884,18 @@ export const createDraft = mutation({
       createdAt: now,
       updatedAt: now,
       revision: 1,
-      ...draftFieldsFor(validated.value, prompt, connections),
+      ...draftFieldsFor(gated.plan, prompt, gated.connections),
     });
-    const planPreview = await overviewPlanPreview(
-      ctx,
-      tenant.orgId,
-      workspace._id,
-      id,
-      1,
-      validated.value,
+    const planPreview = await planPreviewFor(
+      { orgId: tenant.orgId, workspaceId: workspace._id, automationId: id, revision: 1 },
+      gated,
     );
     return {
       id,
       name,
       status: 'draft' as const,
       revision: 1,
-      plan: validated.value,
+      plan: gated.plan,
       ...(planPreview ? { planPreview } : {}),
     };
   },
@@ -887,24 +940,18 @@ export const save = mutation({
         );
       }
     }
-    const validated = validateWorkflowPlan(args.plan);
-    if (!validated.ok) return appError('invalid_workflow', validated.message);
-    const writeIssue = await planWriteBudgetIssue(ctx, workspace._id, validated.value);
-    if (writeIssue) return appError('invalid_workflow', writeIssue);
+    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
+    if (!gate.ok) return appError('invalid_workflow', gate.message);
+    if (gate.value.writeIssue) return appError('invalid_workflow', gate.value.writeIssue);
     if (
       args.planDigest !== undefined &&
-      args.planDigest !== (await workflowPlanDigest(validated.value))
+      args.planDigest !== (await workflowPlanDigest(gate.value.plan))
     ) {
       return appError('workflow_conflict', 'Regenerate the plan before saving.');
     }
-    const connections = await resolvePlanConnections(ctx, workspace._id, validated.value);
-    if (!connections)
-      return appError(
-        'workflow_connections_required',
-        'Regenerate the plan with live workspace connections.',
-      );
+    const gated = requireGatedPlan(gate, 'Regenerate the plan with live workspace connections.');
     const now = Date.now();
-    const prompt = checkedPrompt(args.prompt, validated.value);
+    const prompt = checkedPrompt(args.prompt, gated.plan);
     let id: Id<'sessionAutomations'>;
     if (current) {
       id = current._id;
@@ -912,7 +959,7 @@ export const save = mutation({
         ...(args.name === undefined ? {} : { name: nextName as string }),
         updatedAt: now,
         revision: args.revision + 1,
-        ...draftFieldsFor(validated.value, prompt, connections),
+        ...draftFieldsFor(gated.plan, prompt, gated.connections),
       });
     } else {
       // Legacy compatibility: an old caller with no automation id creates the
@@ -923,7 +970,7 @@ export const save = mutation({
         createdAt: now,
         updatedAt: now,
         revision: args.revision + 1,
-        ...draftFieldsFor(validated.value, prompt, connections),
+        ...draftFieldsFor(gated.plan, prompt, gated.connections),
       });
     }
     const revision = args.revision + 1;
@@ -931,13 +978,9 @@ export const save = mutation({
       args.name === undefined
         ? automationDisplayName(current ?? { name: undefined })
         : (nextName as string);
-    const planPreview = await overviewPlanPreview(
-      ctx,
-      tenant.orgId,
-      workspace._id,
-      id,
-      revision,
-      validated.value,
+    const planPreview = await planPreviewFor(
+      { orgId: tenant.orgId, workspaceId: workspace._id, automationId: id, revision },
+      gated,
     );
     return {
       id,
@@ -947,7 +990,7 @@ export const save = mutation({
         current ? (await activationForAutomation(ctx, current)) !== null : false,
       ),
       revision,
-      plan: validated.value,
+      plan: gated.plan,
       ...(planPreview ? { planPreview } : {}),
     };
   },
@@ -990,41 +1033,36 @@ export const enable = mutation({
         );
       }
     }
-    const validated = validateWorkflowPlan(row.plan);
-    if (!validated.ok) return appError('invalid_workflow', validated.message);
-    const writeIssue = await planWriteBudgetIssue(ctx, workspace._id, validated.value);
-    if (writeIssue) return appError('invalid_workflow', writeIssue);
-    const connections = await resolvePlanConnections(ctx, workspace._id, validated.value);
-    if (!connections)
-      return appError(
-        'workflow_connections_required',
-        'A selected connection changed. Regenerate and approve the plan.',
-      );
+    const gated = requireGatedPlan(
+      await gateWorkflowPlan(ctx, workspace._id, row.plan),
+      'A selected connection changed. Regenerate and approve the plan.',
+    );
     if (!args.approvalToken)
       return appError('workflow_conflict', 'Review the exact plan again before enabling it.');
     const approval = await planApprovalInput(
-      ctx,
-      tenant.orgId,
-      workspace._id,
-      row._id,
-      row.revision,
-      validated.value,
-      connections,
+      {
+        orgId: tenant.orgId,
+        workspaceId: workspace._id,
+        automationId: row._id,
+        revision: row.revision,
+      },
+      gated.plan,
+      gated.connections,
     );
     if (!(await verifyWorkflowPlanApproval(args.approvalToken, approval))) return conflict();
-    const judge = validated.value.steps.find((step) => step.type === 'judge');
+    const judge = gated.plan.steps.find((step) => step.type === 'judge');
     if (active) await ctx.db.delete('sessionAutomationActivations', active._id);
     await ctx.db.insert('sessionAutomationActivations', {
       workspaceId: workspace._id,
       automationId: row._id,
       revision: row.revision,
       prompt: judge?.type === 'judge' ? judge.instruction : '',
-      plan: validated.value,
-      planConnections: connections.tools.map((tool) => ({
+      plan: gated.plan,
+      planConnections: gated.connections.tools.map((tool) => ({
         connectionId: tool.connectionId,
         pin: tool.pin,
       })),
-      ...(connections.model ? { model: connections.model.pin } : {}),
+      ...(gated.connections.model ? { model: gated.connections.model.pin } : {}),
       tools: [],
       enabledAt: Date.now(),
     });

@@ -17,6 +17,7 @@ import { MCP_CUSTOM_PROVIDER_ID, MCP_SERVERS_ENV } from './lib/mcp';
 import { automationActionsUrl } from './sessionAutomationAction';
 import { enqueueSessionAutomation } from './lib/sessionAutomation';
 import { buildWorkflowPlan } from './lib/workflowPlan';
+import type { WorkflowPlan } from './lib/workflowPlan';
 
 const modules = import.meta.glob(['./**/*.ts', '!./**/*.test.ts', '!./betterAuth/**']);
 const authModules = import.meta.glob(['./betterAuth/**/*.ts', '!./betterAuth/**/*.test.ts']);
@@ -1450,5 +1451,146 @@ describe('named automations', () => {
       status: 'processed',
     });
     expect(await runsFor(t, fixture.workspaceId)).toHaveLength(20);
+  });
+});
+
+describe('saved plan gate', () => {
+  const invalidPlan: WorkflowPlan = {
+    version: 1,
+    start: 's0',
+    steps: [{ id: 's1', type: 'stop', outcome: 'completed', reason: 'Never reached.' }],
+  };
+
+  function twoWritePlan(connectionId: Id<'integrations'>): WorkflowPlan {
+    const write = (id: string, next: string) => ({
+      id,
+      type: 'mcp' as const,
+      connectionId,
+      toolName: 'create_note',
+      mode: 'write' as const,
+      arguments: [
+        { name: 'title', source: { kind: 'input' as const } },
+        { name: 'body', source: { kind: 'input' as const } },
+      ],
+      next,
+    });
+    return {
+      version: 1,
+      start: 's0',
+      steps: [
+        write('s0', 's1'),
+        write('s1', 's2'),
+        { id: 's2', type: 'stop', outcome: 'completed', reason: 'Done.' },
+      ],
+    };
+  }
+
+  async function insertSavedPlan(
+    t: Test,
+    fixture: Fixture,
+    plan: WorkflowPlan,
+  ): Promise<Id<'sessionAutomations'>> {
+    return await t.run(async (ctx) =>
+      ctx.db.insert('sessionAutomations', {
+        workspaceId: fixture.workspaceId,
+        revision: 1,
+        prompt: PROMPT,
+        modelId: null,
+        toolIds: [fixture.toolId],
+        plan,
+      }),
+    );
+  }
+
+  test('a structurally invalid saved plan never breaks views or mints an approval', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'invalid-saved');
+    const id = await insertSavedPlan(t, fixture, invalidPlan);
+
+    const detail = await fixture.caller.query(api.sessionAutomation.detail, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: id,
+    });
+    expect(detail).toMatchObject({ id, name: 'Untitled automation', status: 'draft' });
+    expect(detail?.draft.plan).toBeUndefined();
+    expect(detail?.canvas).toBeUndefined();
+    expect(detail?.planPreview).toBeUndefined();
+
+    const overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(overview?.draft.plan).toBeUndefined();
+    expect(overview?.planPreview).toBeUndefined();
+
+    const list = await fixture.caller.query(api.sessionAutomation.list, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(list?.automations).toHaveLength(1);
+
+    for (const call of [
+      () =>
+        fixture.caller.mutation(api.sessionAutomation.createDraft, {
+          expectedOrgId: fixture.seed.orgId,
+          name: 'Invalid create',
+          plan: invalidPlan,
+        }),
+      () =>
+        fixture.caller.mutation(api.sessionAutomation.save, {
+          expectedOrgId: fixture.seed.orgId,
+          revision: 1,
+          plan: invalidPlan,
+        }),
+      () =>
+        fixture.caller.mutation(api.sessionAutomation.enable, {
+          expectedOrgId: fixture.seed.orgId,
+          revision: 1,
+          expectedActiveRevision: null,
+          approvalToken: 'p2.invalid.invalid',
+        }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+    }
+  });
+
+  test('a saved plan over the connection write budget has no token and cannot be enabled', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'over-budget');
+    const overBudget = twoWritePlan(fixture.toolId);
+    const id = await insertSavedPlan(t, fixture, overBudget);
+
+    const detail = await fixture.caller.query(api.sessionAutomation.detail, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: id,
+    });
+    expect(detail?.draft.plan).toEqual(overBudget);
+    expect(detail?.canvas?.plan).toEqual(overBudget);
+    expect(detail?.canvas?.source).toBe('draft');
+    expect(detail?.planPreview).toBeUndefined();
+
+    const overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(overview?.draft.plan).toEqual(overBudget);
+    expect(overview?.planPreview).toBeUndefined();
+
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.save, {
+        expectedOrgId: fixture.seed.orgId,
+        revision: 1,
+        plan: overBudget,
+      }),
+    ).rejects.toMatchObject({
+      data: { code: 'invalid_workflow', message: expect.stringContaining('permits 1') },
+    });
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.enable, {
+        expectedOrgId: fixture.seed.orgId,
+        revision: 1,
+        expectedActiveRevision: null,
+        approvalToken: 'p2.invalid.invalid',
+      }),
+    ).rejects.toMatchObject({
+      data: { code: 'invalid_workflow', message: expect.stringContaining('permits 1') },
+    });
   });
 });
