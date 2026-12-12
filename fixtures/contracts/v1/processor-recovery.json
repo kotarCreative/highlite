@@ -1,0 +1,24 @@
+{
+  "contract": "processor-recovery",
+  "version": 1,
+  "description": "Claim, retry, and recovery behavior shared by the Rust client assumptions and the Convex durable lifecycle. The Convex handler test executes this sequence against the real mutations.",
+  "lease": {
+    "reclaimAttempt": 2,
+    "expiredLeaseOutcomeHttp": 409,
+    "replacementOutcomeHttp": 204,
+    "staleSourceHttp": 409
+  },
+  "retry": {
+    "classes": ["source", "asr", "artifact", "internal"],
+    "delaysMs": [15000, 30000, 60000, 120000, 240000],
+    "terminalAt": 5,
+    "acceptedHttp": 204,
+    "lostAckHttp": 409,
+    "reclaimDoesNotConsumeBudget": true
+  },
+  "backoff": {
+    "baseMs": 15000,
+    "maxMs": 3600000,
+    "maxTransientRetries": 5
+  }
+}

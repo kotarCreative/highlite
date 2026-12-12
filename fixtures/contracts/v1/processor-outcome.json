@@ -1,0 +1,49 @@
+{
+  "contract": "processor-outcome",
+  "version": 1,
+  "description": "POST /api/capture-upload/outcome request classification and response acknowledgement. Rust builds and maps the wire values; the Convex HTTP handler accepts the listed outcomes and rejects the listed invalid queries.",
+  "outcomes": [
+    { "name": "processed", "status": "processed", "class": null },
+    { "name": "failed", "status": "failed", "class": null },
+    { "name": "retry source", "status": "retry", "class": "source" },
+    { "name": "retry asr", "status": "retry", "class": "asr" },
+    { "name": "retry artifact", "status": "retry", "class": "artifact" },
+    { "name": "retry internal", "status": "retry", "class": "internal" }
+  ],
+  "acks": [
+    { "name": "recorded with content", "httpStatus": 200, "ack": "recorded" },
+    { "name": "recorded without content", "httpStatus": 204, "ack": "recorded" },
+    { "name": "gone", "httpStatus": 404, "ack": "gone" },
+    { "name": "stale lease", "httpStatus": 409, "ack": "stale" },
+    { "name": "unauthorized", "httpStatus": 401, "error": "auth" },
+    { "name": "forbidden", "httpStatus": 403, "error": "auth" },
+    { "name": "server failure", "httpStatus": 503, "error": "transient" }
+  ],
+  "invalidRequests": [
+    {
+      "name": "unknown status",
+      "query": "id=cap_0123456789abcdefghijABCD&status=queued",
+      "httpStatus": 400
+    },
+    {
+      "name": "class without retry status",
+      "query": "id=cap_0123456789abcdefghijABCD&status=processed&class=asr",
+      "httpStatus": 400
+    },
+    {
+      "name": "unknown retry class",
+      "query": "id=cap_0123456789abcdefghijABCD&status=retry&class=unknown",
+      "httpStatus": 400
+    },
+    {
+      "name": "duplicate session id",
+      "query": "id=cap_0123456789abcdefghijABCD&id=cap_0123456789abcdefghijABCD&status=processed",
+      "httpStatus": 400
+    },
+    {
+      "name": "extra query key",
+      "query": "id=cap_0123456789abcdefghijABCD&status=processed&extra=1",
+      "httpStatus": 400
+    }
+  ]
+}

@@ -206,6 +206,39 @@ fn validate_job(job: JobResponse) -> Result<Job, ApiError> {
     })
 }
 
+/// Parse one bounded `/claim` body. The shared versioned fixture in
+/// `fixtures/contracts/v1/processor-claim.json` exercises this exact codec.
+fn parse_claim_body(bytes: &[u8]) -> Result<Option<Job>, ApiError> {
+    if bytes.len() > MAX_CLAIM_BYTES {
+        return Err(ApiError::InvalidResponse);
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| ApiError::InvalidResponse)?;
+    // `job` is always explicit on the wire: a missing member is a malformed
+    // response, while an explicit null means the queue is empty.
+    if !value
+        .as_object()
+        .is_some_and(|object| object.contains_key("job"))
+    {
+        return Err(ApiError::InvalidResponse);
+    }
+    let body: ClaimResponse =
+        serde_json::from_value(value).map_err(|_| ApiError::InvalidResponse)?;
+    body.job.map(validate_job).transpose()
+}
+
+/// Map an outcome response status to the client's acknowledgement. A conflict
+/// means a newer claim replaced this worker; it is not a network failure.
+fn outcome_ack(status: StatusCode) -> Result<OutcomeAck, ApiError> {
+    match status {
+        StatusCode::OK | StatusCode::NO_CONTENT => Ok(OutcomeAck::Recorded),
+        StatusCode::NOT_FOUND => Ok(OutcomeAck::Gone),
+        StatusCode::CONFLICT => Ok(OutcomeAck::Stale),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Auth),
+        status => Err(ApiError::transient(status)),
+    }
+}
+
 #[async_trait]
 impl ProcessorApi for ConvexClient {
     async fn claim(&self) -> Result<Option<Job>, ApiError> {
@@ -221,12 +254,7 @@ impl ProcessorApi for ConvexClient {
             .bytes()
             .await
             .map_err(|_| ApiError::InvalidResponse)?;
-        if bytes.len() > MAX_CLAIM_BYTES {
-            return Err(ApiError::InvalidResponse);
-        }
-        let body: ClaimResponse =
-            serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidResponse)?;
-        body.job.map(validate_job).transpose()
+        parse_claim_body(&bytes)
     }
 
     async fn source(&self, job: &Job) -> Result<Vec<u8>, ApiError> {
@@ -276,13 +304,7 @@ impl ProcessorApi for ConvexClient {
         let response = self
             .send(self.client.post(url).header(LEASE_HEADER, &job.lease_token))
             .await?;
-        match response.status() {
-            StatusCode::OK | StatusCode::NO_CONTENT => Ok(OutcomeAck::Recorded),
-            StatusCode::NOT_FOUND => Ok(OutcomeAck::Gone),
-            StatusCode::CONFLICT => Ok(OutcomeAck::Stale),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Auth),
-            status => Err(ApiError::transient(status)),
-        }
+        outcome_ack(response.status())
     }
 }
 
@@ -489,5 +511,224 @@ mod tests {
         ] {
             assert!(validate_job(job).is_err());
         }
+    }
+
+    const CLAIM_SUITE: &str = include_str!("../../../fixtures/contracts/v1/processor-claim.json");
+    const OUTCOME_SUITE: &str =
+        include_str!("../../../fixtures/contracts/v1/processor-outcome.json");
+    const RECOVERY_SUITE: &str =
+        include_str!("../../../fixtures/contracts/v1/processor-recovery.json");
+
+    #[derive(serde::Deserialize)]
+    struct ClaimSuite {
+        contract: String,
+        version: u32,
+        valid: Vec<ClaimCase>,
+        invalid: Vec<ClaimCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ClaimCase {
+        name: String,
+        #[serde(default)]
+        response: Option<serde_json::Value>,
+        #[serde(default)]
+        raw: Option<String>,
+        #[serde(default, rename = "expectJob")]
+        expect_job: Option<ExpectedJob>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ExpectedJob {
+        session_id: String,
+        expires_at: u64,
+        lease_token: String,
+        attempt: u64,
+    }
+
+    impl ClaimCase {
+        fn bytes(&self) -> Vec<u8> {
+            match (&self.raw, &self.response) {
+                (Some(raw), _) => raw.as_bytes().to_vec(),
+                (None, Some(response)) => serde_json::to_vec(response).unwrap(),
+                (None, None) => panic!("claim case {} has no body", self.name),
+            }
+        }
+    }
+
+    #[test]
+    fn shared_claim_fixture_matches_the_client_codec() {
+        let suite: ClaimSuite = serde_json::from_str(CLAIM_SUITE).unwrap();
+        assert_eq!(suite.contract, "processor-claim");
+        assert_eq!(suite.version, 1);
+
+        for case in suite.valid {
+            let parsed =
+                parse_claim_body(&case.bytes()).unwrap_or_else(|_| panic!("{}", case.name));
+            match (parsed, case.expect_job) {
+                (None, None) => {}
+                (Some(job), Some(expected)) => {
+                    assert_eq!(job.session_id, expected.session_id, "{}", case.name);
+                    assert_eq!(job.expires_at, expected.expires_at, "{}", case.name);
+                    assert_eq!(job.lease_token, expected.lease_token, "{}", case.name);
+                    assert_eq!(job.attempt, expected.attempt, "{}", case.name);
+                }
+                _ => panic!("{} did not match the expected job presence", case.name),
+            }
+        }
+
+        for case in suite.invalid {
+            assert!(
+                parse_claim_body(&case.bytes()).is_err(),
+                "{} must be rejected",
+                case.name
+            );
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OutcomeSuite {
+        contract: String,
+        version: u32,
+        outcomes: Vec<OutcomeCase>,
+        acks: Vec<AckCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OutcomeCase {
+        name: String,
+        status: String,
+        class: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct AckCase {
+        name: String,
+        #[serde(rename = "httpStatus")]
+        http_status: u16,
+        ack: Option<String>,
+        error: Option<String>,
+    }
+
+    fn fixture_retry_class(name: &str) -> RetryClass {
+        match name {
+            "source" => RetryClass::Source,
+            "asr" => RetryClass::Asr,
+            "artifact" => RetryClass::Artifact,
+            "internal" => RetryClass::Internal,
+            _ => panic!("unknown retry class {name}"),
+        }
+    }
+
+    #[test]
+    fn shared_outcome_fixture_matches_the_client_codec() {
+        let suite: OutcomeSuite = serde_json::from_str(OUTCOME_SUITE).unwrap();
+        assert_eq!(suite.contract, "processor-outcome");
+        assert_eq!(suite.version, 1);
+
+        for case in suite.outcomes {
+            let outcome = match case.status.as_str() {
+                "processed" => Outcome::Processed,
+                "failed" => Outcome::Failed,
+                "retry" => Outcome::Retry(fixture_retry_class(
+                    case.class.as_deref().expect("retry needs a class"),
+                )),
+                status => panic!("unknown outcome status {status}"),
+            };
+            assert_eq!(outcome.status(), case.status, "{}", case.name);
+            assert_eq!(
+                outcome.retry_class().map(RetryClass::as_str),
+                case.class.as_deref(),
+                "{}",
+                case.name
+            );
+        }
+
+        for case in suite.acks {
+            let status = StatusCode::from_u16(case.http_status).unwrap();
+            let ack = outcome_ack(status);
+            match case.ack.as_deref() {
+                Some("recorded") => {
+                    assert_eq!(ack.unwrap(), OutcomeAck::Recorded, "{}", case.name)
+                }
+                Some("gone") => assert_eq!(ack.unwrap(), OutcomeAck::Gone, "{}", case.name),
+                Some("stale") => assert_eq!(ack.unwrap(), OutcomeAck::Stale, "{}", case.name),
+                Some(value) => panic!("unknown ack {value}"),
+                None => match case.error.as_deref() {
+                    Some("auth") => assert!(matches!(ack, Err(ApiError::Auth)), "{}", case.name),
+                    Some("transient") => {
+                        assert!(matches!(ack, Err(ApiError::Transient(_))), "{}", case.name)
+                    }
+                    Some(value) => panic!("unknown error {value}"),
+                    None => panic!("{} has no expectation", case.name),
+                },
+            }
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RecoverySuite {
+        contract: String,
+        version: u32,
+        lease: RecoveryLease,
+        retry: RecoveryRetry,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RecoveryLease {
+        #[serde(rename = "expiredLeaseOutcomeHttp")]
+        expired_lease_outcome_http: u16,
+        #[serde(rename = "replacementOutcomeHttp")]
+        replacement_outcome_http: u16,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RecoveryRetry {
+        classes: Vec<String>,
+        #[serde(rename = "acceptedHttp")]
+        accepted_http: u16,
+        #[serde(rename = "lostAckHttp")]
+        lost_ack_http: u16,
+        #[serde(rename = "terminalAt")]
+        terminal_at: u32,
+    }
+
+    #[test]
+    fn shared_recovery_fixture_matches_the_client_status_mapping() {
+        let suite: RecoverySuite = serde_json::from_str(RECOVERY_SUITE).unwrap();
+        assert_eq!(suite.contract, "processor-recovery");
+        assert_eq!(suite.version, 1);
+
+        let ack = |status: u16| outcome_ack(StatusCode::from_u16(status).unwrap());
+        assert_eq!(
+            ack(suite.lease.expired_lease_outcome_http).unwrap(),
+            OutcomeAck::Stale
+        );
+        assert_eq!(
+            ack(suite.lease.replacement_outcome_http).unwrap(),
+            OutcomeAck::Recorded
+        );
+        assert_eq!(
+            ack(suite.retry.accepted_http).unwrap(),
+            OutcomeAck::Recorded
+        );
+        assert_eq!(ack(suite.retry.lost_ack_http).unwrap(), OutcomeAck::Stale);
+
+        let implemented: Vec<&str> = suite
+            .retry
+            .classes
+            .iter()
+            .map(|class| fixture_retry_class(class).as_str())
+            .collect();
+        assert_eq!(
+            implemented,
+            vec!["source", "asr", "artifact", "internal"],
+            "the recovery fixture lists every retry class"
+        );
+        assert_eq!(
+            suite.retry.terminal_at, 5,
+            "the fixture records the finite retry ceiling"
+        );
     }
 }

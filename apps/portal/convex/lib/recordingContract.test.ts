@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import sharedArtifactJson from '../../tests/fixtures/recording-artifact.json?raw';
+import sharedArtifactSuiteJson from '../../../../fixtures/contracts/v1/artifact-read.json?raw';
 import {
   isRecordingFrameIndex,
   parseRecordingArtifact,
@@ -21,12 +21,31 @@ interface SharedArtifactFrame {
   path: string;
 }
 
-const SHARED_ARTIFACT = JSON.parse(sharedArtifactJson) as {
-  sessionId: string;
-  expiresAt: number;
-  transcriptAvailable: boolean;
-  frames: SharedArtifactFrame[];
-};
+interface SharedArtifactSuite {
+  contract: string;
+  version: number;
+  valid: Array<{
+    name: string;
+    recording: {
+      sessionId: string;
+      expiresAt: number;
+      transcriptAvailable: boolean;
+      frames: SharedArtifactFrame[];
+    };
+    public: {
+      frames: Omit<SharedArtifactFrame, 'path'>[];
+      transcriptAvailable: boolean;
+    };
+  }>;
+  invalid: Array<{
+    name: string;
+    boundary: 'producer' | 'consumer' | 'both';
+    recording?: { frames: SharedArtifactFrame[] };
+    artifact?: unknown;
+  }>;
+}
+
+const SHARED_ARTIFACT_SUITE = JSON.parse(sharedArtifactSuiteJson) as SharedArtifactSuite;
 
 const ARTIFACT = {
   frames: [
@@ -157,46 +176,28 @@ describe('artifact payload parsing', () => {
 });
 
 describe('shared processor artifact fixture', () => {
-  it('accepts the 24-frame producer boundary and drops internal fields', () => {
-    const parsed = parseRecordingArtifact(SHARED_ARTIFACT);
-
-    expect(parsed).not.toBeNull();
-    expect(parsed?.frames).toHaveLength(RECORDINGS_MAX_FRAMES);
-    expect(parsed?.frames[RECORDINGS_MAX_FRAMES - 1]).toEqual({
-      index: RECORDINGS_MAX_FRAMES,
-      timestampMs: 36_000,
-      caption: 'Done',
-      transcript: '',
-    });
-    expect(JSON.stringify(parsed)).not.toContain('frames/frame-');
+  it('declares the supported contract version', () => {
+    expect(SHARED_ARTIFACT_SUITE.contract).toBe('artifact-read');
+    expect(SHARED_ARTIFACT_SUITE.version).toBe(1);
   });
 
-  it('rejects a 25th frame before rendering any of the artifact', () => {
-    const extra: SharedArtifactFrame = {
-      index: RECORDINGS_MAX_FRAMES + 1,
-      timestampMs: 37_500,
-      caption: 'Overflow',
-      transcript: '',
-      path: 'frames/frame-25.png',
-    };
+  it.each(SHARED_ARTIFACT_SUITE.valid)(
+    'accepts $name and drops internal fields',
+    ({ public: expected, recording }) => {
+      const parsed = parseRecordingArtifact(recording);
 
-    expect(
-      parseRecordingArtifact({
-        ...SHARED_ARTIFACT,
-        frames: [...SHARED_ARTIFACT.frames, extra],
-      }),
-    ).toBeNull();
-  });
+      expect(parsed).toEqual(expected);
+      expect(parsed?.frames).toHaveLength(RECORDINGS_MAX_FRAMES);
+      expect(JSON.stringify(parsed)).not.toContain('frames/frame-');
+    },
+  );
 
-  it('rejects an out-of-range 25th index even with 24 frames', () => {
-    const frames = SHARED_ARTIFACT.frames.slice(0, RECORDINGS_MAX_FRAMES - 1);
-    expect(
-      parseRecordingArtifact({
-        ...SHARED_ARTIFACT,
-        frames: [...frames, { ...SHARED_ARTIFACT.frames[RECORDINGS_MAX_FRAMES - 1], index: 25 }],
-      }),
-    ).toBeNull();
-  });
+  it.each(SHARED_ARTIFACT_SUITE.invalid.filter(({ boundary }) => boundary !== 'producer'))(
+    'rejects consumer case $name',
+    ({ artifact }) => {
+      expect(parseRecordingArtifact(artifact)).toBeNull();
+    },
+  );
 });
 
 describe('same-origin read URLs', () => {

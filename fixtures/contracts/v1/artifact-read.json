@@ -1,0 +1,1463 @@
+{
+  "contract": "artifact-read",
+  "version": 1,
+  "description": "Producer processor.json and consumer public artifact DTO. Producer cases are checked by the Rust store; consumer cases are checked by the portal parser. Valid cases are checked by both.",
+  "valid": [
+    {
+      "name": "24-frame producer boundary with mixed narration",
+      "recording": {
+        "sessionId": "cap_aaaaaaaaaaaaaaaaaaaaaaaa",
+        "expiresAt": 4102444800000,
+        "transcriptAvailable": true,
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 1500,
+            "caption": "Checkout",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-01.png"
+          },
+          {
+            "index": 2,
+            "timestampMs": 3000,
+            "caption": "Cart",
+            "transcript": "",
+            "path": "frames/frame-02.png"
+          },
+          {
+            "index": 3,
+            "timestampMs": 4500,
+            "caption": "Payment",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-03.png"
+          },
+          {
+            "index": 4,
+            "timestampMs": 6000,
+            "caption": "Confirmation",
+            "transcript": "",
+            "path": "frames/frame-04.png"
+          },
+          {
+            "index": 5,
+            "timestampMs": 7500,
+            "caption": "Receipt",
+            "transcript": "",
+            "path": "frames/frame-05.png"
+          },
+          {
+            "index": 6,
+            "timestampMs": 9000,
+            "caption": "Account",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-06.png"
+          },
+          {
+            "index": 7,
+            "timestampMs": 10500,
+            "caption": "Search",
+            "transcript": "",
+            "path": "frames/frame-07.png"
+          },
+          {
+            "index": 8,
+            "timestampMs": 12000,
+            "caption": "Results",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-08.png"
+          },
+          {
+            "index": 9,
+            "timestampMs": 13500,
+            "caption": "Detail",
+            "transcript": "",
+            "path": "frames/frame-09.png"
+          },
+          {
+            "index": 10,
+            "timestampMs": 15000,
+            "caption": "Settings",
+            "transcript": "",
+            "path": "frames/frame-10.png"
+          },
+          {
+            "index": 11,
+            "timestampMs": 16500,
+            "caption": "Save",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-11.png"
+          },
+          {
+            "index": 12,
+            "timestampMs": 18000,
+            "caption": "Success",
+            "transcript": "",
+            "path": "frames/frame-12.png"
+          },
+          {
+            "index": 13,
+            "timestampMs": 19500,
+            "caption": "Home",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-13.png"
+          },
+          {
+            "index": 14,
+            "timestampMs": 21000,
+            "caption": "Menu",
+            "transcript": "",
+            "path": "frames/frame-14.png"
+          },
+          {
+            "index": 15,
+            "timestampMs": 22500,
+            "caption": "Filter",
+            "transcript": "",
+            "path": "frames/frame-15.png"
+          },
+          {
+            "index": 16,
+            "timestampMs": 24000,
+            "caption": "Sort",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-16.png"
+          },
+          {
+            "index": 17,
+            "timestampMs": 25500,
+            "caption": "Export",
+            "transcript": "",
+            "path": "frames/frame-17.png"
+          },
+          {
+            "index": 18,
+            "timestampMs": 27000,
+            "caption": "Import",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-18.png"
+          },
+          {
+            "index": 19,
+            "timestampMs": 28500,
+            "caption": "Review",
+            "transcript": "",
+            "path": "frames/frame-19.png"
+          },
+          {
+            "index": 20,
+            "timestampMs": 30000,
+            "caption": "Finish",
+            "transcript": "",
+            "path": "frames/frame-20.png"
+          },
+          {
+            "index": 21,
+            "timestampMs": 31500,
+            "caption": "Retry",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-21.png"
+          },
+          {
+            "index": 22,
+            "timestampMs": 33000,
+            "caption": "Error",
+            "transcript": "",
+            "path": "frames/frame-22.png"
+          },
+          {
+            "index": 23,
+            "timestampMs": 34500,
+            "caption": "Help",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-23.png"
+          },
+          {
+            "index": 24,
+            "timestampMs": 36000,
+            "caption": "Done",
+            "transcript": "",
+            "path": "frames/frame-24.png"
+          }
+        ]
+      },
+      "public": {
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 1500,
+            "caption": "Checkout",
+            "transcript": "Click the cart."
+          },
+          {
+            "index": 2,
+            "timestampMs": 3000,
+            "caption": "Cart",
+            "transcript": ""
+          },
+          {
+            "index": 3,
+            "timestampMs": 4500,
+            "caption": "Payment",
+            "transcript": "Choose the card option."
+          },
+          {
+            "index": 4,
+            "timestampMs": 6000,
+            "caption": "Confirmation",
+            "transcript": ""
+          },
+          {
+            "index": 5,
+            "timestampMs": 7500,
+            "caption": "Receipt",
+            "transcript": ""
+          },
+          {
+            "index": 6,
+            "timestampMs": 9000,
+            "caption": "Account",
+            "transcript": "Click the cart."
+          },
+          {
+            "index": 7,
+            "timestampMs": 10500,
+            "caption": "Search",
+            "transcript": ""
+          },
+          {
+            "index": 8,
+            "timestampMs": 12000,
+            "caption": "Results",
+            "transcript": "Choose the card option."
+          },
+          {
+            "index": 9,
+            "timestampMs": 13500,
+            "caption": "Detail",
+            "transcript": ""
+          },
+          {
+            "index": 10,
+            "timestampMs": 15000,
+            "caption": "Settings",
+            "transcript": ""
+          },
+          {
+            "index": 11,
+            "timestampMs": 16500,
+            "caption": "Save",
+            "transcript": "Click the cart."
+          },
+          {
+            "index": 12,
+            "timestampMs": 18000,
+            "caption": "Success",
+            "transcript": ""
+          },
+          {
+            "index": 13,
+            "timestampMs": 19500,
+            "caption": "Home",
+            "transcript": "Choose the card option."
+          },
+          {
+            "index": 14,
+            "timestampMs": 21000,
+            "caption": "Menu",
+            "transcript": ""
+          },
+          {
+            "index": 15,
+            "timestampMs": 22500,
+            "caption": "Filter",
+            "transcript": ""
+          },
+          {
+            "index": 16,
+            "timestampMs": 24000,
+            "caption": "Sort",
+            "transcript": "Click the cart."
+          },
+          {
+            "index": 17,
+            "timestampMs": 25500,
+            "caption": "Export",
+            "transcript": ""
+          },
+          {
+            "index": 18,
+            "timestampMs": 27000,
+            "caption": "Import",
+            "transcript": "Choose the card option."
+          },
+          {
+            "index": 19,
+            "timestampMs": 28500,
+            "caption": "Review",
+            "transcript": ""
+          },
+          {
+            "index": 20,
+            "timestampMs": 30000,
+            "caption": "Finish",
+            "transcript": ""
+          },
+          {
+            "index": 21,
+            "timestampMs": 31500,
+            "caption": "Retry",
+            "transcript": "Click the cart."
+          },
+          {
+            "index": 22,
+            "timestampMs": 33000,
+            "caption": "Error",
+            "transcript": ""
+          },
+          {
+            "index": 23,
+            "timestampMs": 34500,
+            "caption": "Help",
+            "transcript": "Choose the card option."
+          },
+          {
+            "index": 24,
+            "timestampMs": 36000,
+            "caption": "Done",
+            "transcript": ""
+          }
+        ],
+        "transcriptAvailable": true
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "25 frames exceeds the shared cap",
+      "boundary": "producer",
+      "recording": {
+        "sessionId": "cap_aaaaaaaaaaaaaaaaaaaaaaaa",
+        "expiresAt": 4102444800000,
+        "transcriptAvailable": true,
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 1500,
+            "caption": "Checkout",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-01.png"
+          },
+          {
+            "index": 2,
+            "timestampMs": 3000,
+            "caption": "Cart",
+            "transcript": "",
+            "path": "frames/frame-02.png"
+          },
+          {
+            "index": 3,
+            "timestampMs": 4500,
+            "caption": "Payment",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-03.png"
+          },
+          {
+            "index": 4,
+            "timestampMs": 6000,
+            "caption": "Confirmation",
+            "transcript": "",
+            "path": "frames/frame-04.png"
+          },
+          {
+            "index": 5,
+            "timestampMs": 7500,
+            "caption": "Receipt",
+            "transcript": "",
+            "path": "frames/frame-05.png"
+          },
+          {
+            "index": 6,
+            "timestampMs": 9000,
+            "caption": "Account",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-06.png"
+          },
+          {
+            "index": 7,
+            "timestampMs": 10500,
+            "caption": "Search",
+            "transcript": "",
+            "path": "frames/frame-07.png"
+          },
+          {
+            "index": 8,
+            "timestampMs": 12000,
+            "caption": "Results",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-08.png"
+          },
+          {
+            "index": 9,
+            "timestampMs": 13500,
+            "caption": "Detail",
+            "transcript": "",
+            "path": "frames/frame-09.png"
+          },
+          {
+            "index": 10,
+            "timestampMs": 15000,
+            "caption": "Settings",
+            "transcript": "",
+            "path": "frames/frame-10.png"
+          },
+          {
+            "index": 11,
+            "timestampMs": 16500,
+            "caption": "Save",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-11.png"
+          },
+          {
+            "index": 12,
+            "timestampMs": 18000,
+            "caption": "Success",
+            "transcript": "",
+            "path": "frames/frame-12.png"
+          },
+          {
+            "index": 13,
+            "timestampMs": 19500,
+            "caption": "Home",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-13.png"
+          },
+          {
+            "index": 14,
+            "timestampMs": 21000,
+            "caption": "Menu",
+            "transcript": "",
+            "path": "frames/frame-14.png"
+          },
+          {
+            "index": 15,
+            "timestampMs": 22500,
+            "caption": "Filter",
+            "transcript": "",
+            "path": "frames/frame-15.png"
+          },
+          {
+            "index": 16,
+            "timestampMs": 24000,
+            "caption": "Sort",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-16.png"
+          },
+          {
+            "index": 17,
+            "timestampMs": 25500,
+            "caption": "Export",
+            "transcript": "",
+            "path": "frames/frame-17.png"
+          },
+          {
+            "index": 18,
+            "timestampMs": 27000,
+            "caption": "Import",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-18.png"
+          },
+          {
+            "index": 19,
+            "timestampMs": 28500,
+            "caption": "Review",
+            "transcript": "",
+            "path": "frames/frame-19.png"
+          },
+          {
+            "index": 20,
+            "timestampMs": 30000,
+            "caption": "Finish",
+            "transcript": "",
+            "path": "frames/frame-20.png"
+          },
+          {
+            "index": 21,
+            "timestampMs": 31500,
+            "caption": "Retry",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-21.png"
+          },
+          {
+            "index": 22,
+            "timestampMs": 33000,
+            "caption": "Error",
+            "transcript": "",
+            "path": "frames/frame-22.png"
+          },
+          {
+            "index": 23,
+            "timestampMs": 34500,
+            "caption": "Help",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-23.png"
+          },
+          {
+            "index": 24,
+            "timestampMs": 36000,
+            "caption": "Done",
+            "transcript": "",
+            "path": "frames/frame-24.png"
+          },
+          {
+            "index": 25,
+            "timestampMs": 36000,
+            "caption": "Done",
+            "transcript": "",
+            "path": "frames/frame-25.png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate frame index",
+      "boundary": "producer",
+      "recording": {
+        "sessionId": "cap_aaaaaaaaaaaaaaaaaaaaaaaa",
+        "expiresAt": 4102444800000,
+        "transcriptAvailable": true,
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 1500,
+            "caption": "Checkout",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-01.png"
+          },
+          {
+            "index": 1,
+            "timestampMs": 3000,
+            "caption": "Cart",
+            "transcript": "",
+            "path": "frames/frame-02.png"
+          },
+          {
+            "index": 3,
+            "timestampMs": 4500,
+            "caption": "Payment",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-03.png"
+          },
+          {
+            "index": 4,
+            "timestampMs": 6000,
+            "caption": "Confirmation",
+            "transcript": "",
+            "path": "frames/frame-04.png"
+          },
+          {
+            "index": 5,
+            "timestampMs": 7500,
+            "caption": "Receipt",
+            "transcript": "",
+            "path": "frames/frame-05.png"
+          },
+          {
+            "index": 6,
+            "timestampMs": 9000,
+            "caption": "Account",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-06.png"
+          },
+          {
+            "index": 7,
+            "timestampMs": 10500,
+            "caption": "Search",
+            "transcript": "",
+            "path": "frames/frame-07.png"
+          },
+          {
+            "index": 8,
+            "timestampMs": 12000,
+            "caption": "Results",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-08.png"
+          },
+          {
+            "index": 9,
+            "timestampMs": 13500,
+            "caption": "Detail",
+            "transcript": "",
+            "path": "frames/frame-09.png"
+          },
+          {
+            "index": 10,
+            "timestampMs": 15000,
+            "caption": "Settings",
+            "transcript": "",
+            "path": "frames/frame-10.png"
+          },
+          {
+            "index": 11,
+            "timestampMs": 16500,
+            "caption": "Save",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-11.png"
+          },
+          {
+            "index": 12,
+            "timestampMs": 18000,
+            "caption": "Success",
+            "transcript": "",
+            "path": "frames/frame-12.png"
+          },
+          {
+            "index": 13,
+            "timestampMs": 19500,
+            "caption": "Home",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-13.png"
+          },
+          {
+            "index": 14,
+            "timestampMs": 21000,
+            "caption": "Menu",
+            "transcript": "",
+            "path": "frames/frame-14.png"
+          },
+          {
+            "index": 15,
+            "timestampMs": 22500,
+            "caption": "Filter",
+            "transcript": "",
+            "path": "frames/frame-15.png"
+          },
+          {
+            "index": 16,
+            "timestampMs": 24000,
+            "caption": "Sort",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-16.png"
+          },
+          {
+            "index": 17,
+            "timestampMs": 25500,
+            "caption": "Export",
+            "transcript": "",
+            "path": "frames/frame-17.png"
+          },
+          {
+            "index": 18,
+            "timestampMs": 27000,
+            "caption": "Import",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-18.png"
+          },
+          {
+            "index": 19,
+            "timestampMs": 28500,
+            "caption": "Review",
+            "transcript": "",
+            "path": "frames/frame-19.png"
+          },
+          {
+            "index": 20,
+            "timestampMs": 30000,
+            "caption": "Finish",
+            "transcript": "",
+            "path": "frames/frame-20.png"
+          },
+          {
+            "index": 21,
+            "timestampMs": 31500,
+            "caption": "Retry",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-21.png"
+          },
+          {
+            "index": 22,
+            "timestampMs": 33000,
+            "caption": "Error",
+            "transcript": "",
+            "path": "frames/frame-22.png"
+          },
+          {
+            "index": 23,
+            "timestampMs": 34500,
+            "caption": "Help",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-23.png"
+          },
+          {
+            "index": 24,
+            "timestampMs": 36000,
+            "caption": "Done",
+            "transcript": "",
+            "path": "frames/frame-24.png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "frame path escapes frames/",
+      "boundary": "producer",
+      "recording": {
+        "sessionId": "cap_aaaaaaaaaaaaaaaaaaaaaaaa",
+        "expiresAt": 4102444800000,
+        "transcriptAvailable": true,
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 1500,
+            "caption": "Checkout",
+            "transcript": "Click the cart.",
+            "path": "../escape.png"
+          },
+          {
+            "index": 2,
+            "timestampMs": 3000,
+            "caption": "Cart",
+            "transcript": "",
+            "path": "frames/frame-02.png"
+          },
+          {
+            "index": 3,
+            "timestampMs": 4500,
+            "caption": "Payment",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-03.png"
+          },
+          {
+            "index": 4,
+            "timestampMs": 6000,
+            "caption": "Confirmation",
+            "transcript": "",
+            "path": "frames/frame-04.png"
+          },
+          {
+            "index": 5,
+            "timestampMs": 7500,
+            "caption": "Receipt",
+            "transcript": "",
+            "path": "frames/frame-05.png"
+          },
+          {
+            "index": 6,
+            "timestampMs": 9000,
+            "caption": "Account",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-06.png"
+          },
+          {
+            "index": 7,
+            "timestampMs": 10500,
+            "caption": "Search",
+            "transcript": "",
+            "path": "frames/frame-07.png"
+          },
+          {
+            "index": 8,
+            "timestampMs": 12000,
+            "caption": "Results",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-08.png"
+          },
+          {
+            "index": 9,
+            "timestampMs": 13500,
+            "caption": "Detail",
+            "transcript": "",
+            "path": "frames/frame-09.png"
+          },
+          {
+            "index": 10,
+            "timestampMs": 15000,
+            "caption": "Settings",
+            "transcript": "",
+            "path": "frames/frame-10.png"
+          },
+          {
+            "index": 11,
+            "timestampMs": 16500,
+            "caption": "Save",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-11.png"
+          },
+          {
+            "index": 12,
+            "timestampMs": 18000,
+            "caption": "Success",
+            "transcript": "",
+            "path": "frames/frame-12.png"
+          },
+          {
+            "index": 13,
+            "timestampMs": 19500,
+            "caption": "Home",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-13.png"
+          },
+          {
+            "index": 14,
+            "timestampMs": 21000,
+            "caption": "Menu",
+            "transcript": "",
+            "path": "frames/frame-14.png"
+          },
+          {
+            "index": 15,
+            "timestampMs": 22500,
+            "caption": "Filter",
+            "transcript": "",
+            "path": "frames/frame-15.png"
+          },
+          {
+            "index": 16,
+            "timestampMs": 24000,
+            "caption": "Sort",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-16.png"
+          },
+          {
+            "index": 17,
+            "timestampMs": 25500,
+            "caption": "Export",
+            "transcript": "",
+            "path": "frames/frame-17.png"
+          },
+          {
+            "index": 18,
+            "timestampMs": 27000,
+            "caption": "Import",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-18.png"
+          },
+          {
+            "index": 19,
+            "timestampMs": 28500,
+            "caption": "Review",
+            "transcript": "",
+            "path": "frames/frame-19.png"
+          },
+          {
+            "index": 20,
+            "timestampMs": 30000,
+            "caption": "Finish",
+            "transcript": "",
+            "path": "frames/frame-20.png"
+          },
+          {
+            "index": 21,
+            "timestampMs": 31500,
+            "caption": "Retry",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-21.png"
+          },
+          {
+            "index": 22,
+            "timestampMs": 33000,
+            "caption": "Error",
+            "transcript": "",
+            "path": "frames/frame-22.png"
+          },
+          {
+            "index": 23,
+            "timestampMs": 34500,
+            "caption": "Help",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-23.png"
+          },
+          {
+            "index": 24,
+            "timestampMs": 36000,
+            "caption": "Done",
+            "transcript": "",
+            "path": "frames/frame-24.png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "artifact session does not match the requested session",
+      "boundary": "producer",
+      "recording": {
+        "sessionId": "cap_bbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": 4102444800000,
+        "transcriptAvailable": true,
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 1500,
+            "caption": "Checkout",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-01.png"
+          },
+          {
+            "index": 2,
+            "timestampMs": 3000,
+            "caption": "Cart",
+            "transcript": "",
+            "path": "frames/frame-02.png"
+          },
+          {
+            "index": 3,
+            "timestampMs": 4500,
+            "caption": "Payment",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-03.png"
+          },
+          {
+            "index": 4,
+            "timestampMs": 6000,
+            "caption": "Confirmation",
+            "transcript": "",
+            "path": "frames/frame-04.png"
+          },
+          {
+            "index": 5,
+            "timestampMs": 7500,
+            "caption": "Receipt",
+            "transcript": "",
+            "path": "frames/frame-05.png"
+          },
+          {
+            "index": 6,
+            "timestampMs": 9000,
+            "caption": "Account",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-06.png"
+          },
+          {
+            "index": 7,
+            "timestampMs": 10500,
+            "caption": "Search",
+            "transcript": "",
+            "path": "frames/frame-07.png"
+          },
+          {
+            "index": 8,
+            "timestampMs": 12000,
+            "caption": "Results",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-08.png"
+          },
+          {
+            "index": 9,
+            "timestampMs": 13500,
+            "caption": "Detail",
+            "transcript": "",
+            "path": "frames/frame-09.png"
+          },
+          {
+            "index": 10,
+            "timestampMs": 15000,
+            "caption": "Settings",
+            "transcript": "",
+            "path": "frames/frame-10.png"
+          },
+          {
+            "index": 11,
+            "timestampMs": 16500,
+            "caption": "Save",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-11.png"
+          },
+          {
+            "index": 12,
+            "timestampMs": 18000,
+            "caption": "Success",
+            "transcript": "",
+            "path": "frames/frame-12.png"
+          },
+          {
+            "index": 13,
+            "timestampMs": 19500,
+            "caption": "Home",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-13.png"
+          },
+          {
+            "index": 14,
+            "timestampMs": 21000,
+            "caption": "Menu",
+            "transcript": "",
+            "path": "frames/frame-14.png"
+          },
+          {
+            "index": 15,
+            "timestampMs": 22500,
+            "caption": "Filter",
+            "transcript": "",
+            "path": "frames/frame-15.png"
+          },
+          {
+            "index": 16,
+            "timestampMs": 24000,
+            "caption": "Sort",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-16.png"
+          },
+          {
+            "index": 17,
+            "timestampMs": 25500,
+            "caption": "Export",
+            "transcript": "",
+            "path": "frames/frame-17.png"
+          },
+          {
+            "index": 18,
+            "timestampMs": 27000,
+            "caption": "Import",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-18.png"
+          },
+          {
+            "index": 19,
+            "timestampMs": 28500,
+            "caption": "Review",
+            "transcript": "",
+            "path": "frames/frame-19.png"
+          },
+          {
+            "index": 20,
+            "timestampMs": 30000,
+            "caption": "Finish",
+            "transcript": "",
+            "path": "frames/frame-20.png"
+          },
+          {
+            "index": 21,
+            "timestampMs": 31500,
+            "caption": "Retry",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-21.png"
+          },
+          {
+            "index": 22,
+            "timestampMs": 33000,
+            "caption": "Error",
+            "transcript": "",
+            "path": "frames/frame-22.png"
+          },
+          {
+            "index": 23,
+            "timestampMs": 34500,
+            "caption": "Help",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-23.png"
+          },
+          {
+            "index": 24,
+            "timestampMs": 36000,
+            "caption": "Done",
+            "transcript": "",
+            "path": "frames/frame-24.png"
+          }
+        ]
+      },
+      "expectedSessionId": "cap_aaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "artifact expiry is zero",
+      "boundary": "producer",
+      "recording": {
+        "sessionId": "cap_aaaaaaaaaaaaaaaaaaaaaaaa",
+        "expiresAt": 0,
+        "transcriptAvailable": true,
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 1500,
+            "caption": "Checkout",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-01.png"
+          },
+          {
+            "index": 2,
+            "timestampMs": 3000,
+            "caption": "Cart",
+            "transcript": "",
+            "path": "frames/frame-02.png"
+          },
+          {
+            "index": 3,
+            "timestampMs": 4500,
+            "caption": "Payment",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-03.png"
+          },
+          {
+            "index": 4,
+            "timestampMs": 6000,
+            "caption": "Confirmation",
+            "transcript": "",
+            "path": "frames/frame-04.png"
+          },
+          {
+            "index": 5,
+            "timestampMs": 7500,
+            "caption": "Receipt",
+            "transcript": "",
+            "path": "frames/frame-05.png"
+          },
+          {
+            "index": 6,
+            "timestampMs": 9000,
+            "caption": "Account",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-06.png"
+          },
+          {
+            "index": 7,
+            "timestampMs": 10500,
+            "caption": "Search",
+            "transcript": "",
+            "path": "frames/frame-07.png"
+          },
+          {
+            "index": 8,
+            "timestampMs": 12000,
+            "caption": "Results",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-08.png"
+          },
+          {
+            "index": 9,
+            "timestampMs": 13500,
+            "caption": "Detail",
+            "transcript": "",
+            "path": "frames/frame-09.png"
+          },
+          {
+            "index": 10,
+            "timestampMs": 15000,
+            "caption": "Settings",
+            "transcript": "",
+            "path": "frames/frame-10.png"
+          },
+          {
+            "index": 11,
+            "timestampMs": 16500,
+            "caption": "Save",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-11.png"
+          },
+          {
+            "index": 12,
+            "timestampMs": 18000,
+            "caption": "Success",
+            "transcript": "",
+            "path": "frames/frame-12.png"
+          },
+          {
+            "index": 13,
+            "timestampMs": 19500,
+            "caption": "Home",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-13.png"
+          },
+          {
+            "index": 14,
+            "timestampMs": 21000,
+            "caption": "Menu",
+            "transcript": "",
+            "path": "frames/frame-14.png"
+          },
+          {
+            "index": 15,
+            "timestampMs": 22500,
+            "caption": "Filter",
+            "transcript": "",
+            "path": "frames/frame-15.png"
+          },
+          {
+            "index": 16,
+            "timestampMs": 24000,
+            "caption": "Sort",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-16.png"
+          },
+          {
+            "index": 17,
+            "timestampMs": 25500,
+            "caption": "Export",
+            "transcript": "",
+            "path": "frames/frame-17.png"
+          },
+          {
+            "index": 18,
+            "timestampMs": 27000,
+            "caption": "Import",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-18.png"
+          },
+          {
+            "index": 19,
+            "timestampMs": 28500,
+            "caption": "Review",
+            "transcript": "",
+            "path": "frames/frame-19.png"
+          },
+          {
+            "index": 20,
+            "timestampMs": 30000,
+            "caption": "Finish",
+            "transcript": "",
+            "path": "frames/frame-20.png"
+          },
+          {
+            "index": 21,
+            "timestampMs": 31500,
+            "caption": "Retry",
+            "transcript": "Click the cart.",
+            "path": "frames/frame-21.png"
+          },
+          {
+            "index": 22,
+            "timestampMs": 33000,
+            "caption": "Error",
+            "transcript": "",
+            "path": "frames/frame-22.png"
+          },
+          {
+            "index": 23,
+            "timestampMs": 34500,
+            "caption": "Help",
+            "transcript": "Choose the card option.",
+            "path": "frames/frame-23.png"
+          },
+          {
+            "index": 24,
+            "timestampMs": 36000,
+            "caption": "Done",
+            "transcript": "",
+            "path": "frames/frame-24.png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "consumer rejects a duplicate frame index",
+      "boundary": "consumer",
+      "artifact": {
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 0,
+            "caption": "one",
+            "transcript": ""
+          },
+          {
+            "index": 1,
+            "timestampMs": 1,
+            "caption": "two",
+            "transcript": ""
+          }
+        ],
+        "transcriptAvailable": true
+      }
+    },
+    {
+      "name": "consumer rejects 25 frames",
+      "boundary": "consumer",
+      "artifact": {
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 0,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 2,
+            "timestampMs": 1,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 3,
+            "timestampMs": 2,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 4,
+            "timestampMs": 3,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 5,
+            "timestampMs": 4,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 6,
+            "timestampMs": 5,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 7,
+            "timestampMs": 6,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 8,
+            "timestampMs": 7,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 9,
+            "timestampMs": 8,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 10,
+            "timestampMs": 9,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 11,
+            "timestampMs": 10,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 12,
+            "timestampMs": 11,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 13,
+            "timestampMs": 12,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 14,
+            "timestampMs": 13,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 15,
+            "timestampMs": 14,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 16,
+            "timestampMs": 15,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 17,
+            "timestampMs": 16,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 18,
+            "timestampMs": 17,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 19,
+            "timestampMs": 18,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 20,
+            "timestampMs": 19,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 21,
+            "timestampMs": 20,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 22,
+            "timestampMs": 21,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 23,
+            "timestampMs": 22,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 24,
+            "timestampMs": 23,
+            "caption": "",
+            "transcript": ""
+          },
+          {
+            "index": 25,
+            "timestampMs": 24,
+            "caption": "",
+            "transcript": ""
+          }
+        ],
+        "transcriptAvailable": true
+      }
+    },
+    {
+      "name": "consumer rejects the zero frame index",
+      "boundary": "consumer",
+      "artifact": {
+        "frames": [
+          {
+            "index": 0,
+            "timestampMs": 0,
+            "caption": "",
+            "transcript": ""
+          }
+        ],
+        "transcriptAvailable": true
+      }
+    },
+    {
+      "name": "consumer requires transcriptAvailable",
+      "boundary": "consumer",
+      "artifact": {
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 0,
+            "caption": "",
+            "transcript": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "consumer requires string display text",
+      "boundary": "consumer",
+      "artifact": {
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 0,
+            "caption": 1,
+            "transcript": ""
+          }
+        ],
+        "transcriptAvailable": true
+      }
+    }
+  ]
+}

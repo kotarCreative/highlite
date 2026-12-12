@@ -1,0 +1,114 @@
+{
+  "contract": "processor-claim",
+  "version": 1,
+  "description": "POST /api/capture-upload/claim response bodies. The Rust client parses and validates every valid and invalid case; the Convex handler produces the shape used by the valid cases.",
+  "valid": [
+    {
+      "name": "first claim",
+      "response": {
+        "job": {
+          "sessionId": "cap_0123456789abcdefghijABCD",
+          "expiresAt": 4102444800000,
+          "leaseToken": "clm_0123456789abcdefghijABCDEFGH",
+          "attempt": 1
+        }
+      },
+      "expectJob": {
+        "sessionId": "cap_0123456789abcdefghijABCD",
+        "expiresAt": 4102444800000,
+        "leaseToken": "clm_0123456789abcdefghijABCDEFGH",
+        "attempt": 1
+      }
+    },
+    {
+      "name": "recovered claim after an expired lease",
+      "response": {
+        "job": {
+          "sessionId": "cap_0123456789abcdefghijABCD",
+          "expiresAt": 4102444800000,
+          "leaseToken": "clm_zyxwvutsrqponmlkjihgfedcba987654",
+          "attempt": 2
+        }
+      },
+      "expectJob": {
+        "sessionId": "cap_0123456789abcdefghijABCD",
+        "expiresAt": 4102444800000,
+        "leaseToken": "clm_zyxwvutsrqponmlkjihgfedcba987654",
+        "attempt": 2
+      }
+    },
+    {
+      "name": "empty queue",
+      "response": { "job": null },
+      "expectJob": null
+    }
+  ],
+  "invalid": [
+    {
+      "name": "zero attempt",
+      "response": {
+        "job": {
+          "sessionId": "cap_0123456789abcdefghijABCD",
+          "expiresAt": 4102444800000,
+          "leaseToken": "clm_0123456789abcdefghijABCDEFGH",
+          "attempt": 0
+        }
+      }
+    },
+    {
+      "name": "zero expiry",
+      "response": {
+        "job": {
+          "sessionId": "cap_0123456789abcdefghijABCD",
+          "expiresAt": 0,
+          "leaseToken": "clm_0123456789abcdefghijABCDEFGH",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "malformed session id",
+      "response": {
+        "job": {
+          "sessionId": "cap_short",
+          "expiresAt": 4102444800000,
+          "leaseToken": "clm_0123456789abcdefghijABCDEFGH",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "lease token with the wrong prefix",
+      "response": {
+        "job": {
+          "sessionId": "cap_0123456789abcdefghijABCD",
+          "expiresAt": 4102444800000,
+          "leaseToken": "cap_0123456789abcdefghijABCDEFGH",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "unknown job fields do not replace required fields",
+      "response": {
+        "job": {
+          "sessionId": "cap_0123456789abcdefghijABCD",
+          "expiresAt": 4102444800000,
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "name": "missing job member",
+      "response": {}
+    },
+    {
+      "name": "null response root",
+      "raw": "null"
+    },
+    {
+      "name": "malformed JSON response",
+      "raw": "{\"job\":"
+    }
+  ]
+}

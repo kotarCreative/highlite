@@ -619,13 +619,32 @@ mod tests {
 
     const SESSION: &str = "cap_0123456789abcdefghijABCD";
 
-    /// Shared by the portal consumer tests: the exact 24-frame boundary the
-    /// canonical compiler can produce.
-    const SHARED_ARTIFACT: &str =
-        include_str!("../../portal/tests/fixtures/recording-artifact.json");
+    /// Versioned shared producer/consumer artifact contract. Producer cases are
+    /// validated here; consumer-only cases are exercised by the portal parser.
+    const ARTIFACT_SUITE: &str = include_str!("../../../fixtures/contracts/v1/artifact-read.json");
 
-    fn shared_artifact() -> RecordingFile {
-        serde_json::from_str(SHARED_ARTIFACT).expect("shared artifact fixture is valid JSON")
+    #[derive(serde::Deserialize)]
+    struct ArtifactSuite {
+        contract: String,
+        version: u32,
+        valid: Vec<ArtifactValidCase>,
+        invalid: Vec<ArtifactInvalidCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ArtifactValidCase {
+        name: String,
+        recording: RecordingFile,
+        public: serde_json::Value,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ArtifactInvalidCase {
+        name: String,
+        boundary: String,
+        recording: Option<RecordingFile>,
+        #[serde(rename = "expectedSessionId")]
+        expected_session_id: Option<String>,
     }
 
     fn materialize(store: &ArtifactStore, recording: &RecordingFile) {
@@ -637,62 +656,75 @@ mod tests {
         write_recording(&directory, recording).unwrap();
     }
 
-    #[test]
-    fn shares_the_24_frame_producer_contract_with_the_portal() {
-        let recording = shared_artifact();
-        assert_eq!(recording.frames.len(), MAX_ARTIFACT_FRAMES);
-        assert_eq!(recording.frames.last().unwrap().index, MAX_ARTIFACT_FRAMES);
-        recording.validate(&recording.session_id).unwrap();
-
-        let serialized = serde_json::to_value(&recording).unwrap();
-        let mut fixture: serde_json::Value = serde_json::from_str(SHARED_ARTIFACT).unwrap();
-        assert_eq!(serialized, fixture);
-
-        let (_root, store) = store();
-        materialize(&store, &recording);
-        assert!(store.has_valid(&recording.session_id, now_ms()));
-        let public = store.load_public(&recording.session_id, now_ms()).unwrap();
-        fixture.as_object_mut().unwrap().remove("sessionId");
-        fixture.as_object_mut().unwrap().remove("expiresAt");
-        for frame in fixture["frames"].as_array_mut().unwrap() {
-            frame.as_object_mut().unwrap().remove("path");
+    fn public_from(recording: &RecordingFile) -> PublicRecording {
+        PublicRecording {
+            frames: recording
+                .frames
+                .iter()
+                .map(|frame| PublicFrame {
+                    index: frame.index,
+                    timestamp_ms: frame.timestamp_ms,
+                    caption: frame.caption.clone(),
+                    transcript: frame.transcript.clone(),
+                })
+                .collect(),
+            transcript_available: recording.transcript_available,
         }
-        assert_eq!(serde_json::to_value(public).unwrap(), fixture);
     }
 
     #[test]
-    fn rejects_and_does_not_reuse_a_25_frame_artifact() {
-        let mut recording = shared_artifact();
-        let mut extra = recording.frames.last().unwrap().clone();
-        extra.index = MAX_ARTIFACT_FRAMES + 1;
-        extra.path = "frames/frame-25.png".to_owned();
-        recording.frames.push(extra);
+    fn shared_artifact_fixture_matches_the_producer_contract() {
+        let suite: ArtifactSuite = serde_json::from_str(ARTIFACT_SUITE).unwrap();
+        assert_eq!(suite.contract, "artifact-read");
+        assert_eq!(suite.version, 1);
 
-        assert_eq!(
-            recording.validate(&recording.session_id),
-            Err("artifact exceeds the selected-frame cap")
-        );
+        for case in suite.valid {
+            let recording = case.recording;
+            recording
+                .validate(&recording.session_id)
+                .unwrap_or_else(|error| panic!("{}: {error}", case.name));
+            assert_eq!(
+                serde_json::to_value(public_from(&recording)).unwrap(),
+                case.public,
+                "{}",
+                case.name
+            );
 
-        let (_root, store) = store();
-        materialize(&store, &recording);
-        assert!(!store.has_valid(&recording.session_id, now_ms()));
-        assert!(store.load_public(&recording.session_id, now_ms()).is_none());
-    }
+            let (_root, store) = store();
+            materialize(&store, &recording);
+            assert!(
+                store.has_valid(&recording.session_id, now_ms()),
+                "{}",
+                case.name
+            );
+            let public = store
+                .load_public(&recording.session_id, now_ms())
+                .unwrap_or_else(|| panic!("{} must load", case.name));
+            assert_eq!(
+                serde_json::to_value(public).unwrap(),
+                case.public,
+                "{}",
+                case.name
+            );
+        }
 
-    #[test]
-    fn rejects_and_does_not_reuse_an_out_of_range_frame_index() {
-        let mut recording = shared_artifact();
-        recording.frames[23].index = MAX_ARTIFACT_FRAMES + 1;
-
-        assert_eq!(
-            recording.validate(&recording.session_id),
-            Err("artifact frame index is out of range")
-        );
-
-        let (_root, store) = store();
-        materialize(&store, &recording);
-        assert!(!store.has_valid(&recording.session_id, now_ms()));
-        assert!(store.load_public(&recording.session_id, now_ms()).is_none());
+        for case in suite.invalid {
+            if case.boundary == "consumer" {
+                continue;
+            }
+            let recording = case
+                .recording
+                .unwrap_or_else(|| panic!("{} has no recording", case.name));
+            let expected = case
+                .expected_session_id
+                .as_deref()
+                .unwrap_or(&recording.session_id);
+            assert!(
+                recording.validate(expected).is_err(),
+                "{} must be rejected by the producer",
+                case.name
+            );
+        }
     }
 
     #[test]

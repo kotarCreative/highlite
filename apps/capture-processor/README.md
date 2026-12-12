@@ -91,6 +91,12 @@ eligible with attempt count zero. An upgrade does not need a data migration, and
 the old processor can still use `/work` and legacy outcomes for rows that are not currently
 claimed.
 
+The claim, outcome, lease, retry, artifact, and upload wire values are covered by the versioned
+shared fixtures in [`fixtures/contracts/v1/`](../../fixtures/contracts/v1/). Those fixtures are
+additive within `v1`: both sides must keep accepting the documented field set while a mixed
+processor and portal rollout is possible. A changed status, header, class, frame bound, or
+response shape needs a new fixture version and a two-sided rollout.
+
 ## Artifact read contract
 
 The read surface is served by the processor, normally behind an operator's TLS reverse proxy.
@@ -326,6 +332,9 @@ The crate has unit and integration-style tests for:
   including idempotent re-acknowledgement and no-narration behavior;
 - claim recovery after a lost outcome write, a stale outcome that preserves a published
   artifact, transient ASR retry classification, and terminal invalid-ASR classification;
+- the shared versioned claim, outcome, recovery, and artifact fixtures in
+  `fixtures/contracts/v1/`, parsed by the same codecs used in production, so the Rust producer
+  and the portal consumer cannot drift while still passing their own tests;
 - the ephemeral endpoint's data-URL frame shape, empty/narration transcript, no-store headers,
   configured-origin CORS/preflight, Origin/content-type/oversize/invalid-input rejection,
   landing-contract output bounds, concurrency exhaustion, timeout, and removal of the

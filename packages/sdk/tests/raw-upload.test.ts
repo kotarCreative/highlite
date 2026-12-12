@@ -1,4 +1,6 @@
 import JSZip from 'jszip';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createHighlite,
@@ -48,6 +50,39 @@ function videoFrameProvider(video: Blob): FrameProvider & ContinuousVideoProvide
 
 const uploadEndpoint = 'https://project.convex.site/api/capture-upload';
 const uploadToken = 'A'.repeat(43);
+
+interface RawUploadExample {
+  name: string;
+  httpStatus: number;
+  headers?: Record<string, string>;
+  body?: unknown;
+  raw?: string;
+  expect?: { sessionId: string; status: 'queued' };
+  retryable?: boolean;
+}
+
+interface RawUploadSuite {
+  contract: string;
+  version: number;
+  valid: RawUploadExample[];
+  invalid: RawUploadExample[];
+  errors: RawUploadExample[];
+}
+
+const RAW_UPLOAD_SUITE = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL('../../../fixtures/contracts/v1/raw-upload.json', import.meta.url)),
+    'utf8',
+  ),
+) as RawUploadSuite;
+
+function fixtureResponse(example: RawUploadExample): Response {
+  const body = example.raw ?? JSON.stringify(example.body);
+  return new Response(body, {
+    status: example.httpStatus,
+    headers: { 'Content-Type': 'application/json', ...example.headers },
+  });
+}
 
 async function captureWithVideo(
   video: Blob = new Blob([new Uint8Array([9, 8, 7])], { type: 'video/webm' }),
@@ -494,6 +529,62 @@ describe('SDK raw capture upload', () => {
         }),
       ).rejects.toMatchObject({ code: 'released', retryable: false });
       expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await controller.destroy();
+    }
+  });
+});
+
+describe('SDK raw upload shared response contract', () => {
+  it('accepts every valid queued response and rejects every invalid one', async () => {
+    stubSdkBrowser();
+    const { controller } = await captureWithVideo();
+
+    try {
+      expect(RAW_UPLOAD_SUITE.contract).toBe('raw-upload');
+      expect(RAW_UPLOAD_SUITE.version).toBe(1);
+
+      for (const example of RAW_UPLOAD_SUITE.valid) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => fixtureResponse(example)),
+        );
+        const result = await controller.uploadRaw({
+          endpoint: uploadEndpoint,
+          token: uploadToken,
+        });
+        expect(result, example.name).toEqual(example.expect);
+      }
+
+      for (const example of RAW_UPLOAD_SUITE.invalid) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => fixtureResponse(example)),
+        );
+        const error = await controller
+          .uploadRaw({ endpoint: uploadEndpoint, token: uploadToken })
+          .catch((caught: unknown) => caught);
+        expect(error, example.name).toMatchObject({
+          name: 'RawCaptureUploadError',
+          code: 'invalid_response',
+          retryable: true,
+        });
+      }
+
+      for (const example of RAW_UPLOAD_SUITE.errors) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => fixtureResponse(example)),
+        );
+        const error = await controller
+          .uploadRaw({ endpoint: uploadEndpoint, token: uploadToken })
+          .catch((caught: unknown) => caught);
+        expect(error, example.name).toMatchObject({
+          name: 'RawCaptureUploadError',
+          code: 'http',
+          retryable: example.retryable,
+        });
+      }
     } finally {
       await controller.destroy();
     }

@@ -2,6 +2,10 @@ import { convexTest } from 'convex-test';
 import type { UserIdentity } from 'convex/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
+import processorClaimJson from '../../../fixtures/contracts/v1/processor-claim.json?raw';
+import processorOutcomeJson from '../../../fixtures/contracts/v1/processor-outcome.json?raw';
+import processorRecoveryJson from '../../../fixtures/contracts/v1/processor-recovery.json?raw';
+import rawUploadJson from '../../../fixtures/contracts/v1/raw-upload.json?raw';
 import { api, components, internal } from './_generated/api';
 import type { Doc } from './_generated/dataModel';
 import schema from './schema';
@@ -11,6 +15,7 @@ import {
   CAPTURE_MAX_TRANSIENT_RETRIES,
   CAPTURE_MAX_UPLOAD_BYTES,
   CAPTURE_QUEUE_LIMIT,
+  captureRetryDelayMs,
   parseCaptureCapability,
 } from './lib/capturePolicy';
 import {
@@ -1908,5 +1913,256 @@ describe('hosted capture processing', () => {
     const job = await claimed(t);
     expect(job).toMatchObject({ sessionId, attempt: 1 });
     expect(job!.leaseToken).toMatch(/^clm_/);
+  });
+});
+
+interface SharedProcessorClaimJob {
+  sessionId: string;
+  expiresAt: number;
+  leaseToken: string;
+  attempt: number;
+}
+
+interface SharedProcessorOutcome {
+  name: string;
+  status: string;
+  class: string | null;
+}
+
+interface SharedProcessorRecovery {
+  lease: {
+    reclaimAttempt: number;
+    expiredLeaseOutcomeHttp: number;
+    replacementOutcomeHttp: number;
+    staleSourceHttp: number;
+  };
+  retry: {
+    classes: string[];
+    delaysMs: number[];
+    terminalAt: number;
+    acceptedHttp: number;
+    lostAckHttp: number;
+    reclaimDoesNotConsumeBudget: boolean;
+  };
+  backoff: { baseMs: number; maxMs: number; maxTransientRetries: number };
+}
+
+const PROCESSOR_CLAIM_SUITE = JSON.parse(processorClaimJson) as {
+  contract: string;
+  version: number;
+  valid: Array<{
+    name: string;
+    response: { job: SharedProcessorClaimJob | null };
+    expectJob: SharedProcessorClaimJob | null;
+  }>;
+  invalid: Array<{ name: string }>;
+};
+
+const PROCESSOR_OUTCOME_SUITE = JSON.parse(processorOutcomeJson) as {
+  contract: string;
+  version: number;
+  outcomes: SharedProcessorOutcome[];
+  invalidRequests: Array<{ name: string; query: string; httpStatus: number }>;
+};
+
+const PROCESSOR_RECOVERY_SUITE = JSON.parse(processorRecoveryJson) as SharedProcessorRecovery;
+
+const RAW_UPLOAD_SUITE = JSON.parse(rawUploadJson) as {
+  contract: string;
+  version: number;
+  valid: Array<{
+    name: string;
+    httpStatus: number;
+    body: { sessionId: string; status: string };
+    expect: { sessionId: string; status: string };
+  }>;
+};
+
+describe('shared processor contract fixtures', () => {
+  const processorHeaders = { Authorization: `Bearer ${PROCESSOR_TOKEN}` };
+
+  function claim(t: Test) {
+    return t.fetch('/api/capture-upload/claim', {
+      method: 'POST',
+      headers: processorHeaders,
+    });
+  }
+
+  async function claimed(t: Test) {
+    const response = await claim(t);
+    expect(response.status).toBe(200);
+    return (await response.json()) as { job: SharedProcessorClaimJob | null };
+  }
+
+  function finish(t: Test, id: string, status: string, leaseToken: string, failureClass?: string) {
+    const query = new URLSearchParams({ id, status });
+    if (failureClass !== undefined) query.set('class', failureClass);
+    return t.fetch(`/api/capture-upload/outcome?${query.toString()}`, {
+      method: 'POST',
+      headers: {
+        ...processorHeaders,
+        'X-Highlite-Processor-Lease': leaseToken,
+      },
+    });
+  }
+
+  async function captureRow(t: Test, sessionId: string) {
+    return await t.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      return rows.find((row) => row.sessionId === sessionId) ?? null;
+    });
+  }
+
+  test('emits the versioned claim and upload response shapes', async () => {
+    const t = newTest();
+    const { site } = await setupCapture(t, { slug: 'shared-shapes', role: 'member' });
+
+    expect(PROCESSOR_CLAIM_SUITE.contract).toBe('processor-claim');
+    expect(PROCESSOR_CLAIM_SUITE.version).toBe(1);
+    expect(RAW_UPLOAD_SUITE.contract).toBe('raw-upload');
+    expect(RAW_UPLOAD_SUITE.version).toBe(1);
+
+    const created = await upload(t, site, { uploadId: uuid(701) });
+    const createdBody = (await created.json()) as { sessionId: string; status: string };
+    const firstTemplate = RAW_UPLOAD_SUITE.valid[0]!;
+    expect(created.status).toBe(firstTemplate.httpStatus);
+    expect(createdBody.status).toBe(firstTemplate.expect.status);
+    expect(createdBody.sessionId).toMatch(/^cap_/);
+
+    const duplicate = await upload(t, site, { uploadId: uuid(701) });
+    const duplicateTemplate = RAW_UPLOAD_SUITE.valid[1]!;
+    expect(duplicate.status).toBe(duplicateTemplate.httpStatus);
+    expect(await duplicate.json()).toEqual({
+      sessionId: createdBody.sessionId,
+      status: duplicateTemplate.expect.status,
+    });
+
+    const first = await claimed(t);
+    const claimTemplate = PROCESSOR_CLAIM_SUITE.valid[0]!.expectJob!;
+    expect(first.job).not.toBeNull();
+    expect(Object.keys(first.job!).sort()).toEqual(Object.keys(claimTemplate).sort());
+    expect(first.job!.attempt).toBe(claimTemplate.attempt);
+    expect(first.job!.sessionId).toBe(createdBody.sessionId);
+    expect(first.job!.leaseToken).toMatch(/^clm_[A-Za-z0-9_-]{20,64}$/);
+    expect(first.job!.expiresAt).toBeGreaterThan(Date.now());
+
+    expect((await claimed(t)).job).toBeNull();
+  });
+
+  for (const example of PROCESSOR_OUTCOME_SUITE.outcomes) {
+    test(`accepts the shared outcome ${example.name}`, async () => {
+      const t = newTest();
+      const { site } = await setupCapture(t, {
+        slug: `shared-outcome-${example.name.replaceAll(' ', '-')}`,
+        role: 'member',
+      });
+      const { sessionId } = await (await upload(t, site)).json();
+      const job = (await claimed(t)).job!;
+      const response = await finish(
+        t,
+        sessionId,
+        example.status,
+        job.leaseToken,
+        example.class ?? undefined,
+      );
+      expect(response.status).toBe(204);
+    });
+  }
+
+  test('rejects every invalid outcome query in the shared fixture', async () => {
+    stubProcessorEnv('org_contract_invalid');
+    const t = newTest();
+    expect(PROCESSOR_OUTCOME_SUITE.contract).toBe('processor-outcome');
+
+    for (const example of PROCESSOR_OUTCOME_SUITE.invalidRequests) {
+      const response = await t.fetch(`/api/capture-upload/outcome?${example.query}`, {
+        method: 'POST',
+        headers: processorHeaders,
+      });
+      expect(response.status, example.name).toBe(example.httpStatus);
+    }
+  });
+
+  test('recovers a claim and retry exactly as the versioned fixture describes', async () => {
+    const t = newTest();
+    const { site } = await setupCapture(t, { slug: 'shared-recovery', role: 'member' });
+    const { sessionId } = await (await upload(t, site)).json();
+    const recovery = PROCESSOR_RECOVERY_SUITE;
+
+    expect(recovery.backoff.baseMs).toBe(15_000);
+    expect(recovery.backoff.maxMs).toBe(3_600_000);
+    expect(recovery.retry.delaysMs).toEqual(
+      Array.from({ length: recovery.retry.delaysMs.length }, (_, index) =>
+        captureRetryDelayMs(index + 1),
+      ),
+    );
+
+    const first = (await claimed(t)).job!;
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      const row = rows.find((candidate) => candidate.sessionId === sessionId)!;
+      await ctx.db.patch(row._id, { processorLeaseExpiresAt: Date.now() - 1 });
+    });
+    const second = (await claimed(t)).job!;
+    expect(second.attempt).toBe(recovery.lease.reclaimAttempt);
+    expect(second.leaseToken).not.toBe(first.leaseToken);
+    expect((await finish(t, sessionId, 'processed', first.leaseToken)).status).toBe(
+      recovery.lease.expiredLeaseOutcomeHttp,
+    );
+    const staleSource = await t.fetch(`/api/capture-upload/source?id=${sessionId}`, {
+      headers: {
+        ...processorHeaders,
+        'X-Highlite-Processor-Lease': first.leaseToken,
+      },
+    });
+    expect(staleSource.status).toBe(recovery.lease.staleSourceHttp);
+    expect((await finish(t, sessionId, 'processed', second.leaseToken)).status).toBe(
+      recovery.lease.replacementOutcomeHttp,
+    );
+
+    const retryT = newTest();
+    const retryCapture = await setupCapture(retryT, { slug: 'shared-retry', role: 'member' });
+    const retrySession = (await (await upload(retryT, retryCapture.site)).json()).sessionId;
+    const retryJob = (await claimed(retryT)).job!;
+    expect((await finish(retryT, retrySession, 'retry', retryJob.leaseToken, 'asr')).status).toBe(
+      recovery.retry.acceptedHttp,
+    );
+    const afterRetry = await captureRow(retryT, retrySession);
+    expect(afterRetry).toMatchObject({
+      status: 'queued',
+      processorRetryCount: 1,
+      processorLastFailureClass: 'asr',
+    });
+    const firstDelay = afterRetry!.processorNextAttemptAt! - Date.now();
+    expect(firstDelay).toBeGreaterThan(0);
+    expect(firstDelay).toBeLessThanOrEqual(recovery.retry.delaysMs[0]!);
+
+    // A lost acknowledgement is retried with the released lease and must not
+    // consume budget or move the persisted deadline.
+    expect((await finish(retryT, retrySession, 'retry', retryJob.leaseToken, 'asr')).status).toBe(
+      recovery.retry.lostAckHttp,
+    );
+    expect((await captureRow(retryT, retrySession))?.processorRetryCount).toBe(1);
+    expect((await claimed(retryT)).job).toBeNull();
+
+    await retryT.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      const row = rows.find((candidate) => candidate.sessionId === retrySession)!;
+      await ctx.db.patch(row._id, { processorNextAttemptAt: Date.now() - 1 });
+    });
+    const retryAgain = (await claimed(retryT)).job!;
+    expect(retryAgain.attempt).toBe(2);
+    expect(
+      (await finish(retryT, retrySession, 'retry', retryAgain.leaseToken, 'source')).status,
+    ).toBe(recovery.retry.acceptedHttp);
+    const afterSecondRetry = await captureRow(retryT, retrySession);
+    expect(afterSecondRetry?.processorRetryCount).toBe(2);
+    const secondDelay = afterSecondRetry!.processorNextAttemptAt! - Date.now();
+    expect(secondDelay).toBeGreaterThan(firstDelay);
+    expect(secondDelay).toBeLessThanOrEqual(recovery.retry.delaysMs[1]!);
+    expect(new Set(recovery.retry.classes)).toEqual(
+      new Set(['source', 'asr', 'artifact', 'internal']),
+    );
+    expect(recovery.retry.terminalAt).toBe(CAPTURE_MAX_TRANSIENT_RETRIES);
   });
 });

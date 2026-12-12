@@ -1,0 +1,60 @@
+{
+  "contract": "raw-upload",
+  "version": 1,
+  "description": "POST /api/capture-upload browser response contract. The SDK parses every valid and invalid case; the Convex handler emits the valid created and duplicate responses and the listed failures.",
+  "valid": [
+    {
+      "name": "created queued source",
+      "httpStatus": 201,
+      "headers": { "X-Highlite-Upload-Id": "00000000-0000-4000-8000-000000000001" },
+      "body": {
+        "sessionId": "cap_0123456789abcdefghijABCD",
+        "status": "queued"
+      },
+      "expect": {
+        "sessionId": "cap_0123456789abcdefghijABCD",
+        "status": "queued"
+      }
+    },
+    {
+      "name": "idempotent duplicate replay",
+      "httpStatus": 200,
+      "headers": { "X-Highlite-Upload-Id": "00000000-0000-4000-8000-000000000001" },
+      "body": {
+        "sessionId": "cap_0123456789abcdefghijABCD",
+        "status": "queued"
+      },
+      "expect": {
+        "sessionId": "cap_0123456789abcdefghijABCD",
+        "status": "queued"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "non-queued status",
+      "httpStatus": 200,
+      "body": { "sessionId": "cap_0123456789abcdefghijABCD", "status": "processed" }
+    },
+    {
+      "name": "missing session id",
+      "httpStatus": 200,
+      "body": { "status": "queued" }
+    },
+    {
+      "name": "empty session id",
+      "httpStatus": 201,
+      "body": { "sessionId": "", "status": "queued" }
+    },
+    {
+      "name": "non-JSON body",
+      "httpStatus": 201,
+      "raw": "not-json"
+    }
+  ],
+  "errors": [
+    { "name": "oversized source", "httpStatus": 413, "retryable": false },
+    { "name": "permanent rejection", "httpStatus": 403, "retryable": false },
+    { "name": "temporarily unavailable", "httpStatus": 503, "retryable": true }
+  ]
+}
