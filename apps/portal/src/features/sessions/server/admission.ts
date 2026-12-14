@@ -1,25 +1,11 @@
-import {
-  decodePathSegment,
-  isSameOriginRequest,
-  parseWorkspaceAssertion,
-} from '../../read-gateway/server/admission';
+import { decodePathSegment } from '../../read-gateway/server/admission';
 import { parseFrameNumber, parseSessionId } from '../session-contract';
-import type { SessionErrorCode } from './errors';
 
 export type SessionResource =
   | { kind: 'list' }
   | { kind: 'detail'; sessionId: string }
   | { kind: 'bundle'; sessionId: string }
   | { kind: 'frame'; sessionId: string; frame: number };
-
-export type SessionAdmission =
-  | { ok: true; resource: SessionResource; workspace: string }
-  | {
-      ok: false;
-      status: number;
-      error: SessionErrorCode;
-      headers?: Record<string, string>;
-    };
 
 /**
  * Map the exact `/api/sessions` paths. The route files are thin, but the
@@ -52,34 +38,4 @@ export function parseSessionResource(pathname: string): SessionResource | null {
   }
 
   return null;
-}
-
-export function admitSessionRequest(request: Request): SessionAdmission {
-  if (request.method !== 'GET') {
-    return {
-      ok: false,
-      status: 405,
-      error: 'method_not_allowed',
-      headers: { Allow: 'GET' },
-    };
-  }
-
-  let url: URL;
-  try {
-    url = new URL(request.url);
-  } catch {
-    return { ok: false, status: 400, error: 'invalid_request' };
-  }
-
-  const resource = parseSessionResource(url.pathname);
-  if (!resource) return { ok: false, status: 404, error: 'not_found' };
-
-  if (!isSameOriginRequest(request, url.origin)) {
-    return { ok: false, status: 403, error: 'forbidden' };
-  }
-
-  const workspace = parseWorkspaceAssertion(url);
-  if (!workspace) return { ok: false, status: 400, error: 'invalid_request' };
-
-  return { ok: true, resource, workspace };
 }

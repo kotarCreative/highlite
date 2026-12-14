@@ -11,13 +11,17 @@
  */
 
 /** Stable failure codes the read gateways may return to the browser. */
-export type ReadGatewayErrorCode =
-  | 'invalid_request'
-  | 'unauthenticated'
-  | 'forbidden'
-  | 'not_found'
-  | 'method_not_allowed'
-  | 'unavailable';
+const ERROR_STATUS = {
+  invalid_request: 400,
+  unauthenticated: 401,
+  forbidden: 403,
+  not_found: 404,
+  method_not_allowed: 405,
+  unavailable: 503,
+  not_configured: 503,
+} as const;
+
+export type ReadGatewayErrorCode = keyof typeof ERROR_STATUS;
 
 const HARDENED_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',
@@ -31,29 +35,17 @@ const HARDENED_HEADERS: Record<string, string> = {
     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 };
 
-function hardenedHeaders(extra?: HeadersInit): Headers {
-  const headers = new Headers(HARDENED_HEADERS);
-  if (extra) {
-    const additions = new Headers(extra);
-    additions.forEach((value, name) => headers.set(name, value));
-  }
-  return headers;
-}
-
 /** JSON error body contains only the stable code, never an upstream message. */
-export function readGatewayErrorResponse(
-  status: number,
-  error: string,
-  extraHeaders?: HeadersInit,
-): Response {
-  const headers = hardenedHeaders(extraHeaders);
+export function readGatewayErrorResponse(error: ReadGatewayErrorCode): Response {
+  const headers = new Headers(HARDENED_HEADERS);
+  if (error === 'method_not_allowed') headers.set('Allow', 'GET');
   headers.set('Content-Type', 'application/json; charset=utf-8');
-  return new Response(JSON.stringify({ error }), { status, headers });
+  return new Response(JSON.stringify({ error }), { status: ERROR_STATUS[error], headers });
 }
 
 /** JSON success response for a normalized read DTO. */
 export function readGatewayJsonResponse(body: unknown): Response {
-  const headers = hardenedHeaders();
+  const headers = new Headers(HARDENED_HEADERS);
   headers.set('Content-Type', 'application/json; charset=utf-8');
   return new Response(JSON.stringify(body), { status: 200, headers });
 }
@@ -67,7 +59,7 @@ export function readGatewayBinaryResponse(
   contentType: 'image/png' | 'application/zip',
   disposition: string,
 ): Response {
-  const headers = hardenedHeaders();
+  const headers = new Headers(HARDENED_HEADERS);
   headers.set('Content-Type', contentType);
   headers.set('Content-Disposition', disposition);
   return new Response(body, { status: 200, headers });

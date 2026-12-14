@@ -29,9 +29,15 @@ flowchart LR
   Compiler -->|compiled ZIP| Relay
 ```
 
-The portal embed never sends to the relay, and the relay never receives portal raw uploads. The
-portal Worker serves both read paths but keeps their configuration, credentials, and response
-mapping separate.
+The portal embed never sends to the relay, and the relay never receives portal raw uploads.
+The Worker admits same-origin GETs through `apps/portal/src/features/read-gateway/server`.
+Each feature parses its own paths and selects its own live Convex check. Relay reads require
+membership; processed recordings also require a live processed row for that session. Only the
+relay can report `not_configured`, after checking membership.
+
+Both readers use `apps/portal/shared/private-read` for endpoint validation, bounded JSON reads,
+and streamed binary responses. Each reader supplies its own server-only credential, URL, and
+response contract. The Worker and Convex automations use the same recording artifact reader.
 
 ## Lifecycles
 
@@ -248,22 +254,23 @@ Convex code; do not roll back by deleting data or secrets.
 
 ## Code map
 
-| Concern                               | Canonical owner                                                                            |
-| ------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Capture lifecycle and bundle assembly | `packages/sdk/src`, `packages/core/src`                                                    |
-| Portal browser entry                  | `apps/portal/src/embed-v2.ts`, `apps/portal/src/lib/embed-runtime.ts`                      |
-| Raw upload client                     | `apps/portal/src/lib/embed-upload.ts`                                                      |
-| Upload HTTP edge                      | `apps/portal/convex/captureUploadHttp.ts`                                                  |
-| Upload policy and queue state         | `apps/portal/convex/captures/capturePolicy.ts`, `apps/portal/convex/captureUploads.ts`     |
-| Site capability                       | `apps/portal/convex/captures/captureCapability.ts`                                         |
-| Canonical compiler                    | `crates/highlite-compiler`                                                                 |
-| Server processor                      | `apps/capture-processor`                                                                   |
-| Legacy relay                          | `crates/highlite-relay`                                                                    |
-| Tenant helper                         | `apps/portal/convex/lib/tenant.ts`                                                         |
-| Legacy Sessions gateway               | `apps/portal/src/features/sessions/server`, `apps/portal/src/features/read-gateway/server` |
-| Processed recording reader            | `apps/portal/src/features/recordings/server`                                               |
-| Automations and plans                 | `apps/portal/convex/automations`                                                           |
-| Isolated executor                     | `apps/portal/automation-executor`                                                          |
+| Concern                                 | Canonical owner                                                                                   |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Capture lifecycle and bundle assembly   | `packages/sdk/src`, `packages/core/src`                                                           |
+| Portal browser entry                    | `apps/portal/src/embed-v2.ts`, `apps/portal/src/lib/embed-runtime.ts`                             |
+| Raw upload client                       | `apps/portal/src/lib/embed-upload.ts`                                                             |
+| Upload HTTP edge                        | `apps/portal/convex/captureUploadHttp.ts`                                                         |
+| Upload policy and queue state           | `apps/portal/convex/captures/capturePolicy.ts`, `apps/portal/convex/captureUploads.ts`            |
+| Site capability                         | `apps/portal/convex/captures/captureCapability.ts`                                                |
+| Canonical compiler                      | `crates/highlite-compiler`                                                                        |
+| Server processor                        | `apps/capture-processor`                                                                          |
+| Legacy relay                            | `crates/highlite-relay`                                                                           |
+| Tenant helper                           | `apps/portal/convex/lib/tenant.ts`                                                                |
+| Same-origin reads and private transport | `apps/portal/src/features/read-gateway`, `apps/portal/shared/private-read`                        |
+| Legacy Sessions gateway                 | `apps/portal/src/features/sessions/server`                                                        |
+| Processed recording reader              | `apps/portal/src/features/recordings/server`, `apps/portal/convex/captures/recordingArtifacts.ts` |
+| Automations and plans                   | `apps/portal/convex/automations`                                                                  |
+| Isolated executor                       | `apps/portal/automation-executor`                                                                 |
 
 Related guides: [portal](../apps/portal/README.md),
 [browser evidence compiler](browser-evidence-compiler.md),

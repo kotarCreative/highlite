@@ -7,8 +7,31 @@
  * module owns the browser-facing rules those routes have in common.
  */
 
-const MAX_WORKSPACE_CHARS = 191;
-const WORKSPACE_PATTERN = /^[A-Za-z0-9_-]{1,191}$/;
+import { parsePinnedOrgId } from '../../../../shared/private-read/config';
+import type { ReadGatewayErrorCode } from './responses';
+
+type Admission<T> =
+  | { ok: true; resource: T; workspace: string }
+  | { ok: false; error: ReadGatewayErrorCode };
+
+export function admitReadRequest<T>(
+  request: Request,
+  parseResource: (pathname: string) => T | null,
+): Admission<T> {
+  if (request.method !== 'GET') return { ok: false, error: 'method_not_allowed' };
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return { ok: false, error: 'invalid_request' };
+  }
+  const resource = parseResource(url.pathname);
+  if (!resource) return { ok: false, error: 'not_found' };
+  if (!isSameOriginRequest(request, url.origin)) return { ok: false, error: 'forbidden' };
+  const workspace = parseWorkspaceAssertion(url);
+  if (!workspace) return { ok: false, error: 'invalid_request' };
+  return { ok: true, resource, workspace };
+}
 
 /**
  * Decode one path segment and reject anything that could escape or reshape the
@@ -63,10 +86,5 @@ export function parseWorkspaceAssertion(url: URL): string | null {
   const values = url.searchParams.getAll('workspace');
   if (values.length !== 1) return null;
 
-  const workspace = values[0]?.trim() ?? '';
-  if (!workspace || workspace.length > MAX_WORKSPACE_CHARS || !WORKSPACE_PATTERN.test(workspace)) {
-    return null;
-  }
-
-  return workspace;
+  return parsePinnedOrgId(values[0]);
 }

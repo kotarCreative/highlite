@@ -1,9 +1,4 @@
-import {
-  decodePathSegment,
-  isSameOriginRequest,
-  parseWorkspaceAssertion,
-} from '../../read-gateway/server/admission';
-import type { ReadGatewayErrorCode } from '../../read-gateway/server/responses';
+import { decodePathSegment } from '../../read-gateway/server/admission';
 import {
   parseRecordingFrameIndex,
   parseRecordingId,
@@ -12,15 +7,6 @@ import {
 export type RecordingResource =
   | { kind: 'detail'; sessionId: string }
   | { kind: 'frame'; sessionId: string; index: number };
-
-export type RecordingAdmission =
-  | { ok: true; resource: RecordingResource; workspace: string }
-  | {
-      ok: false;
-      status: number;
-      error: ReadGatewayErrorCode;
-      headers?: Record<string, string>;
-    };
 
 /**
  * Map the exact `/api/recordings` paths. The route files are thin, but the
@@ -47,34 +33,4 @@ export function parseRecordingResource(pathname: string): RecordingResource | nu
   }
 
   return null;
-}
-
-export function admitRecordingRequest(request: Request): RecordingAdmission {
-  if (request.method !== 'GET') {
-    return {
-      ok: false,
-      status: 405,
-      error: 'method_not_allowed',
-      headers: { Allow: 'GET' },
-    };
-  }
-
-  let url: URL;
-  try {
-    url = new URL(request.url);
-  } catch {
-    return { ok: false, status: 400, error: 'invalid_request' };
-  }
-
-  const resource = parseRecordingResource(url.pathname);
-  if (!resource) return { ok: false, status: 404, error: 'not_found' };
-
-  if (!isSameOriginRequest(request, url.origin)) {
-    return { ok: false, status: 403, error: 'forbidden' };
-  }
-
-  const workspace = parseWorkspaceAssertion(url);
-  if (!workspace) return { ok: false, status: 400, error: 'invalid_request' };
-
-  return { ok: true, resource, workspace };
 }

@@ -1,8 +1,6 @@
-import { ConvexError } from 'convex/values';
 import { describe, expect, it } from 'vitest';
 
 import { handleSessionRequest, type SessionViewerDeps } from './handler';
-import type { RelayFetch } from './relay';
 
 const PORTAL = 'https://portal.example.com';
 const ENDPOINT = 'https://relay.example.com/v2/sessions';
@@ -53,10 +51,10 @@ function harness(
   const authOrgs: string[] = [];
   const deps: SessionViewerDeps = {
     env: options.env ?? { ...ENV },
-    relayFetch: (async (url, init = {}) => {
+    relayFetch: async (url, init = {}) => {
       calls.push({ url, init });
       return await relay(url, init);
-    }) as RelayFetch,
+    },
     checkAccess: async (orgId) => {
       authOrgs.push(orgId);
       return options.access ? await options.access(orgId) : true;
@@ -187,25 +185,6 @@ describe('a Worker with no relay configuration at all', () => {
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
   });
 
-  it.each([
-    ['unauthenticated', 401, 'unauthenticated'],
-    ['forbidden', 403, 'forbidden'],
-    ['no_organization', 403, 'forbidden'],
-    ['workspace_changed', 403, 'forbidden'],
-  ])('does not reveal it to a caller mapped to %s', async (code, status, error) => {
-    const run = unconfigured(async () => {
-      throw new ConvexError({ code, message: 'internal detail' });
-    });
-    const response = await handleSessionRequest(
-      request('/api/sessions?workspace=org_alpha'),
-      run.deps,
-    );
-
-    expect(response.status).toBe(status);
-    expect(await errorBody(response)).toEqual({ error });
-    expect(run.calls).toEqual([]);
-  });
-
   it('does not reveal it when membership fails closed or the bridge is down', async () => {
     const denied = unconfigured(async () => false);
     const first = await handleSessionRequest(
@@ -266,36 +245,6 @@ describe('a Worker with no relay configuration at all', () => {
 });
 
 describe('Better Auth session and membership recheck', () => {
-  it.each([
-    ['unauthenticated', 401, 'unauthenticated'],
-    ['forbidden', 403, 'forbidden'],
-    ['no_organization', 403, 'forbidden'],
-    ['workspace_changed', 403, 'forbidden'],
-  ])('maps Convex code %s to %s', async (code, status, error) => {
-    const run = harness(
-      () => {
-        throw new Error('relay must not be reached');
-      },
-      {
-        access: async () => {
-          throw new ConvexError({ code, message: 'internal detail that must not leak' });
-        },
-      },
-    );
-
-    const response = await handleSessionRequest(
-      request('/api/sessions?workspace=org_alpha'),
-      run.deps,
-    );
-
-    expect(response.status).toBe(status);
-    const text = await response.text();
-    expect(JSON.parse(text)).toEqual({ error });
-    expect(text).not.toContain('internal detail');
-    expect(run.authOrgs).toEqual([ORG]);
-    expect(run.calls).toEqual([]);
-  });
-
   it('fails closed when the access query does not return exactly true', async () => {
     const run = noRelay();
     const response = await handleSessionRequest(request('/api/sessions?workspace=org_alpha'), {
@@ -429,6 +378,8 @@ describe('list reads', () => {
 
   it('never forwards relay errors or headers when the relay fails', async () => {
     const cases: Array<Response | Error> = [
+      new Response(null, { status: 404 }),
+      new Response(null, { status: 410 }),
       new Response(JSON.stringify({ error: 'bad token' }), {
         status: 401,
         headers: {
@@ -482,25 +433,6 @@ describe('list reads', () => {
       ...run.deps,
     });
 
-    expect(response.status).toBe(503);
-  });
-
-  it('aborts a relay request that exceeds the timeout', async () => {
-    const run = harness(
-      (_url, init) =>
-        new Promise((_resolve, reject) => {
-          init.signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          );
-        }),
-      { relayTimeoutMs: 5 },
-    );
-
-    const response = await handleSessionRequest(request('/api/sessions?workspace=org_alpha'), {
-      ...run.deps,
-    });
     expect(response.status).toBe(503);
   });
 });
@@ -565,6 +497,17 @@ describe('detail reads', () => {
 });
 
 describe('frame and bundle reads always recheck auth', () => {
+  const framePath = '/api/sessions/reviewed-abc/frames/1?workspace=org_alpha';
+
+  it('requires an exact relay PNG type, even when the base media type matches', async () => {
+    const run = harness(
+      () => new Response('data', { headers: { 'content-type': 'image/png; x=y' } }),
+    );
+    const response = await handleSessionRequest(request(framePath), run.deps);
+    expect(response.status).toBe(503);
+    expect(await errorBody(response)).toEqual({ error: 'unavailable' });
+  });
+
   it.each([
     {
       path: '/api/sessions/reviewed-abc/frames/2?workspace=org_alpha',

@@ -1,8 +1,6 @@
-import { ConvexError } from 'convex/values';
 import { describe, expect, it } from 'vitest';
 
 import { handleRecordingRequest, type RecordingViewerDeps } from './handler';
-import type { RecordingFetch } from '../../../../convex/captures/recordingArtifacts';
 
 const PORTAL = 'https://portal.example.com';
 const ORIGIN = 'https://processor.example.com';
@@ -51,10 +49,10 @@ function harness(
   const accessCalls: AccessCall[] = [];
   const deps: RecordingViewerDeps = {
     env: options.env ?? { ...ENV },
-    artifactFetch: (async (url, init = {}) => {
+    artifactFetch: async (url, init = {}) => {
       calls.push({ url, init });
       return await artifact(url, init);
-    }) as RecordingFetch,
+    },
     checkAccess: async (expectedOrgId, sessionId) => {
       accessCalls.push({ expectedOrgId, sessionId });
       return options.access ? await options.access(expectedOrgId, sessionId) : true;
@@ -182,36 +180,6 @@ describe('denied requests never reach auth or the processor', () => {
 });
 
 describe('live membership and processed-row recheck', () => {
-  it.each([
-    ['unauthenticated', 401, 'unauthenticated'],
-    ['forbidden', 403, 'forbidden'],
-    ['no_organization', 403, 'forbidden'],
-    ['workspace_changed', 403, 'forbidden'],
-  ])('maps Convex code %s to %s', async (code, status, error) => {
-    const run = harness(
-      () => {
-        throw new Error('processor must not be reached');
-      },
-      {
-        access: async () => {
-          throw new ConvexError({ code, message: 'internal detail that must not leak' });
-        },
-      },
-    );
-
-    const response = await handleRecordingRequest(
-      request(`/api/recordings/${CAP_ID}?workspace=org_alpha`),
-      run.deps,
-    );
-
-    expect(response.status).toBe(status);
-    const text = await response.text();
-    expect(JSON.parse(text)).toEqual({ error });
-    expect(text).not.toContain('internal detail');
-    expect(run.accessCalls).toEqual([{ expectedOrgId: ORG, sessionId: CAP_ID }]);
-    expect(run.calls).toEqual([]);
-  });
-
   it('maps a false processed-row check to the same opaque 404', async () => {
     const run = harness(
       () => {
@@ -404,31 +372,22 @@ describe('detail reads', () => {
 
     expect(response.status).toBe(503);
   });
-
-  it('aborts a processor request that exceeds the timeout', async () => {
-    const run = harness(
-      (_url, init) =>
-        new Promise((_resolve, reject) => {
-          init.signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          );
-        }),
-    );
-    run.deps.detailTimeoutMs = 5;
-
-    const response = await handleRecordingRequest(
-      request(`/api/recordings/${CAP_ID}?workspace=org_alpha`),
-      run.deps,
-    );
-
-    expect(response.status).toBe(503);
-    expect(await errorBody(response)).toEqual({ error: 'unavailable' });
-  });
 });
 
 describe('frame reads', () => {
+  it('normalizes a parameterized processor PNG type before returning it', async () => {
+    const run = harness(
+      () => new Response('data', { headers: { 'content-type': 'Image/PNG; x=y' } }),
+    );
+    const response = await handleRecordingRequest(
+      request(`/api/recordings/${CAP_ID}/frames/1?workspace=org_alpha`),
+      run.deps,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    await response.body?.cancel();
+  });
+
   it('rechecks membership and the processed row on every frame read', async () => {
     const run = harness((url) => (url.endsWith('/frames/1') ? png() : json(ARTIFACT)));
 

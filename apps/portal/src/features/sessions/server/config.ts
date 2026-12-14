@@ -3,7 +3,7 @@ import {
   parsePinnedOrgId,
   parseReadToken,
   readConfigString,
-} from '../../read-gateway/server/config';
+} from '../../../../shared/private-read/config';
 
 /**
  * Server-only configuration for the pinned v2 relay reader.

@@ -18,8 +18,8 @@ function expectHardened(response: Response): void {
 }
 
 describe('readGatewayErrorResponse', () => {
-  it('returns only the stable code with hardened headers and extra headers', async () => {
-    const response = readGatewayErrorResponse(405, 'method_not_allowed', { Allow: 'GET' });
+  it('returns only the stable code with hardened headers and the allowed method', async () => {
+    const response = readGatewayErrorResponse('method_not_allowed');
 
     expect(response.status).toBe(405);
     expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8');

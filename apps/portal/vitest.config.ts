@@ -13,14 +13,14 @@ export default defineConfig({
         test: {
           name: 'unit',
           environment: 'node',
-          include: ['src/**/*.test.{ts,tsx}'],
+          include: ['src/**/*.test.{ts,tsx}', 'shared/**/*.test.ts'],
         },
       },
       {
         test: {
           name: 'convex',
           environment: 'edge-runtime',
-          include: ['convex/**/*.test.ts', 'tests/**/*.test.ts'],
+          include: ['convex/**/*.test.ts', 'tests/**/*.test.ts', 'shared/**/*.test.ts'],
         },
       },
     ],

@@ -1,16 +1,6 @@
 /**
- * Shared server-configuration policy for the portal's read gateways.
- *
- * Both gateways pin one Better Auth organization and hold one server-only read
- * token. Those two rules are identical and live here so the relay Sessions
- * gateway and the processed-recording reader validate them the same way.
- *
- * Endpoint shapes deliberately stay with their owners: the relay endpoint must
- * be the exact `/v2/sessions` read base, while the processor origin is a bare
- * origin also used by the Convex workflow reader
- * (`convex/captures/recordingArtifactConfig.ts`). This module owns the common
- * path-pinned endpoint check; it does not restate the processor's bare-origin
- * rule.
+ * Server-only configuration rules shared by the Worker and Convex actions.
+ * Each reader supplies its own environment values and exact upstream path.
  */
 
 const ORG_ID_PATTERN = /^[A-Za-z0-9_-]{1,191}$/;
@@ -67,9 +57,10 @@ export function parsePinnedEndpoint(value: string | null, path: string): URL | n
 
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
   if (url.protocol === 'http:' && !isLoopbackHostname(url.hostname)) return null;
-  if (url.username || url.password) return null;
+  if (url.hostname.includes('*') || url.username || url.password) return null;
   if (url.pathname !== path) return null;
-  if (url.search || url.hash) return null;
+  // URL.search/hash omit an empty delimiter, which would swallow a path suffix.
+  if (url.href !== `${url.origin}${path}`) return null;
 
   return url;
 }

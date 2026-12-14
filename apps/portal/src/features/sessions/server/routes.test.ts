@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { Route as bundleRoute } from './api.sessions.$id.bundle[.]zip';
-import { Route as frameRoute } from './api.sessions.$id.frames.$frame';
-import { Route as detailRoute } from './api.sessions.$id';
-import { Route as listRoute } from './api.sessions';
+import { Route as bundleRoute } from '@/routes/api.sessions.$id.bundle[.]zip';
+import { Route as frameRoute } from '@/routes/api.sessions.$id.frames.$frame';
+import { Route as detailRoute } from '@/routes/api.sessions.$id';
+import { Route as listRoute } from '@/routes/api.sessions';
 
 type RouteHandler = (ctx: { request: Request }) => Response | Promise<Response>;
 
