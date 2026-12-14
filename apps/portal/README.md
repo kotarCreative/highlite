@@ -1375,7 +1375,19 @@ fades after three seconds. Reduced-motion mode removes the ink without a gradual
 Backend tests use `convex-test` with Vitest. Frontend tests are co-located under
 `src/**/*.test.{ts,tsx}`; backend and integration tests live under
 `convex/**/*.test.ts` and `tests/**/*.test.ts`. The Vitest projects run frontend tests in
-`node` and Convex tests in `edge-runtime`.
+`node` and Convex tests in `edge-runtime`. The shared private reader runs the same
+`shared/**/*.test.ts` cases in both environments.
+
+Run individual read modules from the repository root without a live workspace or upstream:
+
+```sh
+# Private server transport and config, in both runtimes
+pnpm --filter @highlite/portal exec vitest run shared/private-read
+# Browser requests, cancellation, workspace switches, admission, and access decisions
+pnpm --filter @highlite/portal exec vitest run src/features/read-gateway
+# Feature contracts and route wiring
+pnpm --filter @highlite/portal exec vitest run src/features/sessions src/features/recordings
+```
 
 Normal portal tests do not build or require the WASM target. Keep the superseded compiler
 tests as legacy/standalone coverage, and cover the current portal embed through its upload
@@ -1418,9 +1430,10 @@ boundary:
 WASM and checks golden parity: compiles `fixtures/capture.json` and asserts the canonical
 bundle/keyframes, compiles `fixtures/form-capture.json` and asserts its report, asserts that a
 sensitive marker in the form fixture never appears in the compiled output, and renders a PNG.
-The inline-worker test skips when `public/embed/compiler-v2.wasm` is absent. Extend these for
-CLI parity; PNG bytes need not match if the encoders differ, but the evidence must. Do not
-make the default `test` or root `pnpm check` build the WASM.
+The same command then runs the inline-worker suite against that build. Verification requires
+Cargo's reported artifact even when `HIGHLITE_ALLOW_MISSING_WASM=1`. Normal tests exercise
+worker loading with an injected fetch and skip the real compiler, regardless of leftover files
+under `public/embed`. For the native ABI alone, run `cargo test -p highlite-compiler-wasm`.
 
 Authorization tests must exercise a real Better Auth component/session or a fixture that
 creates the session and current member row. Do not fabricate a role claim or test a

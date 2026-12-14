@@ -56,7 +56,9 @@ if (watch) {
 
 if (!skipWasm) {
   try {
-    await buildEmbedWasm({ allowMissing: dev || watch });
+    await buildEmbedWasm({
+      allowMissing: dev || watch || process.env.HIGHLITE_ALLOW_MISSING_WASM === '1',
+    });
   } catch (error) {
     console.error(`\n[embed] ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

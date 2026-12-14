@@ -70,8 +70,9 @@ pnpm --filter @highlite/portal embed:verify
 ```
 
 The check exercises the canonical capture and form goldens, checks that a sensitive form
-marker is absent from compiled output, and renders a PNG. Ordinary `pnpm check` does not
-need the WASM target. The current portal build still packages the standalone asset alongside
+marker is absent from compiled output, renders a PNG, and runs the inline worker against the
+same Cargo build. Ordinary `pnpm check` runs the worker loading tests independently of the
+WASM target or any previous build. The portal build still packages the standalone asset alongside
 the raw-upload script; that packaging prerequisite does not make WASM a runtime dependency
 of `/embed/v2.js`. `CARGO` selects the toolchain; `HIGHLITE_WASM_PACKAGE` is an exceptional
 override for selecting the WASM crate.

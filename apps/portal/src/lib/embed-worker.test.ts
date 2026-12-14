@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createEmbedCompilerProcessor,
   EMBED_COMPILER_LIMITS,
@@ -9,9 +9,10 @@ import {
 } from './embed-compiler';
 import { COMPILER_WORKER_SOURCE } from './embed-worker-source';
 
-const wasmPath = fileURLToPath(new URL('../../public/embed/compiler-v2.wasm', import.meta.url));
+// Only embed:verify supplies a freshly built module. A leftover ignored public
+// asset must not change which tests run on an ordinary checkout.
+const wasmPath = process.env.HIGHLITE_VERIFY_WASM_PATH;
 const fixturePath = fileURLToPath(new URL('../../../../fixtures/capture.json', import.meta.url));
-const wasmAvailable = existsSync(wasmPath);
 
 const ONE_PIXEL_PNG = Uint8Array.from(
   Buffer.from(
@@ -27,11 +28,14 @@ interface WorkerReply {
   error?: string;
 }
 
-function createWorkerHarness() {
+function createWorkerHarness(
+  load: typeof fetch = async () => {
+    if (!wasmPath) throw new Error('Run embed:verify to build the compiler.');
+    return new Response(readFileSync(wasmPath));
+  },
+) {
   let onmessage: ((event: { data: unknown }) => void) | undefined;
   let resolveReply: ((reply: WorkerReply) => void) | undefined;
-  let fetchCount = 0;
-  const wasmBytes = readFileSync(wasmPath);
 
   const self = {
     get onmessage() {
@@ -47,10 +51,7 @@ function createWorkerHarness() {
     },
   };
 
-  const fetchImpl = async () => {
-    fetchCount += 1;
-    return new Response(wasmBytes, { status: 200 });
-  };
+  const fetchImpl = vi.fn(load);
 
   const context = createContext({
     self,
@@ -85,18 +86,47 @@ function createWorkerHarness() {
 
   return {
     send,
-    fetchCount: () => fetchCount,
+    fetchCount: () => fetchImpl.mock.calls.length,
   };
 }
 
 describe('inline compiler worker asset policy', () => {
-  it('revalidates the fixed wasm asset so a new compiler is not pinned', () => {
-    expect(COMPILER_WORKER_SOURCE).toContain("cache: 'no-cache'");
-    expect(COMPILER_WORKER_SOURCE).not.toContain('force-cache');
+  it('revalidates the asset without cookies and releases failed loads for a later request', async () => {
+    const load = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response('not wasm'));
+    const worker = createWorkerHarness(load);
+    const message = {
+      type: 'compile',
+      wasmUrl: 'https://portal.example.com/embed/compiler-v2.wasm',
+      limits: EMBED_COMPILER_LIMITS,
+      input: '{}',
+    };
+    expect(await worker.send({ ...message, id: 1 })).toMatchObject({
+      id: 1,
+      ok: false,
+      error: 'Compiler asset could not be loaded.',
+    });
+    expect(await worker.send({ ...message, id: 2 })).toMatchObject({
+      id: 2,
+      ok: false,
+      error: 'Compiler asset is not a WebAssembly module.',
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledWith(
+      message.wasmUrl,
+      expect.objectContaining({
+        cache: 'no-cache',
+        credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+      }),
+    );
   });
 });
 
-describe.skipIf(!wasmAvailable)('inline compiler worker source (real wasm)', () => {
+describe.skipIf(!wasmPath)('inline compiler worker source (real wasm)', () => {
   it('instantiates the public wasm once and runs compile and render through the ABI', async () => {
     const worker = createWorkerHarness();
     const wasmUrl = 'https://portal.example.com/embed/compiler-v2.wasm';

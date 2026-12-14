@@ -130,16 +130,9 @@ function findWasmArtifact(output, selected) {
       if (typeof filename === 'string' && filename.endsWith('.wasm')) artifact = filename;
     }
   }
-  if (artifact && existsSync(artifact)) return artifact;
-
-  const guessed = resolve(
-    workspaceRoot,
-    'target',
-    target,
-    'release',
-    `${selected.targetSpec.name.replaceAll('-', '_')}.wasm`,
-  );
-  return existsSync(guessed) ? guessed : null;
+  // A file from an earlier build (possibly a different toolchain or target
+  // directory) is not evidence that this Cargo invocation produced a cdylib.
+  return artifact && existsSync(artifact) ? artifact : null;
 }
 
 function assertWasmBinary(path) {
@@ -159,12 +152,11 @@ function assertWasmBinary(path) {
  * without sudo.
  */
 export async function buildEmbedWasm({ allowMissing = false } = {}) {
-  const allow = allowMissing || process.env.HIGHLITE_ALLOW_MISSING_WASM === '1';
   let selected;
   try {
     selected = findWorkspaceWasmCrate();
   } catch (error) {
-    if (allow) {
+    if (allowMissing) {
       console.warn(`[embed] Skipping compiler wasm build: ${error.message}`);
       return null;
     }
@@ -183,7 +175,7 @@ export async function buildEmbedWasm({ allowMissing = false } = {}) {
       '--message-format=json-render-diagnostics',
     ]);
   } catch (error) {
-    if (allow && error.missingTarget) {
+    if (allowMissing && error.missingTarget) {
       console.warn(`[embed] Skipping compiler wasm build.\n${missingTargetHelp()}`);
       return null;
     }
@@ -202,5 +194,3 @@ export async function buildEmbedWasm({ allowMissing = false } = {}) {
   console.log(`[embed] Wrote ${publicWasmPath} from ${selected.pkg.name} (${target}, release).`);
   return publicWasmPath;
 }
-
-export { publicWasmPath };

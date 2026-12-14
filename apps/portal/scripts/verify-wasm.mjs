@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildEmbedWasm, publicWasmPath } from './build-wasm.mjs';
+import { buildEmbedWasm } from './build-wasm.mjs';
 
 const appRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fixturesRoot = resolve(appRoot, '../../fixtures');
@@ -115,7 +116,8 @@ function compileFixture(exports, name, fixture) {
   return { bytes, text, json };
 }
 
-const wasmPath = (await buildEmbedWasm()) ?? publicWasmPath;
+const wasmPath = await buildEmbedWasm();
+assert.ok(wasmPath, 'Verification requires a successful Rust WASM build.');
 const module = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const exports = module.instance.exports;
 for (const name of [
@@ -182,3 +184,12 @@ assert.ok(isPng(renderBytes), 'Frame rendering did not return a PNG.');
 console.log(
   `[embed] Verified ${wasmPath}: capture bundle matches expected-bundle.json (${compiled.bytes.byteLength} compiled bytes, ${compiled.json.keyframes.length} selected keyframes), form report matches expected-report.json (${formCompiled.json.report.actions.length} actions), form secret absent, PNG render ok.`,
 );
+
+// Exercise the actual inline worker against the same build, including the
+// transfer limits and status mapping that direct ABI calls bypass.
+const vitest = fileURLToPath(new URL('vitest.mjs', import.meta.resolve('vitest/package.json')));
+execFileSync(process.execPath, [vitest, 'run', 'src/lib/embed-worker.test.ts'], {
+  cwd: appRoot,
+  env: { ...process.env, HIGHLITE_VERIFY_WASM_PATH: wasmPath },
+  stdio: 'inherit',
+});
