@@ -683,40 +683,45 @@ fn the_bundle_command_uses_the_parakeet_backend() {
     )
     .expect("write manifest");
 
-    // Parakeet goes through ffmpeg, so give it a decodable file even though the
-    // fake CLI ignores the audio contents.
-    let samples: u32 = 1_600;
-    let mut wav = Vec::new();
-    wav.extend(b"RIFF");
-    wav.extend((36 + samples * 2).to_le_bytes());
-    wav.extend(b"WAVEfmt ");
-    wav.extend(16_u32.to_le_bytes());
-    wav.extend(1_u16.to_le_bytes());
-    wav.extend(1_u16.to_le_bytes());
-    wav.extend(16_000_u32.to_le_bytes());
-    wav.extend(32_000_u32.to_le_bytes());
-    wav.extend(2_u16.to_le_bytes());
-    wav.extend(16_u16.to_le_bytes());
-    wav.extend(b"data");
-    wav.extend((samples * 2).to_le_bytes());
-    wav.extend(vec![0_u8; samples as usize * 2]);
-    fs::write(source.path().join("audio.wav"), &wav).expect("write wav");
+    // Exercise the decoder-to-transcriber handoff without a system ffmpeg.
+    fs::write(source.path().join("audio.wav"), b"captured\n").expect("write audio");
+    let ffmpeg = source.path().join("fake-ffmpeg");
+    fs::write(
+        &ffmpeg,
+        r#"#!/bin/sh
+set -eu
+while [ "$1" != -i ]; do shift; done
+read -r audio < "$2"
+[ "$audio" = captured ]
+for output do :; done
+printf 'decoded\n' > "$output"
+"#,
+    )
+    .expect("write ffmpeg");
 
     let parakeet = source.path().join("fake-parakeet-cli");
     fs::write(
         &parakeet,
-        "#!/bin/sh\nprintf '%s' '{\"text\":\"Look here. This is the chart.\",\"words\":[{\"w\":\"Look\",\"start\":0.1,\"end\":0.3,\"conf\":0.99},{\"w\":\"here.\",\"start\":0.3,\"end\":0.6,\"conf\":0.98},{\"w\":\"This\",\"start\":1.5,\"end\":1.7,\"conf\":0.97},{\"w\":\"chart.\",\"start\":1.7,\"end\":2.2,\"conf\":0.99}]}'\n",
+        r#"#!/bin/sh
+set -eu
+while [ "$1" != --input ]; do shift; done
+read -r audio < "$2"
+[ "$audio" = decoded ]
+printf '%s' '{"text":"Look here. This is the chart.","words":[{"w":"Look","start":0.1,"end":0.3,"conf":0.99},{"w":"here.","start":0.3,"end":0.6,"conf":0.98},{"w":"This","start":1.5,"end":1.7,"conf":0.97},{"w":"chart.","start":1.7,"end":2.2,"conf":0.99}]}'
+"#,
     )
     .expect("write parakeet");
-    let mut permissions = fs::metadata(&parakeet).expect("metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&parakeet, permissions).expect("chmod");
+    for executable in [&ffmpeg, &parakeet] {
+        fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
 
     let model = source.path().join("parakeet.gguf");
     fs::write(&model, b"fake gguf").expect("write model");
 
     let binary = env!("CARGO_BIN_EXE_highlite-compiler");
     let result = Command::new(binary)
+        .env("PATH", source.path())
+        .env("HIGHLITE_FFMPEG", &ffmpeg)
         .arg("bundle")
         .arg(source.path())
         .arg("--out")

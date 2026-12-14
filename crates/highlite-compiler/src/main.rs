@@ -296,9 +296,9 @@ fn transcriber_for(args: &BundleArgs) -> Result<Box<dyn Transcriber>, Box<dyn Er
             args.language.as_deref(),
         )
         .ok_or(
-            "Parakeet was selected, but parakeet-cli or a Parakeet GGUF is missing. \
-             Pass --parakeet <parakeet-cli> and --parakeet-model <model.gguf>, set \
-             HIGHLITE_PARAKEET_BIN / HIGHLITE_PARAKEET_MODEL, or use --transcribe whisper.",
+            "Parakeet requires parakeet-cli (--parakeet or HIGHLITE_PARAKEET_BIN), \
+             a GGUF model (--parakeet-model or HIGHLITE_PARAKEET_MODEL), and ffmpeg \
+             (on PATH or set HIGHLITE_FFMPEG).",
         )?;
         eprintln!(
             "Transcribing with parakeet-cli ({}).",
