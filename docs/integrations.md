@@ -49,21 +49,17 @@ workspace can have multiple custom MCP connections.
   returned, logged, or sent to the browser.
 - Convex remains the only egress point. The browser never contacts the MCP server directly, and
   each test or tool call is made server-side by Convex.
-- Tool permissions use three presets:
+- Tool permissions offer two choices:
   - **Read-only** exposes only tools whose MCP annotations set `readOnlyHint: true`.
-  - **Read and write** exposes read-only tools and non-destructive write tools.
-  - **Admin** also exposes tools marked `destructiveHint: true`. Admin can update, transition,
-    or delete existing resources, so grant it only to a server you trust with that access.
+  - **Full access** also exposes write and destructive tools. It does not change what the supplied
+    credential can access, nor does it allow generated automations to write through this connection.
+  - Existing non-destructive write settings stay in effect until an admin explicitly chooses a
+    new permission. They are never upgraded to Full access automatically.
 - Unannotated tools are treated as writes. A server that does not publish MCP annotations will
-  therefore expose no tools in Read-only and its non-destructive tools in Read and write.
+  therefore expose no tools in Read-only and has no eligible read tools for generated automations.
 - MCP annotations are server-provided hints, not a security boundary. A compromised or
-  misconfigured server can mislabel a destructive tool as read-only. Use Read-only or Write only
-  for servers you trust, and prefer the operator catalog when a deployment must restrict tools
-  and hosts.
-- **Change limit** is configured per connection: 1, 3, 5, or 10 successful writes per automation
-  run. Read tools do not consume the limit. Total tool calls per run remain bounded at 10.
-- An uncertain write is never retried. The model cannot continue past a write whose outcome is
-  unknown.
+  misconfigured server can mislabel a destructive tool as read-only. Only connect trusted servers,
+  and prefer the operator catalog when a deployment must restrict tools and hosts.
 
 An admin-supplied server is trusted at workspace level. This POC does not review the server,
 its advertised tools, or where its hostname resolves, and it does not restrict egress to a
@@ -71,9 +67,9 @@ reviewed host list. Treat the token as least-privilege and the server as an admi
 dependency. Hardening and allowlisting are a later decision. Do not claim SSRF-proof behavior
 or reviewed-tool guarantees for these connections.
 
-The optional operator catalog keeps its deployment-pinned tool modes and still permits at most
-one write per run. The permission presets and change limit apply to workspace-added MCP
-connections.
+Workspace-added MCP connections have no configurable change limit. Generated automations still
+only use them for reads. The optional operator catalog keeps its deployment-pinned tool modes
+and permits at most one write per connection per run; an uncertain write is never retried.
 
 ### OAuth client credentials
 
@@ -253,14 +249,34 @@ Open **Integrations** from the profile menu in the portal header as an owner or 
    or select an operator catalog entry.
 2. Fill in the provider's settings and credential fields.
 3. Save. The credential is encrypted before the connection row is written.
-4. Select **Test connection**. This makes a read-only probe; for MCP it checks the configured
-   endpoint and counts its tools without invoking one.
+4. Select **Test**. This makes a read-only probe; for MCP it checks the configured
+   endpoint and counts tools allowed by the connection settings without invoking one.
 5. Use **Rotate key** to replace the credential, **Edit** for non-secret settings, or
    **Remove** to delete the connection and its ciphertext.
 
 Members do not see the page, the provider list, or any connection data. Direct-link access
 renders an access-denied state, and every backend function rechecks the live Better Auth
 membership.
+
+### Test Linear, Jira Cloud, and GitHub
+
+Choose **Custom MCP server** for each of these hosted endpoints:
+
+| Provider                                                                                                                           | MCP server URL                        | Bearer credential                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Linear](https://linear.app/docs/mcp)                                                                                              | `https://mcp.linear.app/mcp/readonly` | Linear API key with **Read** access. Use `https://mcp.linear.app/mcp` if you need a write-capable endpoint.                                                                                                |
+| [Jira Cloud (Atlassian Rovo MCP)](https://developer.atlassian.com/cloud/rovo-mcp/guides/configuring-authentication-via-api-token/) | `https://mcp.atlassian.com/v2/mcp`    | Atlassian service-account API key. An Atlassian admin must enable API-token authentication and grant the required Jira read scopes. Personal Atlassian tokens use Basic auth and do not work in this form. |
+| [GitHub](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)                                              | `https://api.githubcopilot.com/mcp/`  | GitHub personal access token with read permissions for a test repository. Keep the trailing slash.                                                                                                         |
+
+Interactive OAuth sign-in is not currently supported. The separate **OAuth MCP server** form is
+for server-to-server client credentials, not browser consent.
+
+For a first connection test, use **Read-only** and a short-lived, least-privilege credential
+for a test project or repository. Enter the credential in the Integrations form, not in the URL.
+**Test** verifies the MCP handshake and lists tools; it does not run a tool or send recording
+data. To check that an automation can use the connection, select it and generate a draft without
+enabling it. A successful handshake alone does not guarantee that the server marks any tools
+as read-only.
 
 ### Legacy Jira Cloud connections
 

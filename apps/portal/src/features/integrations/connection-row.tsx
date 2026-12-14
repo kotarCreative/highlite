@@ -95,16 +95,23 @@ export function ConnectionRow({
 
   const isMcp = provider.capabilities.includes('tools.mcp');
   const state = STATE_COPY[connection.state];
-  const configEntries = Object.entries(connection.config).filter(([, value]) => value.length > 0);
   const details = [
     provider.allowCustomLabel === false ? null : provider.name,
-    ...configEntries.map(([key, value]) => {
-      const field = provider.configFields.find((item) => item.key === key);
+    ...provider.configFields.map((field) => {
+      const legacyPermission =
+        field.key === 'permission' && connection.config.allowWrites === 'true'
+          ? 'write'
+          : undefined;
+      const value =
+        connection.config[field.key] ??
+        legacyPermission ??
+        (field.key === 'permission' ? field.defaultValue : undefined);
+      if (!value) return null;
       const display =
-        field?.kind === 'select'
-          ? (field.options.find((option) => option.value === value)?.label ?? value)
-          : value;
-      return `${field?.label ?? key}: ${display}`;
+        field.key === 'permission' && value === 'write'
+          ? 'Non-destructive writes (legacy)'
+          : (field.options.find((option) => option.value === value)?.label ?? value);
+      return `${field.label}: ${display}`;
     }),
   ]
     .filter(Boolean)

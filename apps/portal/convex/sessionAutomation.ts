@@ -157,16 +157,14 @@ async function resolvePlanConnections(
     if (!tool) return null;
     if (step.mode === 'read' && tool.mode !== 'read') return null;
     if (step.mode === 'write' && tool.mode !== 'automatic') return null;
-    if (step.mode === 'write' && (target.maxWrites ?? 0) < 1) return null;
   }
   return { model: model ?? null, tools: [...byConnection.values()] };
 }
 
-/**
- * Reject a plan that asks one connection for more successful writes than its
- * existing per-connection policy permits. Runtime tracking still enforces the
- * same limit atomically; this is the clear pre-dispatch error.
- */
+// Separate from workspace connection settings: only reviewed catalog writes are eligible.
+const CATALOG_WRITES_PER_CONNECTION_PER_RUN = 1;
+
+/** Report the reviewed catalog limit before dispatch; the broker also checks it atomically. */
 async function planWriteBudgetIssue(
   ctx: Parameters<typeof automationConnectionFor>[0],
   workspaceId: Id<'workspaces'>,
@@ -186,8 +184,8 @@ async function planWriteBudgetIssue(
     if (!target || target.tools === null) {
       return 'Custom MCP connections cannot be used for write steps.';
     }
-    if (count > target.maxWrites) {
-      return `This plan needs ${count} writes on ${connection.label}, but that connection permits ${target.maxWrites}.`;
+    if (count > CATALOG_WRITES_PER_CONNECTION_PER_RUN) {
+      return `This plan needs ${count} writes on ${connection.label}, but that connection permits ${CATALOG_WRITES_PER_CONNECTION_PER_RUN}.`;
     }
   }
   return null;
@@ -1242,11 +1240,11 @@ export const brokerClaim = internalMutation({
     if (!tool) return null;
     if (mode === 'write') {
       const target = mcpTargetFor(tool.connection.providerId, tool.connection.config);
-      if (!target || target.tools === null || target.maxWrites < 1) return null;
+      if (!target || target.tools === null) return null;
       if (run.claimedWriteNodes?.includes(name)) return null;
       const written =
         run.writeCounts?.find((entry) => entry.connectionId === tool.connectionId)?.count ?? 0;
-      if (written >= target.maxWrites) return null;
+      if (written >= CATALOG_WRITES_PER_CONNECTION_PER_RUN) return null;
     }
     await ctx.db.patch('sessionAutomationRuns', runId, {
       toolCalls: run.toolCalls + 1,

@@ -346,14 +346,14 @@ connection for execution.
   OAuth token and refreshes an expired token. The optional `HIGHLITE_MCP_SERVERS` catalog pins reviewed endpoints and tool
   modes and remains the path for restricting egress to reviewed hosts. All paths route every
   call through Convex, reject redirects, refuse private and loopback hosts, default to read-only
-  tools, and never retry after an uncertain write. A workspace custom connection chooses
-  **Read-only**, **Read and write**, or **Admin**; Read-only exposes only tools whose MCP
-  annotations set `readOnlyHint`, Write hides tools marked `destructiveHint`, and Admin exposes
-  both. Each custom connection also sets a per-run change limit of 1, 3, 5, or 10 successful
-  writes, with total tool calls capped at 10. The operator catalog keeps its deployment-pinned
-  tool modes and one write per run. MCP annotations are server-provided hints, not a security
-  boundary; a compromised server can mislabel a destructive tool, so use Write or Admin only for
-  trusted servers. Do not claim SSRF-proof behavior or reviewed-tool guarantees for an
+  tools, and never retry after an uncertain write. A workspace-added connection chooses
+  **Read-only** (tools with `readOnlyHint`) or **Full access** (including destructive tools),
+  with no configurable change limit. Existing non-destructive write permissions stay in effect
+  until the admin explicitly chooses a new permission. Generated automations still only use reads
+  on workspace-added connections. The operator catalog keeps its deployment-pinned tool modes
+  and one write per connection per run. MCP annotations are server-provided hints, not a security
+  boundary; a compromised server can mislabel a destructive tool, so only connect trusted
+  servers. Do not claim SSRF-proof behavior or reviewed-tool guarantees for an
   admin-supplied server; hardening and allowlisting are a later decision. The native Jira
   integration is legacy, and relay recipes remain separate. The transport is the official
   `@modelcontextprotocol/client` package, wrapped by `convex/integrations/mcp.ts` so the endpoint,

@@ -662,10 +662,10 @@ The graph is forward-only and every step must be reachable from the start. A dat
 guaranteed on every path to the step that uses it. Graph size and run budgets are separate: up to
 64 steps, but at most **20 shared broker calls** (MCP + judgment), **8 judgments**, and **10 write
 steps** per run. Exceeding a shared budget is rejected with a clear error rather than silently
-truncating or executing an oversized plan. Per-connection write policy still applies, and each
-write step is granted once atomically; an uncertain write is never retried. Plans execute in one
-sandbox; there is no checkpointing or multi-worker segmentation, so a slow run can still hit the
-single-worker timeout and end without a retry.
+truncating or executing an oversized plan. The operator catalog still caps writes at one per
+connection per run, and each write step is granted once atomically; an uncertain write is never
+retried. Plans execute in one sandbox; there is no checkpointing or multi-worker segmentation, so
+a slow run can still hit the single-worker timeout and end without a retry.
 
 If no runtime judgment model is selected, the plan is deterministic and makes **no model call at
 runtime**, even with multiple reads and branches. The authoring model is used only for Generate,
@@ -1240,13 +1240,17 @@ and security model.
   the live Better Auth organization, and never fetched by `_id` alone.
 - Connection tests are read-only and never send capture content. Model tests use fixed provider
   API paths on approved hosts. An MCP test checks that the configured endpoint answers and counts
-  its advertised tools without listing names or invoking a tool.
+  tools allowed by the connection settings without listing names or invoking a tool.
 - OpenAI and Anthropic each have a **Default model** dropdown with bundled suggestions. The list
   does not verify access for your API key; choose **Enter a custom model ID** for a model not shown.
   **Use provider default** keeps the same default as leaving the setting blank.
 - To add an MCP server, choose **Custom MCP server**, enter the public HTTPS URL, choose
-  **Read-only** or **Allow one change per run**, and save a bearer token. Convex is the only
-  egress point; redirects, plain HTTP, and private or loopback hosts are rejected.
+  **Read-only** (default) or **Full access**, and save a bearer token. There is no configurable
+  change limit. Full access includes destructive tools advertised by the server but does not
+  enable writes in generated automations. Convex is the only egress point; redirects, plain
+  HTTP, and private or loopback hosts are rejected.
+- For hosted endpoints and credential requirements, see
+  [Test Linear, Jira Cloud, and GitHub](../../docs/integrations.md#test-linear-jira-cloud-and-github).
 - An admin-added MCP server is trusted at workspace level. This POC does not review the server
   or its advertised tools and does not restrict egress to reviewed hosts; hardening and
   allowlisting are a later decision.

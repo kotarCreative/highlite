@@ -16,7 +16,7 @@ Code Mode contains the script; the existing Convex broker authorizes its effects
 
 Only eligible new portal recordings that finish processing successfully trigger each enabled automation, once per capture and automation. Preserve existing disclosure, evidence minimization, pause, retention, and workspace-wide fan-out/rate limits. Keep recording text, tool inputs/outputs, and model responses out of workflow storage and logs.
 
-Plans can chain multiple reads, judgments, branches, and writes. The current single-sandbox runner supports up to 64 graph steps and budgets each run for up to 20 combined MCP and judgment calls, including at most 8 judgments and 10 writes. Per-connection write limits still apply. Workspace-added bearer-token and OAuth MCP connections can supply eligible reads; writes are limited to create-only tools from the operator-reviewed catalog. Longer runs would require execution across multiple sandboxes; that is not implemented.
+Plans can chain multiple reads, judgments, branches, and writes. The current single-sandbox runner supports up to 64 graph steps and budgets each run for up to 20 combined MCP and judgment calls, including at most 8 judgments and 10 writes. Workspace-added bearer-token and OAuth MCP connections can supply eligible reads; writes are limited to create-only tools from the operator-reviewed catalog, at one write per catalog connection per run. Longer runs would require execution across multiple sandboxes; that is not implemented.
 
 ## Acceptance example
 

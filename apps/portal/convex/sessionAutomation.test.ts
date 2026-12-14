@@ -813,14 +813,14 @@ describe('generic workflow authoring', () => {
     expect(await runsFor(t, workspaceId)).toHaveLength(0);
   });
 
-  test('accepts safe custom reads but rejects custom writes', async () => {
+  test('accepts safe custom reads but rejects custom writes even with Full access', async () => {
     const t = newTest();
     const fixture = await setupConnections(t, 'custom');
     const customRead = await seedConnection(t, {
       workspaceId: fixture.workspaceId,
       orgId: fixture.seed.orgId,
       providerId: MCP_CUSTOM_PROVIDER_ID,
-      config: { url: MCP_URL, permission: 'read', maxWrites: '1' },
+      config: { url: MCP_URL, permission: 'read' },
       secret: { token: MCP_TOKEN },
     });
     const readDraft = {
@@ -857,7 +857,7 @@ describe('generic workflow authoring', () => {
       workspaceId: fixture.workspaceId,
       orgId: fixture.seed.orgId,
       providerId: MCP_CUSTOM_PROVIDER_ID,
-      config: { url: MCP_URL, permission: 'write', maxWrites: '1' },
+      config: { url: MCP_URL, permission: 'admin' },
       secret: { token: MCP_TOKEN },
     });
     const writeDraft = {
@@ -891,6 +891,58 @@ describe('generic workflow authoring', () => {
       }),
     ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
   });
+
+  test.each([
+    [{ url: MCP_URL, permission: 'read', maxWrites: '5' }, ['custom', MCP_URL, 'read', 5]],
+    [{ url: MCP_URL, permission: 'write', maxWrites: '10' }, ['custom', MCP_URL, 'write', 10]],
+    [{ url: MCP_URL, permission: 'admin', maxWrites: '7' }, ['custom', MCP_URL, 'admin', 1]],
+    [{ url: MCP_URL, permission: 'read' }, ['custom', MCP_URL, 'read', 1]],
+  ])(
+    'retains the historical custom pin slot for compatibility scope (%s)',
+    async (config, expectedScope) => {
+      const t = newTest();
+      const fixture = await setupConnections(t, 'custom-pin');
+      const customId = await seedConnection(t, {
+        workspaceId: fixture.workspaceId,
+        orgId: fixture.seed.orgId,
+        providerId: MCP_CUSTOM_PROVIDER_ID,
+        config: config as Record<string, string>,
+        secret: { token: MCP_TOKEN },
+      });
+      const built = buildWorkflowPlan({
+        instruction: PROMPT,
+        modelConnectionId: fixture.modelId,
+        read: {
+          connectionId: customId,
+          toolName: 'lookup',
+          arguments: [{ name: 'query', source: { kind: 'input' } }],
+        },
+        write: null,
+      });
+      if (!built.ok) throw new Error(built.message);
+      await fixture.caller.mutation(api.sessionAutomation.save, {
+        expectedOrgId: fixture.seed.orgId,
+        revision: 0,
+        plan: built.value,
+      });
+      const overview = await fixture.caller.query(api.sessionAutomation.overview, {
+        expectedOrgId: fixture.seed.orgId,
+      });
+      await fixture.caller.mutation(api.sessionAutomation.enable, {
+        expectedOrgId: fixture.seed.orgId,
+        revision: 1,
+        expectedActiveRevision: null,
+        approvalToken: overview!.planPreview!.approvalToken,
+      });
+      const activation = await t.run(async (ctx) =>
+        ctx.db
+          .query('sessionAutomationActivations')
+          .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+          .unique(),
+      );
+      expect(activation?.planConnections?.[0]?.pin.scope).toBe(JSON.stringify(expectedScope));
+    },
+  );
 });
 
 describe('generic workflow dispatch and broker', () => {

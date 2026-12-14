@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   MCP_CUSTOM_PROVIDER_ID,
   MCP_LIMITS,
+  MCP_OAUTH_PROVIDER_ID,
   MCP_SERVERS_ENV,
   getMcpServer,
   listMcpServers,
@@ -667,21 +668,34 @@ describe('workspace-supplied MCP endpoint', () => {
     expect(header(callInit, 'authorization')).toBe(`Bearer ${TOKEN}`);
   });
 
-  test('write hides destructive tools and admin exposes them', async () => {
-    const write = await openMcpForAutomation({
+  test('legacy stored write and allowWrites hide destructive tools while Full access exposes them', async () => {
+    const expectedWriteTools = [
+      { name: 'lookup', mode: 'read' },
+      { name: 'create_note', mode: 'write' },
+    ];
+    const legacyWrite = await openMcpForAutomation({
       providerId: MCP_CUSTOM_PROVIDER_ID,
       config: { url: CUSTOM_URL, permission: 'write', maxWrites: '3' },
       secrets: { token: TOKEN },
       fetch: happyTransport(),
     });
-    expect(write?.tools.map(({ name, mode }) => ({ name, mode }))).toEqual([
-      { name: 'lookup', mode: 'read' },
-      { name: 'create_note', mode: 'write' },
-    ]);
+    expect(legacyWrite?.tools.map(({ name, mode }) => ({ name, mode }))).toEqual(
+      expectedWriteTools,
+    );
+
+    const legacyAllowWrites = await openMcpForAutomation({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL, allowWrites: 'true' },
+      secrets: { token: TOKEN },
+      fetch: happyTransport(),
+    });
+    expect(legacyAllowWrites?.tools.map(({ name, mode }) => ({ name, mode }))).toEqual(
+      expectedWriteTools,
+    );
 
     const admin = await openMcpForAutomation({
       providerId: MCP_CUSTOM_PROVIDER_ID,
-      config: { url: CUSTOM_URL, permission: 'admin', maxWrites: '10' },
+      config: { url: CUSTOM_URL, permission: 'admin' },
       secrets: { token: TOKEN },
       fetch: happyTransport(),
     });
@@ -692,12 +706,11 @@ describe('workspace-supplied MCP endpoint', () => {
     ]);
   });
 
-  test('resolves only the exact custom id through mcpTargetFor', () => {
+  test('resolves workspace MCP targets without a change limit', () => {
     expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, { url: CUSTOM_URL })).toEqual({
       url: CUSTOM_URL,
       tools: null,
       permission: 'read',
-      maxWrites: 1,
     });
     expect(
       mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, {
@@ -709,13 +722,27 @@ describe('workspace-supplied MCP endpoint', () => {
       url: CUSTOM_URL,
       tools: null,
       permission: 'admin',
-      maxWrites: 5,
+    });
+    expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, { url: CUSTOM_URL, permission: 'write' })).toEqual({
+      url: CUSTOM_URL,
+      tools: null,
+      permission: 'write',
     });
     expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, { url: CUSTOM_URL, allowWrites: 'true' })).toEqual({
       url: CUSTOM_URL,
       tools: null,
       permission: 'write',
-      maxWrites: 1,
+    });
+    expect(
+      mcpTargetFor(MCP_OAUTH_PROVIDER_ID, {
+        url: CUSTOM_URL,
+        permission: 'admin',
+        maxWrites: '10',
+      }),
+    ).toEqual({
+      url: CUSTOM_URL,
+      tools: null,
+      permission: 'admin',
     });
     expect(mcpTargetFor(MCP_CUSTOM_PROVIDER_ID, {})).toBeNull();
     expect(mcpTargetFor('mcp_missing', {})).toBeNull();

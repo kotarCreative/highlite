@@ -44,9 +44,9 @@ safe custom reads:
 
 A plan with no judgment step is deterministic and makes no model call at runtime. Convex
 independently revalidates the live connection, plan step, argument key/type shape, and write budget
-on every broker call. Each write node is claimed once atomically in addition to the per-connection
-write limit. Workspace-added/custom MCP writes are rejected for generated plans rather than
-guessed.
+on every broker call. Each write node is claimed once atomically, and each reviewed catalog
+connection permits one write per run. Workspace-added MCP writes are rejected for generated plans
+rather than guessed.
 
 The graph may have up to 64 reachable steps, but the shared per-run budget is 20 MCP/judgment
 broker calls, 8 judgments, and 10 write steps. These are execution budgets, not per-step-type

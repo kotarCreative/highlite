@@ -102,7 +102,6 @@ export type McpConnectionTarget = {
   url: string;
   tools: readonly McpServerTool[] | null;
   permission: McpPermission;
-  maxWrites: number;
   /** Operator-pinned reviewed issue-create binding; catalog servers only. */
   issueAction?: McpIssueAction;
 };
@@ -155,14 +154,6 @@ export const MCP_LIMITS = {
    */
   sseEvents: 64,
 } as const;
-
-/** Workspace-supplied MCP permission presets. */
-export const MCP_PERMISSIONS: readonly McpPermission[] = ['read', 'write', 'admin'];
-
-/** Allowed per-run change limits for Write and Admin connections. */
-export const MCP_WRITE_LIMITS: readonly number[] = [1, 3, 5, 10];
-
-export const MCP_DEFAULT_WRITE_LIMIT = 1;
 
 const SERVER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -395,7 +386,7 @@ export function getMcpServer(providerId: string): McpServer | null {
  * Resolve a provider id to its live connection target.
  *
  * The workspace-supplied `mcp_custom` provider reuses the exact operator
- * endpoint rules, with its own URL, permission preset, and change limit. Every
+ * endpoint rules, with its own URL and permission preset. Every
  * other id is an operator-reviewed catalog entry with pinned tool modes.
  */
 export function mcpTargetFor(
@@ -408,7 +399,6 @@ export function mcpTargetFor(
       url: server.url,
       tools: server.tools,
       permission: 'admin',
-      maxWrites: 1,
       ...(server.issueAction ? { issueAction: server.issueAction } : {}),
     };
   if (providerId !== MCP_CUSTOM_PROVIDER_ID && providerId !== MCP_OAUTH_PROVIDER_ID) return null;
@@ -419,7 +409,6 @@ export function mcpTargetFor(
     url,
     tools: null,
     permission,
-    maxWrites: normalizeMcpWriteLimit(config.maxWrites),
   };
 }
 
@@ -430,11 +419,6 @@ export function normalizeMcpPermission(
 ): McpPermission {
   if (value === 'read' || value === 'write' || value === 'admin') return value;
   return legacyAllowWrites === 'true' ? 'write' : 'read';
-}
-
-export function normalizeMcpWriteLimit(value: string | undefined): number {
-  const parsed = Number.parseInt(value ?? '', 10);
-  return MCP_WRITE_LIMITS.includes(parsed) ? parsed : MCP_DEFAULT_WRITE_LIMIT;
 }
 
 /** Whether one discovered tool access level is permitted by the preset. */
@@ -808,7 +792,6 @@ async function openSession(input: {
     if (liveTarget.tools === null) {
       if (
         liveTarget.permission !== server.permission ||
-        liveTarget.maxWrites !== server.maxWrites ||
         !mcpPermissionAllows(liveTarget.permission, openedTool.mode)
       ) {
         return { ok: false, uncertain: false };

@@ -270,7 +270,7 @@ describe('reviewed MCP provider', () => {
 describe('custom MCP provider', () => {
   const CUSTOM_URL = 'https://mcp.example.test/custom';
 
-  test('is always available with an admin-supplied URL and write preference', () => {
+  test('is always available with an admin-supplied URL and permission preference', () => {
     const provider = getIntegrationProvider('mcp_custom');
     expect(provider).not.toBeNull();
     expect(provider).toMatchObject({
@@ -308,25 +308,12 @@ describe('custom MCP provider', () => {
           defaultValue: 'read',
           options: [
             { value: 'read', label: 'Read-only' },
-            { value: 'write', label: 'Read and write' },
-            { value: 'admin', label: 'Admin · allows destructive tools' },
-          ],
-        },
-        {
-          key: 'maxWrites',
-          label: 'Change limit',
-          kind: 'select',
-          required: false,
-          defaultValue: '1',
-          options: [
-            { value: '1', label: '1 change' },
-            { value: '3', label: '3 changes' },
-            { value: '5', label: '5 changes' },
-            { value: '10', label: '10 changes' },
+            { value: 'admin', label: 'Full access' },
           ],
         },
       ],
     });
+    expect(provider!.configFields.map((field) => field.key)).toEqual(['url', 'permission']);
     expect(listIntegrationProviders().map((entry) => entry.id)).toContain('mcp_custom');
   });
 
@@ -335,7 +322,7 @@ describe('custom MCP provider', () => {
     const fetchMock = mcpDiscoveryFetch();
 
     const result = await provider.testConnection({
-      config: { url: CUSTOM_URL, permission: 'admin', maxWrites: '1' },
+      config: { url: CUSTOM_URL, permission: 'admin' },
       secrets: { token: SECRET },
       fetch: fetchMock,
     });
@@ -411,11 +398,61 @@ describe('OAuth MCP provider', () => {
         { key: 'clientAuthMethod', defaultValue: 'basic' },
         { key: 'scope' },
         { key: 'resource' },
-        { key: 'permission', defaultValue: 'read' },
-        { key: 'maxWrites', defaultValue: '1' },
+        {
+          key: 'permission',
+          defaultValue: 'read',
+          options: [
+            { value: 'read', label: 'Read-only' },
+            { value: 'admin', label: 'Full access' },
+          ],
+        },
       ],
     });
+    expect(provider!.configFields.map((field) => field.key)).toEqual([
+      'url',
+      'tokenUrl',
+      'clientId',
+      'clientAuthMethod',
+      'scope',
+      'resource',
+      'permission',
+    ]);
   });
+
+  test.each(['mcp_custom', 'mcp_oauth'] as const)(
+    '%s defaults to Read-only, accepts Full access, and rejects removed write options',
+    (id) => {
+      const provider = getIntegrationProvider(id)!;
+      const base =
+        id === 'mcp_custom'
+          ? { url: 'https://mcp.example.test/custom' }
+          : {
+              url: 'https://mcp.example.test/oauth',
+              tokenUrl: 'https://auth.example.test/oauth/token',
+              clientId: 'highlite-client',
+              clientAuthMethod: 'basic',
+            };
+
+      expect(normalizeProviderConfig(provider, base)).toEqual({
+        ok: true,
+        value: { ...base, permission: 'read' },
+      });
+      expect(normalizeProviderConfig(provider, { ...base, permission: 'admin' })).toEqual({
+        ok: true,
+        value: { ...base, permission: 'admin' },
+      });
+      expect(normalizeProviderConfig(provider, { ...base, permission: 'write' })).toMatchObject({
+        ok: false,
+        code: 'invalid_config',
+      });
+      for (const removed of [{ maxWrites: '1' }, { maxWrites: '5' }, { allowWrites: 'true' }]) {
+        expect(normalizeProviderConfig(provider, { ...base, ...removed })).toMatchObject({
+          ok: false,
+          code: 'invalid_config',
+        });
+      }
+    },
+  );
 
   test('mints a token before discovery and sends it to the MCP endpoint', async () => {
     const provider = getIntegrationProvider('mcp_oauth')!;
@@ -440,7 +477,6 @@ describe('OAuth MCP provider', () => {
         scope: 'mcp:tools',
         resource: MCP_URL,
         permission: 'admin',
-        maxWrites: '1',
       },
       secrets: { clientSecret: 'oauth-client-secret' },
       fetch: fetchMock,

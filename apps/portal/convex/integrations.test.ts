@@ -779,7 +779,8 @@ describe('integration framework', () => {
     const org = { expectedOrgId: admin.orgId };
 
     const before = await caller.query(api.integrations.overview, org);
-    expect(before?.providers.find((entry) => entry.id === 'mcp_custom')).toMatchObject({
+    const customProvider = before?.providers.find((entry) => entry.id === 'mcp_custom');
+    expect(customProvider).toMatchObject({
       name: 'Custom MCP server',
       category: 'tools',
       allowCustomLabel: true,
@@ -794,22 +795,12 @@ describe('integration framework', () => {
           defaultValue: 'read',
           options: [
             { value: 'read', label: 'Read-only' },
-            { value: 'write', label: 'Read and write' },
-            { value: 'admin', label: 'Admin · allows destructive tools' },
-          ],
-        },
-        {
-          key: 'maxWrites',
-          defaultValue: '1',
-          options: [
-            { value: '1', label: '1 change' },
-            { value: '3', label: '3 changes' },
-            { value: '5', label: '5 changes' },
-            { value: '10', label: '10 changes' },
+            { value: 'admin', label: 'Full access' },
           ],
         },
       ],
     });
+    expect(customProvider?.configFields.map((field) => field.key)).toEqual(['url', 'permission']);
 
     for (const config of [
       {},
@@ -817,6 +808,10 @@ describe('integration framework', () => {
       { url: 'https://127.0.0.1/mcp' },
       { url: 'https://mcp.example.test/mcp?debug=1' },
       { url: 'https://user:pass@mcp.example.test/mcp' },
+      { url: 'https://custom.example.test/mcp', permission: 'write' },
+      { url: 'https://custom.example.test/mcp', maxWrites: '1' },
+      { url: 'https://custom.example.test/mcp', maxWrites: '5' },
+      { url: 'https://custom.example.test/mcp', allowWrites: 'true' },
     ] as Record<string, string>[]) {
       expect(
         await errorCode(
@@ -844,10 +839,13 @@ describe('integration framework', () => {
       config: {
         url: 'https://custom.example.test/mcp',
         permission: 'read',
-        maxWrites: '1',
       },
       state: 'unverified',
       hasSecret: true,
+    });
+    expect(connection.config).toEqual({
+      url: 'https://custom.example.test/mcp',
+      permission: 'read',
     });
     expect(JSON.stringify(connection)).not.toContain(MCP_TOKEN);
 
@@ -867,34 +865,88 @@ describe('integration framework', () => {
     ]);
     expect(mcpMethods(fetchMock)).not.toContain('tools/call');
 
-    expect(
-      await errorCode(
-        caller.mutation(api.integrations.update, {
-          id: connection._id,
-          ...org,
-          label: 'My MCP',
-          config: { url: 'https://10.0.0.8/mcp' },
-        }),
-      ),
-    ).toBe('invalid_config');
+    for (const config of [
+      { url: 'https://10.0.0.8/mcp' },
+      { url: 'https://custom.example.test/mcp', permission: 'write' },
+      { url: 'https://custom.example.test/mcp', maxWrites: '5' },
+    ] as Record<string, string>[]) {
+      expect(
+        await errorCode(
+          caller.mutation(api.integrations.update, {
+            id: connection._id,
+            ...org,
+            label: 'My MCP',
+            config,
+          }),
+        ),
+      ).toBe('invalid_config');
+    }
 
     const updated = await caller.mutation(api.integrations.update, {
       id: connection._id,
       ...org,
-      label: 'Writes',
+      label: 'Full access',
       config: {
         url: 'https://custom.example.test/mcp',
         permission: 'admin',
-        maxWrites: '5',
       },
     });
     expect(updated.config).toEqual({
       url: 'https://custom.example.test/mcp',
       permission: 'admin',
-      maxWrites: '5',
     });
     expect(updated.state).toBe('unverified');
     expect(JSON.stringify([connection, result, updated])).not.toContain(MCP_TOKEN);
+  });
+
+  test('saves OAuth MCP permissions with the same read default and Full access option', async () => {
+    process.env[INTEGRATION_SECRET_KEY_ENV] = testKey();
+    const t = newTest();
+    const admin = await seedTenant(t, { slug: 'admin', role: 'admin' });
+    const caller = identityFor(t, admin);
+    const org = { expectedOrgId: admin.orgId };
+    const baseConfig = {
+      url: 'https://oauth.example.test/mcp',
+      tokenUrl: 'https://auth.example.test/oauth/token',
+      clientId: 'highlite-client',
+      clientAuthMethod: 'basic',
+    };
+
+    for (const config of [
+      { ...baseConfig, permission: 'write' },
+      { ...baseConfig, maxWrites: '1' },
+      { ...baseConfig, maxWrites: '10' },
+    ]) {
+      expect(
+        await errorCode(
+          caller.action(api.integrations.connect, {
+            ...org,
+            providerId: 'mcp_oauth',
+            label: 'OAuth MCP',
+            config,
+            secret: { clientSecret: 'oauth-client-secret' },
+          }),
+        ),
+      ).toBe('invalid_config');
+    }
+
+    const defaulted = await caller.action(api.integrations.connect, {
+      ...org,
+      providerId: 'mcp_oauth',
+      label: 'OAuth MCP default',
+      config: baseConfig,
+      secret: { clientSecret: 'oauth-client-secret' },
+    });
+    expect(defaulted.config).toEqual({ ...baseConfig, permission: 'read' });
+
+    const fullAccess = await caller.action(api.integrations.connect, {
+      ...org,
+      providerId: 'mcp_oauth',
+      label: 'OAuth MCP full',
+      config: { ...baseConfig, permission: 'admin' },
+      secret: { clientSecret: 'oauth-client-secret' },
+    });
+    expect(fullAccess.config).toEqual({ ...baseConfig, permission: 'admin' });
   });
 
   test('allows multiple custom MCP servers and lists every one', async () => {
@@ -915,7 +967,7 @@ describe('integration framework', () => {
       ...org,
       providerId: 'mcp_custom',
       label: 'Search MCP',
-      config: { url: 'https://search.example.test/mcp', permission: 'write', maxWrites: '3' },
+      config: { url: 'https://search.example.test/mcp', permission: 'admin' },
       secret: { token: MCP_TOKEN },
     });
     expect(first._id).not.toBe(second._id);
@@ -925,6 +977,9 @@ describe('integration framework', () => {
     expect(overview?.connections.map((connection) => connection.label)).toEqual(
       expect.arrayContaining(['Docs MCP', 'Search MCP']),
     );
+    expect(
+      overview?.connections.find((connection) => connection.label === 'Search MCP')?.config,
+    ).toEqual({ url: 'https://search.example.test/mcp', permission: 'admin' });
     const stored = await t.run(async (ctx) => ctx.db.query('integrationSecrets').collect());
     expect(stored).toHaveLength(2);
     expect(JSON.stringify([overview, stored])).not.toContain(MCP_TOKEN);

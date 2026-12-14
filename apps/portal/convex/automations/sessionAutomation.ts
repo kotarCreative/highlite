@@ -196,8 +196,12 @@ function connectionScope(
     return providerId === 'openai' || providerId === 'anthropic' ? providerId : null;
   const target = mcpTargetFor(providerId, config);
   if (!target) return null;
-  if (target.tools === null)
-    return JSON.stringify(['custom', target.url, target.permission, target.maxWrites]);
+  if (target.tools === null) {
+    // Preserve existing approvals. This slot is historical pin data, not a write budget.
+    const oldLimit = Number.parseInt(config.maxWrites ?? '', 10);
+    const legacyPinValue = [1, 3, 5, 10].includes(oldLimit) ? oldLimit : 1;
+    return JSON.stringify(['custom', target.url, target.permission, legacyPinValue]);
+  }
   const tools = target.tools.map(({ name, mode }) => `${mode}:${name}`).sort();
   const issue = target.issueAction
     ? ['issue', target.issueAction.destination, target.issueAction.tool]

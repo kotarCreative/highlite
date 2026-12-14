@@ -37,10 +37,11 @@ function initialConfig(
 ): Record<string, string> {
   const config: Record<string, string> = {};
   for (const field of provider.configFields) {
+    const saved = connection?.config[field.key];
     const legacyPermission =
-      field.key === 'permission' && connection?.config.allowWrites === 'true' ? 'write' : null;
-    config[field.key] =
-      connection?.config[field.key] ?? legacyPermission ?? field.defaultValue ?? '';
+      field.key === 'permission' &&
+      (saved === 'write' || (saved === undefined && connection?.config.allowWrites === 'true'));
+    config[field.key] = legacyPermission ? '' : (saved ?? field.defaultValue ?? '');
   }
   return config;
 }
@@ -199,7 +200,9 @@ export function ConnectionForm({
       nextErrors.label = 'Enter a name for this connection.';
     }
     for (const field of provider.configFields) {
-      if (field.required && !config[field.key]?.trim()) {
+      if (field.key === 'permission' && isMcp && !config[field.key]) {
+        nextErrors[field.key] = 'Choose Read-only or Full access.';
+      } else if (field.required && !config[field.key]?.trim()) {
         nextErrors[field.key] = `${field.label} is required.`;
       }
     }
@@ -276,6 +279,12 @@ export function ConnectionForm({
             disabled={pending}
             onChange={(value) => updateConfig(field.key, value)}
           />
+          {field.key === 'permission' && isEdit && config[field.key] === '' ? (
+            <p className="text-xs text-muted-foreground">
+              This connection currently allows non-destructive writes. Choose a new permission to
+              save changes.
+            </p>
+          ) : null}
           {fieldErrors[field.key] ? (
             <p className="text-xs text-destructive">{fieldErrors[field.key]}</p>
           ) : null}

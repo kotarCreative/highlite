@@ -29,7 +29,6 @@ import type { JiraPreview } from '../automations/workflowOutput';
 import {
   MCP_CUSTOM_PROVIDER_ID,
   MCP_OAUTH_PROVIDER_ID,
-  MCP_WRITE_LIMITS,
   getMcpServer,
   listMcpServers,
   mcpProviderId,
@@ -757,25 +756,12 @@ function mcpPermissionConfigFields(): IntegrationConfigField[] {
       label: 'Tool permissions',
       kind: 'select',
       required: false,
-      help: 'Read-only exposes tools the server marks read-only.',
+      help: 'Read-only shows tools marked read-only. Full access includes destructive tools, but generated automations still only use read tools.',
       defaultValue: 'read',
       options: [
         { value: 'read', label: 'Read-only' },
-        { value: 'write', label: 'Read and write' },
-        { value: 'admin', label: 'Admin · allows destructive tools' },
+        { value: 'admin', label: 'Full access' },
       ],
-    },
-    {
-      key: 'maxWrites',
-      label: 'Change limit',
-      kind: 'select',
-      required: false,
-      help: 'Maximum changes per run for Write or Admin.',
-      defaultValue: '1',
-      options: MCP_WRITE_LIMITS.map((limit) => ({
-        value: String(limit),
-        label: limit === 1 ? '1 change' : `${limit} changes`,
-      })),
     },
   ];
 }
