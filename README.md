@@ -19,6 +19,12 @@ compiler round trip is ephemeral; there is no saved trial session to retrieve la
 
 Requires Node.js 22 or newer, pnpm 12, and a Rust toolchain with Cargo. Install dependencies with `pnpm install`. The `prepare` script configures the local Git hooks.
 
+The [Tests workflow](.github/workflows/tests.yml) runs automatically on pull requests and
+pushes to `main`. Two jobs run in parallel: `pnpm check` for the workspace and
+`pnpm --filter @highlite/portal embed:verify` for the Rust WASM build, fixture comparisons,
+and inline worker tests. New commits cancel outdated runs. Use **Actions → Tests** to inspect
+failures, rerun a failed job, or start a run on a branch.
+
 - `pnpm dev` — build workspace packages and start the demo
 - `pnpm --filter @highlite/portal dev` — run the configuration portal (see [portal setup](apps/portal/README.md))
 - `pnpm check` — formatting, lint, typecheck, tests, and Rust checks
