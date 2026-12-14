@@ -75,6 +75,38 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Read gateway and compiler verification release — 2026-12-14
+
+- **Release:** `579c531` on `main`, including the shared private reader, isolated gateway
+  tests, strict WASM verification, GitHub Actions workflow, and Parakeet test fix. Both
+  [CI jobs](https://github.com/kotarCreative/highlite/actions/runs/49345970328) and the
+  production dry runs passed.
+- **Convex:** deployed `portal 579c531` to `useful-salamander-394`. Schema validation passed;
+  no table, index, or cron changes. Unauthenticated `GET /api/capture-upload/work` returned 401.
+- **Homebox:** after a reboot the processor was inactive and its running tunnel had a new
+  origin. Backed up binaries and private configuration to
+  `~/.local/share/highlite-capture-backups/rollout-20261214T112008/`, replaced only
+  `highlite-compiler` (SHA-256 `03ebad7b55300eec955a902b478d4d1f9862eb35d588de4e52897e51f7ffb219`),
+  and started `highlite-capture-processor-test.service`. A synthetic unauthenticated recording
+  read returned 401 locally and over the existing tunnel. Updated `HIGHLITE_CAPTURE_ARTIFACT_ORIGIN`
+  in Convex and the Worker to match the protected tunnel origin. The Worker origin update
+  created version `98977e84-2927-46dc-ad87-95141a14df34` before the code release.
+- **Landing trial:** started both manual units and committed the new public endpoint in
+  `portal.env.example`. The exact portal origin received 204 on preflight; a wrong origin
+  received 403. The deployed Sessions client references the new endpoint. The separate
+  automation executor trial expired December 13; its two units remain inactive.
+- **Worker:** `be68788c-0fe5-442f-b135-8545a41e3de6` at 100%, message `portal 579c5310d344`.
+  `/` returned 307; `/sessions`, `/sign-in`, `/admin`, and both embed assets returned 200.
+  The JS hash is unchanged. `/embed/compiler-v2.wasm` SHA-256 is
+  `4ba89c6b9650f08420c101c2c85f97cfcff96aaad92318cb4b4af9282fe92b1c`. Anonymous synthetic
+  recording and relay reads returned 403 and 401 respectively, both `no-store`. Signed-in
+  playback, uploads, transcription, and automations were not exercised.
+- **Rollback:** the previous Worker code is `98977e84-2927-46dc-ad87-95141a14df34`; its
+  baked-in landing trial URL has expired. For a rollback retaining the trial, rebuild the
+  previous code with the current public endpoint. Keep the live artifact origin on both
+  readers. If needed, restore the backed-up compiler and restart only the processor, or
+  redeploy the previous Convex functions from `f970ecd`.
+
 ## Architecture hardening release — 2026-12-12
 
 - **Commits:** `5263774`..`f970ecd` (eight). Adds the durable processor claim/lease/retry
