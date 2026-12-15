@@ -53,6 +53,51 @@ const LOOKUP_ALIAS = toolAlias(0, 'lookup');
 const CREATE_ALIAS = toolAlias(0, 'create_note');
 const PROMPT = 'Continue only for a reproducible problem.';
 const RECORDING_CAPTION = 'The user changed a setting and the value reverted.';
+const OFFICIAL_LINEAR_URL = 'https://mcp.linear.app/mcp';
+const LINEAR_ANNOTATION = 'Detailed Linear field guidance. '.repeat(80);
+
+function largeLinearSaveIssueSchema() {
+  return {
+    $comment: LINEAR_ANNOTATION,
+    title: LINEAR_ANNOTATION,
+    description: LINEAR_ANNOTATION,
+    examples: [{ team: 'Engineering', title: 'Bug from recording' }],
+    default: { team: 'Engineering' },
+    type: 'object',
+    properties: {
+      id: { type: 'string', description: LINEAR_ANNOTATION, title: LINEAR_ANNOTATION },
+      team: { type: 'string', description: LINEAR_ANNOTATION },
+      title: { type: 'string', description: LINEAR_ANNOTATION },
+      description: { type: 'string', description: LINEAR_ANNOTATION },
+      priority: {
+        type: 'integer',
+        enum: [0, 1, 2, 3, 4],
+        description: LINEAR_ANNOTATION,
+      },
+      labels: {
+        type: 'array',
+        items: { type: 'string', description: LINEAR_ANNOTATION },
+        description: LINEAR_ANNOTATION,
+      },
+    },
+    required: ['team', 'title'],
+    additionalProperties: false,
+  };
+}
+
+function structuralOversizedSchema() {
+  return {
+    type: 'object',
+    properties: Object.fromEntries(
+      Array.from({ length: 400 }, (_, index) => [
+        `field_${index}`,
+        { type: 'string', pattern: '^[a-z]+$' },
+      ]),
+    ),
+    required: Array.from({ length: 400 }, (_, index) => `field_${index}`),
+    additionalProperties: false,
+  };
+}
 
 function identity(claims: Record<string, unknown>): Partial<UserIdentity> {
   return { issuer: ISSUER, ...claims } as Partial<UserIdentity>;
@@ -691,8 +736,12 @@ describe('generic workflow authoring', () => {
       connectionIds: [linear],
     });
     const provider = calls.find(({ url }) => url === 'https://api.openai.com/v1/chat/completions');
-    expect(provider?.body).toMatchObject({ model: 'gpt-6.2-sol' });
-    expect(JSON.stringify(provider?.body)).not.toContain('save_issue');
+    expect(provider?.body).toMatchObject({
+      model: 'gpt-6.2-sol',
+      response_format: { type: 'json_object' },
+    });
+    expect(JSON.stringify(provider?.body)).toContain('save_issue');
+    expect(JSON.stringify(provider?.body)).not.toContain('read_44');
     expect(JSON.stringify(calls.at(-1)?.body)).toContain('save_issue');
     expect(JSON.stringify(calls.at(-1)?.body)).not.toContain('read_44');
     expect(calls.filter(({ url }) => url === linearUrl).map(({ body }) => body)).toContainEqual(
@@ -702,6 +751,547 @@ describe('generic workflow authoring', () => {
       expect.objectContaining({ connectionId: linear, toolName: 'save_issue', mode: 'write' }),
     );
     expect(JSON.stringify(calls)).not.toContain('tools/call');
+  });
+
+  test('offers a Linear create tool on the first turn for a conditional graph without runtime MCP calls', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'linear-conditional', {
+      defaultModel: 'gpt-6.2-sol',
+    });
+    const judgeModelId = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: 'anthropic',
+      config: { defaultModel: 'claude-test' },
+      secret: { apiKey: 'sk-ant-authoring-test' },
+    });
+    const linearUrl = 'https://mcp.linear.app/mcp';
+    const linear = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: linearUrl, permission: 'admin' },
+      secret: { token: MCP_TOKEN },
+    });
+    const prompt = 'When a recording shows a bug, create a Linear issue for the Engineering team.';
+    const draft = {
+      version: 1,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'judge',
+          instruction: 'Does the recording show a bug?',
+          contextStepId: null,
+          next: 's1',
+        },
+        {
+          id: 's1',
+          type: 'condition',
+          sourceStepId: 's0',
+          path: 'decision',
+          equals: true,
+          trueNext: 's2',
+          falseNext: 's4',
+        },
+        {
+          id: 's2',
+          type: 'mcp',
+          connectionId: linear,
+          toolName: 'save_issue',
+          arguments: [
+            { name: 'team', source: { kind: 'literal', value: 'Engineering' } },
+            { name: 'title', source: { kind: 'input' } },
+            { name: 'description', source: { kind: 'input' } },
+          ],
+          next: 's3',
+        },
+        { id: 's3', type: 'stop', outcome: 'completed', reason: 'Created the Linear issue.' },
+        { id: 's4', type: 'stop', outcome: 'skipped', reason: 'Recording did not show a bug.' },
+      ],
+      reason: 'Create a Linear issue when the recording shows a bug.',
+    };
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      mcpUrl: linearUrl,
+      mcpTools: [
+        ...Array.from({ length: 8 }, (_, index) => ({
+          name: `read_${index}`,
+          description: 'Read a record.',
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            type: 'object',
+            properties: { query: { type: 'string' } },
+            required: ['query'],
+          },
+        })),
+        {
+          name: 'save_issue',
+          description: 'Create or update an issue. Omit id to create.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              team: { type: 'string' },
+              title: { type: 'string' },
+              description: { type: 'string' },
+            },
+            required: ['team', 'title'],
+          },
+        },
+      ],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(draft) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const generated = await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt,
+      modelId: fixture.modelId,
+      connectionIds: [linear],
+      judgeModelId,
+    });
+    const providerCalls = calls.filter(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    expect(providerCalls).toHaveLength(1);
+    expect(providerCalls[0]?.body).toMatchObject({
+      model: 'gpt-6.2-sol',
+      response_format: { type: 'json_object' },
+    });
+    const firstBody = JSON.stringify(providerCalls[0]?.body);
+    expect(firstBody).toContain('save_issue');
+    expect(firstBody).toContain('Create or update an issue');
+    expect(firstBody).not.toContain('read_7');
+    expect(generated.plan.steps).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'judge' }),
+        expect.objectContaining({ type: 'condition' }),
+        expect.objectContaining({
+          type: 'mcp',
+          connectionId: linear,
+          toolName: 'save_issue',
+          mode: 'write',
+        }),
+      ]),
+    );
+    const mcpMethods = calls
+      .filter(({ url }) => url === linearUrl)
+      .map(({ body }) => (body as { method?: string } | undefined)?.method);
+    expect(mcpMethods).toContain('tools/list');
+    expect(mcpMethods).not.toContain('tools/call');
+    expect(calls.some(({ url }) => url === EXECUTOR_URL)).toBe(false);
+
+    await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 0,
+      plan: generated.plan,
+    });
+    const overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(overview?.planPreview?.approvalToken).toBeTruthy();
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+        .unique(),
+    );
+    expect(activation).toBeNull();
+  });
+
+  test('authors and dispatches a >8KiB annotated Linear save_issue with a compact runtime schema', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'linear-large-schema', {
+      defaultModel: 'gpt-6.2-sol',
+    });
+    const linear = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: OFFICIAL_LINEAR_URL, permission: 'admin' },
+      secret: { token: MCP_TOKEN },
+    });
+    const largeSchema = largeLinearSaveIssueSchema();
+    expect(new TextEncoder().encode(JSON.stringify(largeSchema)).byteLength).toBeGreaterThan(8_192);
+    const prompt = 'When a recording shows a bug, create a Linear issue for the Engineering team.';
+    const draft = {
+      version: 1,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'mcp',
+          connectionId: linear,
+          toolName: 'save_issue',
+          arguments: [
+            { name: 'team', source: { kind: 'literal', value: 'Engineering' } },
+            { name: 'title', source: { kind: 'input' } },
+            { name: 'description', source: { kind: 'input' } },
+          ],
+          next: 's1',
+        },
+        { id: 's1', type: 'stop', outcome: 'completed', reason: 'Created the Linear issue.' },
+      ],
+      reason: 'Create a Linear issue when the recording shows a bug.',
+    };
+    const authoring = mockFetch({
+      frames: [],
+      mcpUrl: OFFICIAL_LINEAR_URL,
+      mcpTools: [
+        ...Array.from({ length: 12 }, (_, index) => ({
+          name: `read_${index}`,
+          description: 'Read a record.',
+          annotations: { readOnlyHint: true },
+          inputSchema: {
+            type: 'object',
+            properties: { query: { type: 'string' } },
+            required: ['query'],
+          },
+        })),
+        {
+          name: 'save_issue',
+          description: 'Create or update an issue. Omit id to create.',
+          inputSchema: largeSchema,
+        },
+      ],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(draft) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', authoring.fetchMock);
+
+    const generated = await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt,
+      modelId: fixture.modelId,
+      connectionIds: [linear],
+      judgeModelId: null,
+    });
+    const providerCalls = authoring.calls.filter(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    expect(providerCalls).toHaveLength(1);
+    const firstBody = JSON.stringify(providerCalls[0]?.body);
+    expect(firstBody).toContain('save_issue');
+    expect(firstBody).toContain('Detailed Linear field guidance.');
+    expect(new TextEncoder().encode(firstBody).byteLength).toBeGreaterThan(8_192);
+    expect(generated.plan.steps).toContainEqual(
+      expect.objectContaining({
+        type: 'mcp',
+        connectionId: linear,
+        toolName: 'save_issue',
+        mode: 'write',
+      }),
+    );
+
+    await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 0,
+      plan: generated.plan,
+    });
+    const overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    await fixture.caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 1,
+      expectedActiveRevision: null,
+      approvalToken: overview!.planPreview!.approvalToken,
+    });
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+        .unique(),
+    );
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 1_000,
+    });
+    const runtime = mockFetch({
+      frames: [{ index: 1, caption: RECORDING_CAPTION, transcript: '' }],
+      mcpUrl: OFFICIAL_LINEAR_URL,
+      mcpTools: [
+        {
+          name: 'save_issue',
+          description: 'Create or update an issue. Omit id to create.',
+          inputSchema: largeSchema,
+        },
+      ],
+    });
+    vi.stubGlobal('fetch', runtime.fetchMock);
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: capture.sessionId,
+      status: 'processed',
+    });
+    const [run] = await runsFor(t, fixture.workspaceId);
+    await t.action(internal.sessionAutomationAction.run, { runId: run!._id });
+
+    const executorCall = runtime.calls.find(
+      ({ url }) => url === automationActionsUrl(EXECUTOR_URL),
+    );
+    expect(executorCall).toBeDefined();
+    const body = executorCall!.body as {
+      grant: {
+        tools: Array<{ name: string; inputSchema: Record<string, unknown> }>;
+      };
+    };
+    const grant = body.grant.tools[0]!;
+    expect(grant.name).toBe('step.s0');
+    expect(
+      new TextEncoder().encode(JSON.stringify(grant.inputSchema)).byteLength,
+    ).toBeLessThanOrEqual(8_192);
+    expect(grant.inputSchema).toMatchObject({
+      type: 'object',
+      required: ['team', 'title'],
+      additionalProperties: false,
+      properties: {
+        description: { type: 'string' },
+        team: { type: 'string' },
+        title: { type: 'string' },
+        priority: { type: 'integer', enum: [0, 1, 2, 3, 4] },
+        labels: { type: 'array', items: { type: 'string' } },
+      },
+    });
+    const compacted = JSON.stringify(grant.inputSchema);
+    expect(compacted).not.toContain('Detailed Linear field guidance.');
+    expect(compacted).not.toContain('$comment');
+    expect(compacted).not.toContain('"examples"');
+    expect(compacted).not.toContain('"default"');
+    const finished = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run!._id));
+    expect(finished?.status).toBe('completed');
+  });
+
+  test('logs safe official Linear save_issue inclusion diagnostics on rejection', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'linear-diagnostics', {
+      defaultModel: 'gpt-6.2-sol',
+    });
+    const linear = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: OFFICIAL_LINEAR_URL, permission: 'admin' },
+      secret: { token: MCP_TOKEN },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const invalidDraft = {
+      version: 1,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'mcp',
+          connectionId: linear,
+          toolName: 'save_issue',
+          arguments: [{ name: 'title', source: { kind: 'input' } }],
+          next: 's1',
+        },
+        { id: 's1', type: 'stop', outcome: 'completed', reason: 'Missing required team.' },
+      ],
+      reason: 'Create a Linear issue.',
+    };
+    const { fetchMock } = mockFetch({
+      frames: [],
+      mcpUrl: OFFICIAL_LINEAR_URL,
+      mcpTools: [
+        {
+          name: 'save_issue',
+          description: 'Create or update an issue. Omit id to create.',
+          inputSchema: largeLinearSaveIssueSchema(),
+        },
+      ],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(invalidDraft) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(
+        fixture.caller.action(api.sessionAutomation.generate, {
+          expectedOrgId: fixture.seed.orgId,
+          prompt: 'When a recording shows a bug, create a Linear issue.',
+          modelId: fixture.modelId,
+          connectionIds: [linear],
+          judgeModelId: null,
+        }),
+      ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+      const rejection = warn.mock.calls.find(
+        ([message]) => message === 'Workflow authoring rejected the model draft',
+      );
+      expect(rejection?.[1]).toMatchObject({
+        provider: 'openai',
+        modelSource: 'configured',
+        searchCount: 0,
+        shortlistedTools: 1,
+        offeredReads: 0,
+        offeredWrites: 1,
+        eligibleReads: 0,
+        eligibleWrites: 1,
+        largeToolSchemas: 1,
+        runtimeIncompatibleToolSchemas: 0,
+        officialLinearSaveIssueEligible: true,
+        officialLinearSaveIssueShortlisted: true,
+        officialLinearSaveIssueOffered: true,
+        stage: 'tools',
+      });
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('Detailed Linear field guidance.');
+      expect(logged).not.toContain('inputSchema');
+      expect(logged).not.toContain('save_issue');
+      expect(logged).not.toContain(MCP_TOKEN);
+      expect(logged).not.toContain(fixture.seed.orgId);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('fails closed when an oversized schema cannot fit the runtime bound', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'linear-uncompactable');
+    const linear = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: OFFICIAL_LINEAR_URL, permission: 'admin' },
+      secret: { token: MCP_TOKEN },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const authoring = mockFetch({
+      frames: [],
+      mcpUrl: OFFICIAL_LINEAR_URL,
+      mcpTools: [
+        {
+          name: 'save_issue',
+          description: 'Create or update an issue. Omit id to create.',
+          inputSchema: structuralOversizedSchema(),
+        },
+      ],
+    });
+    vi.stubGlobal('fetch', authoring.fetchMock);
+    try {
+      await expect(
+        fixture.caller.action(api.sessionAutomation.generate, {
+          expectedOrgId: fixture.seed.orgId,
+          prompt: 'Create a Linear issue.',
+          modelId: fixture.modelId,
+          connectionIds: [linear],
+        }),
+      ).rejects.toMatchObject({ data: { code: 'workflow_connections_required' } });
+      expect(warn.mock.calls).toContainEqual([
+        'Workflow authoring found no eligible tools',
+        expect.objectContaining({
+          eligibleReads: 0,
+          eligibleWrites: 0,
+          largeToolSchemas: 0,
+          runtimeIncompatibleToolSchemas: 1,
+          officialLinearSaveIssueEligible: false,
+        }),
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('logs safe final rejection diagnostics with search and offered counts', async () => {
+    const fixture = await setupConnections(newTest(), 'reject-diagnostics', {
+      defaultModel: 'gpt-6.2-sol',
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let providerCalls = 0;
+    const { fetchMock } = mockFetch({
+      frames: [],
+      provider: () => {
+        providerCalls += 1;
+        const content =
+          providerCalls === 1
+            ? JSON.stringify({ action: 'search_tools', query: 'create_note' })
+            : JSON.stringify({
+                version: 1,
+                start: 's0',
+                steps: [
+                  {
+                    id: 's0',
+                    type: 'mcp',
+                    connectionId: 'secret-connection-id',
+                    toolName: 'create_note',
+                    arguments: [
+                      { name: 'title', source: { kind: 'literal', value: 'raw private draft' } },
+                    ],
+                    next: 's1',
+                  },
+                  { id: 's1', type: 'stop', outcome: 'completed', reason: 'raw draft reason' },
+                ],
+                reason: 'raw draft reason',
+              });
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(
+        fixture.caller.action(api.sessionAutomation.generate, {
+          expectedOrgId: fixture.seed.orgId,
+          prompt: 'Look up a record and create a note.',
+          modelId: fixture.modelId,
+          connectionIds: [fixture.toolId],
+          judgeModelId: null,
+        }),
+      ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+      const rejection = warn.mock.calls.find(
+        ([message]) => message === 'Workflow authoring rejected the model draft',
+      );
+      expect(rejection?.[1]).toMatchObject({
+        provider: 'openai',
+        modelSource: 'configured',
+        searchCount: 1,
+        shortlistedTools: expect.any(Number),
+        offeredReads: 1,
+        offeredWrites: 1,
+        eligibleReads: 1,
+        eligibleWrites: 1,
+        largeToolSchemas: 0,
+        runtimeIncompatibleToolSchemas: 0,
+        officialLinearSaveIssueEligible: false,
+        officialLinearSaveIssueShortlisted: false,
+        officialLinearSaveIssueOffered: false,
+        stage: 'tools',
+      });
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('raw private draft');
+      expect(logged).not.toContain('raw draft reason');
+      expect(logged).not.toContain('secret-connection-id');
+      expect(logged).not.toContain('inputSchema');
+      expect(logged).not.toContain(fixture.seed.orgId);
+      expect(logged).not.toContain(MCP_TOKEN);
+      expect(logged).not.toContain('create_note');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test('logs only safe diagnostics when the configured authoring model request fails', async () => {
@@ -1137,6 +1727,329 @@ describe('generic workflow authoring', () => {
       expect(activation?.planConnections?.[0]?.pin.scope).toBe(JSON.stringify(expectedScope));
     },
   );
+
+  test('patches a saved plan on one branch without saving or changing other nodes', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'patch-linear', { defaultModel: 'gpt-6.2-sol' });
+    const judgeModelId = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: 'anthropic',
+      config: { defaultModel: 'claude-test' },
+      secret: { apiKey: 'sk-ant-patch-test' },
+    });
+    const linear = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: OFFICIAL_LINEAR_URL, permission: 'admin' },
+      secret: { token: MCP_TOKEN },
+    });
+    const prompt = 'When a recording shows a bug, create a Linear issue for the Engineering team.';
+    const basePlan: WorkflowPlan = {
+      version: 1,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'judge',
+          connectionId: judgeModelId,
+          instruction: 'Does the recording show a bug?',
+          contextStepId: null,
+          next: 's1',
+        },
+        {
+          id: 's1',
+          type: 'condition',
+          sourceStepId: 's0',
+          path: 'decision',
+          equals: true,
+          trueNext: 's2',
+          falseNext: 's4',
+        },
+        {
+          id: 's2',
+          type: 'mcp',
+          connectionId: linear,
+          toolName: 'save_issue',
+          mode: 'write',
+          arguments: [
+            { name: 'team', source: { kind: 'literal', value: 'Engineering' } },
+            { name: 'title', source: { kind: 'input' } },
+            { name: 'description', source: { kind: 'input' } },
+          ],
+          next: 's3',
+        },
+        { id: 's3', type: 'stop', outcome: 'completed', reason: 'Created the Linear issue.' },
+        { id: 's4', type: 'stop', outcome: 'skipped', reason: 'Recording did not show a bug.' },
+      ],
+    };
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Linear bug',
+      prompt,
+      plan: basePlan,
+    });
+    const before = await t.run(async (ctx) => ctx.db.get('sessionAutomations', draft.id));
+    const instruction =
+      'Add a second tool-free judgment on only the true branch that writes a concise Linear issue title based on what failed, and use its reason as the issue title. Keep everything else unchanged.';
+    const patchResponse = {
+      operations: [
+        {
+          op: 'insert_after',
+          anchorId: 's1',
+          edge: 'true',
+          steps: [
+            {
+              id: 's5',
+              type: 'judge',
+              instruction:
+                'Write a concise Linear issue title based on what failed in the recording.',
+              contextStepId: null,
+              next: 's2',
+            },
+          ],
+        },
+        {
+          op: 'replace',
+          step: {
+            id: 's2',
+            type: 'mcp',
+            connectionId: linear,
+            toolName: 'save_issue',
+            arguments: [
+              { name: 'team', source: { kind: 'literal', value: 'Engineering' } },
+              { name: 'title', source: { kind: 'judge_reason', stepId: 's5' } },
+              { name: 'description', source: { kind: 'input' } },
+            ],
+            next: 's3',
+          },
+        },
+      ],
+      reason: 'Add a title judge on the true branch only.',
+    };
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      mcpUrl: OFFICIAL_LINEAR_URL,
+      mcpTools: [
+        {
+          name: 'save_issue',
+          description: 'Create or update an issue. Omit id to create.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              team: { type: 'string' },
+              title: { type: 'string' },
+              description: { type: 'string' },
+            },
+            required: ['team', 'title'],
+          },
+        },
+      ],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(patchResponse) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const patched = await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt,
+      modelId: fixture.modelId,
+      connectionIds: [linear],
+      judgeModelId,
+      patch: { automationId: draft.id, revision: draft.revision, instruction },
+    });
+    const providerCall = calls.find(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    if (!providerCall) throw new Error('Expected an authoring provider call.');
+    const providerBody = JSON.stringify(providerCall.body);
+    expect(providerBody).toContain(instruction);
+    expect(providerBody).toContain('save_issue');
+    expect(providerBody).toContain('insert_after');
+    expect(providerBody).not.toContain(RECORDING_CAPTION);
+    const providerMessages = (
+      providerCall.body as {
+        messages: Array<{ role: string; content: string }>;
+      }
+    ).messages;
+    const patchUser = JSON.parse(providerMessages.at(-1)!.content) as {
+      plan: { steps: Array<{ id: string }> };
+    };
+    expect(patchUser.plan.steps.map((step) => step.id)).toEqual(['s0', 's1', 's2', 's3', 's4']);
+    const mcpMethods = calls
+      .filter(({ url }) => url === OFFICIAL_LINEAR_URL)
+      .map(({ body }) => (body as { method?: string } | undefined)?.method);
+    expect(mcpMethods).toContain('tools/list');
+    expect(mcpMethods).not.toContain('tools/call');
+
+    expect(patched.judgeIncluded).toBe(true);
+    const steps = new Map(patched.plan.steps.map((step) => [step.id, step]));
+    expect(patched.plan.steps.map((step) => step.id)).toEqual(['s0', 's1', 's5', 's2', 's3', 's4']);
+    expect(steps.get('s0')).toEqual(basePlan.steps[0]);
+    expect(steps.get('s1')).toEqual({ ...basePlan.steps[1], trueNext: 's5' });
+    expect(steps.get('s5')).toEqual({
+      id: 's5',
+      type: 'judge',
+      connectionId: judgeModelId,
+      instruction: 'Write a concise Linear issue title based on what failed in the recording.',
+      contextStepId: null,
+      next: 's2',
+    });
+    expect(steps.get('s2')).toMatchObject({
+      type: 'mcp',
+      connectionId: linear,
+      toolName: 'save_issue',
+      mode: 'write',
+      next: 's3',
+      arguments: [
+        { name: 'team', source: { kind: 'literal', value: 'Engineering' } },
+        { name: 'title', source: { kind: 'judge_reason', stepId: 's5' } },
+        { name: 'description', source: { kind: 'input' } },
+      ],
+    });
+    expect(steps.get('s3')).toEqual(basePlan.steps[3]);
+    expect(steps.get('s4')).toEqual(basePlan.steps[4]);
+
+    const after = await t.run(async (ctx) => ctx.db.get('sessionAutomations', draft.id));
+    expect(after).toEqual(before);
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+        .unique(),
+    );
+    expect(activation).toBeNull();
+
+    const saved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: draft.id,
+      revision: draft.revision,
+      plan: patched.plan,
+    });
+    expect(saved.revision).toBe(draft.revision + 1);
+    expect(saved.plan).toEqual(patched.plan);
+    expect(saved.planPreview?.approvalToken).toBeTruthy();
+    expect(saved.planPreview?.approvalToken).not.toBe(draft.planPreview?.approvalToken);
+  });
+
+  test('rejects a stale patch revision before calling the model', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'patch-stale');
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Stale target',
+      prompt: PROMPT,
+      plan: fixture.plan,
+    });
+    const saved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: draft.id,
+      revision: draft.revision,
+      plan: fixture.plan,
+    });
+    expect(saved.revision).toBe(draft.revision + 1);
+    const { fetchMock, calls } = mockFetch({ frames: [] });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      fixture.caller.action(api.sessionAutomation.generate, {
+        expectedOrgId: fixture.seed.orgId,
+        prompt: PROMPT,
+        modelId: fixture.modelId,
+        connectionIds: [fixture.toolId],
+        judgeModelId: fixture.modelId,
+        patch: {
+          automationId: draft.id,
+          revision: draft.revision,
+          instruction: 'Change the title.',
+        },
+      }),
+    ).rejects.toMatchObject({ data: { code: 'workflow_conflict' } });
+    expect(calls).toHaveLength(0);
+    const row = await t.run(async (ctx) => ctx.db.get('sessionAutomations', draft.id));
+    expect(row?.revision).toBe(saved.revision);
+    expect(row?.plan).toEqual(fixture.plan);
+  });
+
+  test('rejects a cross-tenant patch target without revealing or changing it', async () => {
+    const t = newTest();
+    const owner = await setupPlan(t, 'patch-owner');
+    const draft = await owner.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: owner.seed.orgId,
+      name: 'Private plan',
+      prompt: PROMPT,
+      plan: owner.plan,
+    });
+    const other = await setupPlan(t, 'patch-other');
+    const before = await t.run(async (ctx) => ctx.db.get('sessionAutomations', draft.id));
+    const { fetchMock, calls } = mockFetch({ frames: [] });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      other.caller.action(api.sessionAutomation.generate, {
+        expectedOrgId: other.seed.orgId,
+        prompt: PROMPT,
+        modelId: other.modelId,
+        connectionIds: [other.toolId],
+        judgeModelId: other.modelId,
+        patch: {
+          automationId: draft.id,
+          revision: draft.revision,
+          instruction: 'Change the title.',
+        },
+      }),
+    ).rejects.toMatchObject({ data: { code: 'automation_not_found' } });
+    expect(calls).toHaveLength(0);
+    const after = await t.run(async (ctx) => ctx.db.get('sessionAutomations', draft.id));
+    expect(after).toEqual(before);
+  });
+
+  test('rejects a whole-plan rewrite returned in patch mode', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'patch-rewrite');
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Rewrite target',
+      prompt: PROMPT,
+      plan: fixture.plan,
+    });
+    const { fetchMock } = mockFetch({
+      frames: [],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(fixture.plan) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      fixture.caller.action(api.sessionAutomation.generate, {
+        expectedOrgId: fixture.seed.orgId,
+        prompt: PROMPT,
+        modelId: fixture.modelId,
+        connectionIds: [fixture.toolId],
+        judgeModelId: fixture.modelId,
+        patch: {
+          automationId: draft.id,
+          revision: draft.revision,
+          instruction: 'Rewrite the whole plan.',
+        },
+      }),
+    ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+    const row = await t.run(async (ctx) => ctx.db.get('sessionAutomations', draft.id));
+    expect(row?.plan).toEqual(fixture.plan);
+    expect(row?.revision).toBe(draft.revision);
+  });
 });
 
 describe('generic workflow dispatch and broker', () => {
@@ -1318,6 +2231,81 @@ describe('generic workflow dispatch and broker', () => {
     }
     const finished = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run!._id));
     expect(finished?.status).toBe('completed');
+  });
+
+  test('fails closed at runtime when a live schema cannot fit the executor grant bound', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'runtime-uncompactable');
+    const linear = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: OFFICIAL_LINEAR_URL, permission: 'admin' },
+      secret: { token: MCP_TOKEN },
+    });
+    const plan: WorkflowPlan = {
+      version: 1,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'mcp',
+          connectionId: linear,
+          toolName: 'save_issue',
+          mode: 'write',
+          arguments: [{ name: 'team', source: { kind: 'literal', value: 'Engineering' } }],
+          next: 's1',
+        },
+        { id: 's1', type: 'stop', outcome: 'completed', reason: 'Created the issue.' },
+      ],
+    };
+    await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 0,
+      plan,
+    });
+    const overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    await fixture.caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 1,
+      expectedActiveRevision: null,
+      approvalToken: overview!.planPreview!.approvalToken,
+    });
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+        .unique(),
+    );
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 1_000,
+    });
+    const runtime = mockFetch({
+      frames: [{ index: 1, caption: RECORDING_CAPTION, transcript: '' }],
+      mcpUrl: OFFICIAL_LINEAR_URL,
+      mcpTools: [
+        {
+          name: 'save_issue',
+          description: 'Create or update an issue. Omit id to create.',
+          inputSchema: structuralOversizedSchema(),
+        },
+      ],
+    });
+    vi.stubGlobal('fetch', runtime.fetchMock);
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: capture.sessionId,
+      status: 'processed',
+    });
+    const [run] = await runsFor(t, fixture.workspaceId);
+    await t.action(internal.sessionAutomationAction.run, { runId: run!._id });
+
+    expect(runtime.calls.some(({ url }) => url === automationActionsUrl(EXECUTOR_URL))).toBe(false);
+    const finished = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run!._id));
+    expect(finished?.status).toBe('failed');
   });
 
   test.each([false, true])(

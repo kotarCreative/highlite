@@ -6,6 +6,7 @@ import {
   builderReady,
   generationInputsChanged,
   planPreviewFor,
+  summarizePlanPatch,
 } from './plan-workflow-model';
 import type { SessionAutomationDraft, WorkflowPlanPreview } from './types';
 
@@ -56,6 +57,25 @@ describe('generic plan builder model', () => {
     expect(generationInputsChanged(builder, null)).toBe(true);
     expect(generationInputsChanged({ ...builder, prompt: 'Different prompt' }, builder)).toBe(true);
     expect(generationInputsChanged({ ...builder, judgeModelId: null }, builder)).toBe(true);
+  });
+
+  it('lists only affected step definitions, not changes to preview copy', () => {
+    const write = plan.steps.find((step) => step.type === 'mcp' && step.mode === 'write')!;
+    const next = {
+      ...plan,
+      steps: plan.steps.map((step) =>
+        step.id === write.id ? { ...write, toolName: 'create_specific_record' } : step,
+      ),
+    };
+    expect(
+      summarizePlanPatch(
+        { plan, steps: preview.steps },
+        {
+          plan: next,
+          steps: [{ id: write.id, type: 'mcp', title: 'Write record', detail: 'Writes.' }],
+        },
+      ),
+    ).toEqual({ added: [], updated: [`Write record (${write.id})`], removed: [] });
   });
 
   it('shows an approval only for a clean saved revision', () => {

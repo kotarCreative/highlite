@@ -75,6 +75,34 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Linear automation authoring verified — 2026-12-15
+
+- **Convex:** Deployed the checked working tree based on `0c68e46` to `useful-salamander-394`
+  with message `portal 0c68e46 + recording-only judgment grounding`. The planner receives a
+  bounded shortlist of eligible metadata and can refine it with search. Its instructions now
+  distinguish the recording input from optional context supplied by an earlier read step.
+- **Verification:** Root `pnpm check`, the production dry run, and schema validation passed.
+  Anonymous capture-work returned 401 with `Cache-Control: no-store`. In the signed-in portal,
+  “When a recording shows a bug, create a Linear issue for the Air Sentry team” generated a plan
+  that calls Linear `save_issue` only on the true branch. Saved revision 1 as an inactive draft,
+  reloaded it to confirm persistence, then repeated generation in a fresh tab after the final
+  deploy. Approval, Worker, and executor were unchanged. No recording was sent and no issue was posted.
+
+## Bounded large MCP tool schemas — 2026-12-15
+
+- **Convex:** Deployed the checked working tree based on `0c68e46` to `useful-salamander-394`
+  with message `portal 0c68e46 + bounded large MCP schemas`. Authoring accepts tool metadata up
+  to the 32 KiB MCP transport bound with a 36 KiB shortlist/search budget and keeps exact schemas
+  for validation. Runtime grants conservatively strip only JSON Schema annotation keywords at
+  schema nodes when needed to stay within the deployed executor's 8 KiB protocol bound and fail
+  closed if a schema still cannot fit. Rejection diagnostics include safe counts and an official
+  Linear `save_issue` inclusion boolean without logging arbitrary tool names, raw schemas, or
+  model output.
+- **Verification:** Root `pnpm check`, executor protocol/execution checks, the production dry run,
+  and schema validation passed. No schema, index, cron, environment, or secret changes. The Worker
+  and executor were not redeployed. Signed-in generation and live Linear calls remain for browser
+  retest.
+
 ## Search-only automation authoring — 2026-12-14
 
 - **Convex:** Deployed commit `1bc446b7b1b9` to `useful-salamander-394` with message

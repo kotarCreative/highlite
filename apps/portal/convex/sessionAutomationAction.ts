@@ -11,6 +11,7 @@ import {
 import { mcpPlanMode } from './integrations/mcp';
 import { withMcpConnection } from './integrations/mcpConnection';
 import { readWorkflowRecording } from './automations/workflowRecording';
+import { runtimeToolInputSchema } from './automations/toolInputSchema';
 import {
   WORKFLOW_PLAN_ACTION,
   signWorkflowPlanGrant,
@@ -107,15 +108,15 @@ export const run = internalAction({
         if (!entry) return null;
         const tool = entry.tools.find((candidate) => candidate.name === step.toolName);
         if (!tool) return null;
-        if (new TextEncoder().encode(JSON.stringify(tool.inputSchema)).byteLength > 8_192)
-          return null;
+        const runtimeSchema = runtimeToolInputSchema(tool.inputSchema);
+        if (runtimeSchema === null) return null;
         if (step.mode !== mcpPlanMode(tool.mode)) return null;
         const logical = workflowPlanToolName(step.id);
         grantTools.push({
           name: logical,
           alias: toolAlias(entry.index, tool.name),
           description: tool.description.slice(0, 500),
-          inputSchema: tool.inputSchema,
+          inputSchema: runtimeSchema.schema,
           readOnly: step.mode === 'read',
         });
         modes[logical] = step.mode === 'read' ? 'read' : 'write';

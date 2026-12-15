@@ -2,13 +2,35 @@ import { describe, expect, it } from 'vitest';
 
 import {
   authoringPayload,
+  authoringToolShortlist,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
   readAuthoringSearch,
   searchAuthoringTools,
   validateAuthoringDraftTools,
+  WORKFLOW_AUTHORING_LIMITS,
 } from './workflowAuthoring';
+import { RUNTIME_TOOL_SCHEMA_BYTES } from './toolInputSchema';
 import { compileWorkflowPlanSource } from './workflowPlan';
+
+const LINEAR_ANNOTATION = 'Detailed Linear field guidance. '.repeat(80);
+
+function largeLinearSchema() {
+  return {
+    type: 'object',
+    description: LINEAR_ANNOTATION,
+    examples: [{ team: 'Engineering', title: 'Bug from recording' }],
+    properties: {
+      id: { type: 'string', description: LINEAR_ANNOTATION },
+      team: { type: 'string', description: LINEAR_ANNOTATION },
+      title: { type: 'string', description: LINEAR_ANNOTATION },
+      description: { type: 'string', description: LINEAR_ANNOTATION },
+      priority: { type: 'integer', enum: [0, 1, 2, 3, 4], description: LINEAR_ANNOTATION },
+    },
+    required: ['team', 'title'],
+    additionalProperties: false,
+  };
+}
 
 const descriptors = [
   {
@@ -83,6 +105,7 @@ describe('workflow authoring prompt', () => {
     'grounds %s plans in eligible tools and outcomes',
     (provider) => {
       const prompt = 'Look up the recording reference in Search.';
+      const shortlist = authoringToolShortlist(descriptors.slice(0, 1), prompt);
       const payload = authoringPayload({
         provider,
         model: 'test-model',
@@ -98,6 +121,12 @@ describe('workflow authoring prompt', () => {
       expect(system).toContain(
         'Do not invent tools, guess required values, add an unrelated MCP step',
       );
+      expect(system).toContain('Complete valid JSON example');
+      const example = system
+        ?.split('\n')
+        .find((line) => line.startsWith('{"version":1,"start":"s0"'));
+      expect(example).toBeTruthy();
+      expect(() => JSON.parse(example!)).not.toThrow();
       expect(JSON.parse(messages.at(-1)!.content)).toEqual({
         prompt,
         judgeAvailable: false,
@@ -107,7 +136,15 @@ describe('workflow authoring prompt', () => {
             connectionName: 'Search',
           },
         ],
+        tools: shortlist.matches,
+        remainingTools: shortlist.remaining,
       });
+      expect(shortlist.matches).toEqual([descriptors[0]]);
+      if (provider === 'openai') {
+        expect(payload).toMatchObject({ response_format: { type: 'json_object' } });
+      } else {
+        expect(payload).not.toHaveProperty('response_format');
+      }
     },
   );
 
@@ -116,6 +153,165 @@ describe('workflow authoring prompt', () => {
     expect(search).toBeTruthy();
     expect(searchAuthoringTools(descriptors, search!).matches).toEqual([descriptors[0]]);
     expect(readAuthoringSearch('{"action":"search_tools","query":"x","mode":"admin"}')).toBeNull();
+  });
+
+  it('ranks exact tokens and operation plus entity matches for prompt shortlists', () => {
+    const linearTools = [
+      ...Array.from({ length: 45 }, (_, index) => ({
+        connectionId: 'linear-conn',
+        connectionName: 'Linear',
+        toolName: `read_${index}`,
+        description: 'Read a record.',
+        inputSchema: { type: 'object', properties: {} },
+        mode: 'read' as const,
+      })),
+      {
+        connectionId: 'linear-conn',
+        connectionName: 'Linear',
+        toolName: 'list_issues',
+        description: 'List issues.',
+        inputSchema: { type: 'object', properties: {} },
+        mode: 'read' as const,
+      },
+      {
+        connectionId: 'linear-conn',
+        connectionName: 'Linear',
+        toolName: 'save_issue',
+        description: 'Create or update an issue. Omit id to create.',
+        inputSchema: {
+          type: 'object',
+          properties: { team: { type: 'string' }, title: { type: 'string' } },
+          required: ['team', 'title'],
+        },
+        mode: 'write' as const,
+      },
+    ];
+    const shortlist = authoringToolShortlist(linearTools, 'create a bug in Linear');
+    expect(shortlist.matches[0]?.toolName).toBe('save_issue');
+    expect(shortlist.matches.map((tool) => tool.toolName)).not.toContain('read_0');
+    expect(shortlist.matches.length).toBeLessThanOrEqual(WORKFLOW_AUTHORING_LIMITS.searchMatches);
+    expect(new TextEncoder().encode(JSON.stringify(shortlist)).byteLength).toBeLessThanOrEqual(
+      WORKFLOW_AUTHORING_LIMITS.searchResultBytes,
+    );
+
+    const search = readAuthoringSearch('{"action":"search_tools","query":"create bug"}');
+    expect(search).toBeTruthy();
+    expect(searchAuthoringTools(linearTools, search!).matches[0]?.toolName).toBe('save_issue');
+  });
+
+  it('keeps a >8KiB annotated Linear save_issue in shortlist and search results', () => {
+    const schema = largeLinearSchema();
+    const schemaBytes = new TextEncoder().encode(JSON.stringify(schema)).byteLength;
+    expect(schemaBytes).toBeGreaterThan(RUNTIME_TOOL_SCHEMA_BYTES);
+    const tools = [
+      ...Array.from({ length: 45 }, (_, index) => ({
+        connectionId: 'linear-conn',
+        connectionName: 'Linear',
+        toolName: `read_${index}`,
+        description: 'Read a record.',
+        inputSchema: { type: 'object', properties: {} },
+        mode: 'read' as const,
+      })),
+      {
+        connectionId: 'linear-conn',
+        connectionName: 'Linear',
+        toolName: 'save_issue',
+        description: 'Create or update an issue. Omit id to create.',
+        inputSchema: schema,
+        mode: 'write' as const,
+      },
+    ];
+    const shortlist = authoringToolShortlist(tools, 'create a Linear issue for Engineering');
+    expect(shortlist.matches.map((tool) => tool.toolName)).toContain('save_issue');
+    expect(shortlist.matches[0]?.inputSchema).toBe(schema);
+    expect(new TextEncoder().encode(JSON.stringify(shortlist)).byteLength).toBeLessThanOrEqual(
+      WORKFLOW_AUTHORING_LIMITS.searchResultBytes,
+    );
+
+    const search = readAuthoringSearch('{"action":"search_tools","query":"save_issue"}');
+    const results = searchAuthoringTools(tools, search!);
+    expect(results.matches.map((tool) => tool.toolName)).toContain('save_issue');
+    expect(results.matches[0]?.inputSchema).toBe(schema);
+    expect(new TextEncoder().encode(JSON.stringify(results)).byteLength).toBeLessThanOrEqual(
+      WORKFLOW_AUTHORING_LIMITS.searchResultBytes,
+    );
+  });
+
+  it('fits a near-32KiB transport schema in the shortlist budget', () => {
+    const base = {
+      type: 'object',
+      description: '',
+      properties: { title: { type: 'string' } },
+      required: ['title'],
+    };
+    const padding = 32_768 - new TextEncoder().encode(JSON.stringify(base)).byteLength;
+    const schema = {
+      ...base,
+      description: 'x'.repeat(padding),
+    };
+    expect(new TextEncoder().encode(JSON.stringify(schema)).byteLength).toBe(32_768);
+    const shortlist = authoringToolShortlist(
+      [
+        {
+          connectionId: 'linear-conn',
+          connectionName: 'Linear',
+          toolName: 'save_issue',
+          description: 'Create an issue.',
+          inputSchema: schema,
+          mode: 'write',
+        },
+      ],
+      'create a Linear issue',
+    );
+    expect(shortlist.matches.map((tool) => tool.toolName)).toEqual(['save_issue']);
+    expect(new TextEncoder().encode(JSON.stringify(shortlist)).byteLength).toBeLessThanOrEqual(
+      WORKFLOW_AUTHORING_LIMITS.searchResultBytes,
+    );
+  });
+
+  it('rejects a draft whose selected schema cannot fit the runtime bound', () => {
+    const schema = {
+      type: 'object',
+      properties: Object.fromEntries(
+        Array.from({ length: 400 }, (_, index) => [
+          `field_${index}`,
+          { type: 'string', pattern: '^[a-z]+$' },
+        ]),
+      ),
+      required: Array.from({ length: 400 }, (_, index) => `field_${index}`),
+      additionalProperties: false,
+    };
+    expect(new TextEncoder().encode(JSON.stringify(schema)).byteLength).toBeGreaterThan(
+      RUNTIME_TOOL_SCHEMA_BYTES,
+    );
+    const descriptor = {
+      connectionId: 'write-conn',
+      connectionName: 'Tracker',
+      toolName: 'create_record',
+      description: 'Create a record.',
+      inputSchema: schema,
+      mode: 'write' as const,
+    };
+    const draft = {
+      version: 1 as const,
+      start: 's0',
+      reason: 'Attempt to use an oversized structural schema.',
+      steps: [
+        {
+          id: 's0',
+          type: 'mcp' as const,
+          connectionId: 'write-conn',
+          toolName: 'create_record',
+          arguments: [{ name: 'field_0', source: { kind: 'input' as const } }],
+          next: 's1',
+        },
+        { id: 's1', type: 'stop' as const, outcome: 'completed' as const, reason: 'Done.' },
+      ],
+    };
+    expect(validateAuthoringDraftTools(draft, [descriptor])).toEqual({
+      ok: false,
+      message: 'The selected tool has an input schema that is too large to run safely.',
+    });
   });
 });
 

@@ -840,6 +840,31 @@ describe('workspace-supplied MCP endpoint', () => {
     expect(session?.tools.map(({ name }) => name)).not.toContain('bad_schema');
   });
 
+  test('accepts tool schemas up to the 32 KiB transport bound and skips larger ones', async () => {
+    const base = { type: 'object', description: '' };
+    const padding =
+      MCP_LIMITS.toolSchemaBytes - new TextEncoder().encode(JSON.stringify(base)).byteLength;
+    const allowed = { ...base, description: 'x'.repeat(padding) };
+    const tooLarge = { ...base, description: 'x'.repeat(padding + 1) };
+    expect(new TextEncoder().encode(JSON.stringify(allowed)).byteLength).toBe(
+      MCP_LIMITS.toolSchemaBytes,
+    );
+    expect(new TextEncoder().encode(JSON.stringify(tooLarge)).byteLength).toBeGreaterThan(
+      MCP_LIMITS.toolSchemaBytes,
+    );
+    const session = await openMcpForAutomation({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL, permission: 'admin' },
+      secrets: { token: TOKEN },
+      fetch: happyTransport([
+        { name: 'large_ok', inputSchema: allowed },
+        { name: 'too_large', inputSchema: tooLarge },
+      ]),
+    });
+    expect(session?.tools.map(({ name }) => name)).toEqual(['large_ok']);
+    expect(session?.tools[0]?.inputSchema).toEqual(allowed);
+  });
+
   test('follows tools/list pages and exposes a catalog over 20 tools', async () => {
     const first = Array.from({ length: 20 }, (_, index) => ({
       name: `first_${index}`,

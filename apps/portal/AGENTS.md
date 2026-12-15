@@ -367,9 +367,10 @@ Owners and admins manage a bounded set of **named** automations per workspace. E
 guided editor, saved draft revision, active revision, status, and run history; the list is a real
 tenant-scoped index, not a client-side view over a singleton. Owners and admins enter a name and
 prompt, choose an authoring model, select MCP connections, and generate a provider-agnostic
-workflow. The authoring model sees only the prompt and eligible MCP tool metadata; it never sees a
-recording or invokes a tool. Saving a draft stays side-effect-free and never enables it. Enabling
-publishes an exact, approved revision with tested, same-workspace connections. Connection changes
+workflow. The authoring model sees the prompt and eligible MCP tool metadata; when previewing a
+patch it also sees the saved plan and change request. It never sees a recording or invokes a tool.
+Saving a draft stays side-effect-free and never enables it. Enabling publishes an exact, approved
+revision with tested, same-workspace connections. Connection changes
 invalidate the active grants. Never activate or replay legacy graph or automation drafts.
 
 - The workspace list and each detail read are admin-only and tenant-checked through
@@ -408,10 +409,13 @@ invalidate the active grants. Never activate or replay legacy graph or automatio
   is tracked and claimed once atomically by logical node and counts against the shared write-step
   budget, so multiple separately granted writes cannot be replayed; an uncertain write is never
   retried.
-- The authoring model is one-time and distinct from runtime steps. It receives only the prompt and
-  eligible tool names/descriptions/schemas (`tools/list` metadata, never `tools/call` results or
-  recordings), and returns a strict bounded JSON draft. The server revalidates the draft against
-  live connections and the exact schemas before building the canonical plan.
+- The authoring model is one-time and distinct from runtime steps. For generation it receives the
+  prompt and eligible tool names/descriptions/schemas (`tools/list` metadata, never `tools/call`
+  results or recordings), and returns a strict bounded JSON draft. The server revalidates the
+  draft against live connections and the exact schemas before building the canonical plan.
+- Patch authoring uses the current saved revision as its base, applies bounded step edits, and
+  revalidates the full resulting plan. Preview neither saves nor enables the plan, and the
+  existing revision and approval checks still govern saving and enabling it.
 - Catalog tools use their operator-pinned `read`/`automatic` modes. Workspace custom/OAuth MCP
   endpoints follow their configured permission preset in both generation and runtime: Read-only
   is eligible for reads only; legacy non-destructive write is eligible for reads and non-destructive

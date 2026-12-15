@@ -632,11 +632,25 @@ current step. The trigger is fixed: a new portal recording finishes processing s
 Choose an authoring model, select the MCP connections it may use, and choose whether to allow an
 optional runtime judgment model. Choose **Generate**. The authoring model sees only the prompt and
 eligible MCP tool metadata (names, descriptions, modes, and input schemas); it never sees a
-recording. It proposes a bounded plan; the server validates the exact tools, argument mappings,
+recording. Tool metadata is eligible up to the 32 KiB MCP transport bound. The exact schema
+validates the plan; runtime grants conservatively remove only JSON Schema annotations when
+needed to stay within the executor's 8 KiB protocol bound and fail closed if still too large.
+It proposes a bounded plan; the server validates the exact tools, argument mappings,
 and live connection pins, then shows the executable flowchart. Regenerate after edits, save an
 inactive draft, or explicitly approve the exact saved revision and choose **Approve & enable**.
 Saving never enables implicitly, and enabling a new revision never silently replaces the active
 one without the explicit approval.
+
+To change a saved plan without regenerating it, open **Edit → Patch plan**. Describe only the
+change you want, such as “Use a concise Linear title based on what failed in the recording.
+Keep the issue description and destination unchanged.” The authoring model uses your request
+and the saved plan, not a recording. **Preview patch** lists the affected steps beside the updated
+flow. Save the revision if it looks right. The original prompt and any enabled revision stay
+unchanged, and enabling the new revision requires approval again.
+
+For example: “When a recording shows a bug, create a Linear issue for the Engineering team.”
+Select a Linear connection that permits writes and a runtime model so the plan can decide whether
+the recording shows a bug. Use your actual Linear team name or key in place of Engineering.
 
 A workspace can keep up to **20** named automations, with at most **5** enabled. One processed
 capture fans out to at most **5** enabled automations, deduplicated per capture and automation.

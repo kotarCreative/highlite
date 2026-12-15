@@ -84,9 +84,17 @@ modes and permits at most one write per connection per run. Existing recording d
 remain unchanged.
 
 Highlite follows MCP tool-list pagination within its discovery limits. The authoring model
-searches eligible metadata on demand rather than receiving the full catalog. It can only put
-tools returned by search into a plan and cannot invoke them while drafting. Search and schemas
-are bounded, and diagnostics report counts without logging tool schemas or model output.
+receives a bounded, prompt-relevant metadata shortlist on its first turn and may search more
+eligible metadata on demand rather than receiving the full catalog. It can only put tools from
+that shortlist or its searches into a new plan and cannot invoke them while drafting. A patch
+starts from the saved revision, retains untouched steps, and revalidates the resulting plan with
+current permissions. Authoring accepts tool metadata up to the MCP transport bound of 32 KiB
+and keeps the exact schema for plan validation. A 36 KiB shortlist/search budget fits one large
+schema with its bounded metadata. Runtime grants stay compatible with the executor's 8 KiB
+protocol bound by removing only JSON Schema annotation keywords at actual schema nodes when needed, preserving validation
+and structural keys; a schema that still cannot fit fails closed before dispatch. Diagnostics
+report counts and a known official Linear `save_issue` inclusion boolean without logging
+arbitrary tool names, schemas, or model output.
 
 ### OAuth client credentials
 

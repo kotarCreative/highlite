@@ -1,5 +1,5 @@
 import type { Id } from '@/features/backend/api';
-import type { WorkflowPlan } from '../../../convex/automations/workflowPlan';
+import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/automations/workflowPlan';
 import type { SessionAutomationDraft, WorkflowPlanPreview } from './types';
 
 export type BuilderState = {
@@ -63,6 +63,35 @@ export function generationInputsChanged(
   generated: BuilderState | null,
 ): boolean {
   return generated === null || !sameBuilder(builder, generated);
+}
+
+type PlanPreview = { plan: WorkflowPlan; steps: WorkflowPlanFlowStep[] };
+
+/** Compare exact step definitions, not the preview copy of downstream branch names. */
+export function summarizePlanPatch(before: PlanPreview, after: PlanPreview) {
+  const previous = new Map(before.plan.steps.map((step) => [step.id, step]));
+  const revised = new Set(after.plan.steps.map((step) => step.id));
+  const added: string[] = [];
+  const updated: string[] = [];
+  const removed: string[] = [];
+  const label = (preview: PlanPreview, id: string) => {
+    const title = preview.steps.find((step) => step.id === id)?.title;
+    return title ? `${title} (${id})` : id;
+  };
+  for (const step of after.plan.steps) {
+    const original = previous.get(step.id);
+    if (!original) added.push(label(after, step.id));
+    else if (
+      JSON.stringify(step) !== JSON.stringify(original) ||
+      (step.id === after.plan.start && after.plan.start !== before.plan.start)
+    ) {
+      updated.push(label(after, step.id));
+    }
+  }
+  for (const id of previous.keys()) {
+    if (!revised.has(id)) removed.push(label(before, id));
+  }
+  return { added, updated, removed };
 }
 
 export function planPreviewFor(args: {

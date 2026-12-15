@@ -8,17 +8,27 @@ import { automationJson } from './automations/automationExecutor';
 import { automationSecrets } from './automations/automationSecrets';
 import { mcpPermissionAllows, mcpPlanMode, mcpTargetFor } from './integrations/mcp';
 import { withMcpConnection } from './integrations/mcpConnection';
+import { runtimeToolInputSchema } from './automations/toolInputSchema';
 import {
   authoringPayload,
+  authoringToolShortlist,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
   parseAuthoringProviderResponse,
+  parseAuthoringText,
   readAuthoringSearch,
   searchAuthoringTools,
   validateAuthoringDraftTools,
   WORKFLOW_AUTHORING_LIMITS,
 } from './automations/workflowAuthoring';
-import type { AuthoringToolDescriptor } from './automations/workflowAuthoring';
+import type { AuthoringDraft, AuthoringToolDescriptor } from './automations/workflowAuthoring';
+import {
+  applyAuthoringPatch,
+  authoringDraftFromPlan,
+  authoringPatchPayload,
+  authoringPatchToolShortlist,
+  parseAuthoringPatch,
+} from './automations/workflowPatch';
 import {
   workflowPlanDigest,
   workflowPlanFlow,
@@ -67,6 +77,9 @@ import {
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
 import { findWorkspaceByOrgId } from './lib/workspaces';
 
+const OFFICIAL_LINEAR_MCP_URL = 'https://mcp.linear.app/mcp';
+const OFFICIAL_LINEAR_ISSUE_TOOL = 'save_issue';
+
 const empty = { revision: 0, prompt: '', modelId: null, toolIds: [] };
 const runArgs = { runId: v.id('sessionAutomationRuns') };
 const permitArgs = { ...runArgs, permitHash: v.string() };
@@ -76,6 +89,15 @@ const planConnectionArgs = v.object({
 });
 
 const conflict = () => appError('workflow_conflict', 'Reload the saved workflow and try again.');
+
+function hasOfficialLinearSaveIssue(
+  tools: readonly AuthoringToolDescriptor[],
+  connectionIds: ReadonlySet<string>,
+) {
+  return tools.some(
+    (tool) => connectionIds.has(tool.connectionId) && tool.toolName === OFFICIAL_LINEAR_ISSUE_TOOL,
+  );
+}
 
 type GeneratedWorkflow = {
   plan: WorkflowPlan;
@@ -583,6 +605,14 @@ export const generate = action({
     connectionIds: v.array(v.id('integrations')),
     /** Optional model connection for a runtime judge step. */
     judgeModelId: v.optional(v.union(v.id('integrations'), v.null())),
+    /** Optional bounded patch against one saved draft revision. */
+    patch: v.optional(
+      v.object({
+        automationId: v.id('sessionAutomations'),
+        revision: v.number(),
+        instruction: v.string(),
+      }),
+    ),
   },
   returns: v.object({
     plan: workflowPlanValidator,
@@ -604,6 +634,37 @@ export const generate = action({
     }
     if (args.prompt.trim().length === 0 || args.prompt.length > 4_000) {
       return appError('invalid_workflow', 'Enter a prompt of at most 4,000 characters.');
+    }
+
+    let patchBase: {
+      plan: WorkflowPlan;
+      draft: AuthoringDraft;
+      instruction: string;
+      prompt: string;
+    } | null = null;
+    if (args.patch) {
+      const instruction = parseAuthoringText(
+        args.patch.instruction,
+        WORKFLOW_AUTHORING_LIMITS.promptChars,
+        { allowLineBreaks: true },
+      );
+      if (!instruction.ok) {
+        return appError(
+          'invalid_workflow',
+          'Enter a patch instruction of at most 4,000 characters.',
+        );
+      }
+      const saved = await ctx.runQuery(internal.sessionAutomation.savedPlanForAction, {
+        expectedOrgId: args.expectedOrgId,
+        automationId: args.patch.automationId,
+        revision: args.patch.revision,
+      });
+      patchBase = {
+        plan: saved.plan,
+        draft: authoringDraftFromPlan(saved.plan),
+        instruction: instruction.value,
+        prompt: saved.prompt,
+      };
     }
 
     async function loadConnection(id: Id<'integrations'>) {
@@ -635,6 +696,13 @@ export const generate = action({
     }
 
     const judgeModelId = args.judgeModelId ?? null;
+    if (
+      patchBase?.plan.steps.some(
+        (step) => step.type === 'judge' && step.connectionId !== judgeModelId,
+      )
+    ) {
+      return appError('invalid_workflow', 'A patch must keep the saved runtime judgment model.');
+    }
     if (judgeModelId !== null) {
       const judge = await loadConnection(judgeModelId);
       if (
@@ -647,7 +715,9 @@ export const generate = action({
     }
 
     const descriptors: AuthoringToolDescriptor[] = [];
-    let oversizedToolSchemas = 0;
+    const officialLinearConnectionIds = new Set<string>();
+    let largeToolSchemas = 0;
+    let runtimeIncompatibleToolSchemas = 0;
     for (const connectionId of args.connectionIds) {
       const connection = await loadConnection(connectionId);
       if (connection.state !== 'connected' || connection.secret === null) {
@@ -655,6 +725,9 @@ export const generate = action({
           'workflow_connections_required',
           'Every selected MCP connection must be connected.',
         );
+      }
+      if (mcpTargetFor(connection.providerId, connection.config)?.url === OFFICIAL_LINEAR_MCP_URL) {
+        officialLinearConnectionIds.add(connectionId);
       }
       const opened = await withMcpConnection(
         {
@@ -670,12 +743,17 @@ export const generate = action({
         },
         async (mcp) => {
           for (const tool of mcp.tools) {
-            // Discovery already filters tools by the catalog pins or workspace preset.
+            // Discovery already filters tools by the catalog pins, workspace preset,
+            // and the MCP transport schema bound (32 KiB). Keep the exact schema for
+            // authoring and validation; only reject a schema the runtime can never
+            // accept even after conservative annotation compaction.
             const schema = tool.inputSchema;
-            if (new TextEncoder().encode(JSON.stringify(schema)).byteLength > 8_192) {
-              oversizedToolSchemas += 1;
+            const runtimeSchema = runtimeToolInputSchema(schema);
+            if (runtimeSchema === null) {
+              runtimeIncompatibleToolSchemas += 1;
               continue;
             }
+            if (runtimeSchema.compacted) largeToolSchemas += 1;
             descriptors.push({
               connectionId,
               connectionName: connection.label,
@@ -701,7 +779,8 @@ export const generate = action({
         console.warn('Workflow authoring tool count exceeded', {
           eligibleToolsSeen: descriptors.length,
           limit: WORKFLOW_AUTHORING_LIMITS.tools,
-          oversizedToolSchemas,
+          largeToolSchemas,
+          runtimeIncompatibleToolSchemas,
         });
         return appError(
           'workflow_authoring_failed',
@@ -712,7 +791,12 @@ export const generate = action({
     const catalogDiagnostics = {
       eligibleReads: descriptors.filter((tool) => tool.mode === 'read').length,
       eligibleWrites: descriptors.filter((tool) => tool.mode === 'write').length,
-      oversizedToolSchemas,
+      largeToolSchemas,
+      runtimeIncompatibleToolSchemas,
+      officialLinearSaveIssueEligible: hasOfficialLinearSaveIssue(
+        descriptors,
+        officialLinearConnectionIds,
+      ),
     };
     if (descriptors.length === 0) {
       console.warn('Workflow authoring found no eligible tools', catalogDiagnostics);
@@ -722,18 +806,59 @@ export const generate = action({
       );
     }
 
+    const requiredPatchTools: AuthoringToolDescriptor[] = [];
+    if (patchBase) {
+      const byKey = new Map(
+        descriptors.map((tool) => [`${tool.connectionId}\u0000${tool.toolName}`, tool]),
+      );
+      for (const step of patchBase.plan.steps) {
+        if (step.type !== 'mcp') continue;
+        const descriptor = byKey.get(`${step.connectionId}\u0000${step.toolName}`);
+        if (!descriptor || descriptor.mode !== step.mode) {
+          return appError(
+            'workflow_connections_required',
+            'The saved plan uses an MCP tool that is no longer eligible.',
+          );
+        }
+        if (!requiredPatchTools.includes(descriptor)) requiredPatchTools.push(descriptor);
+      }
+    }
+
     const configuredModel = authoring.config.defaultModel?.trim();
     const model =
       configuredModel || (authoring.providerId === 'openai' ? 'gpt-6-luna' : 'claude-sonnet-4-5');
-    const payload = authoringPayload({
-      provider: authoring.providerId,
-      model,
-      prompt: args.prompt,
-      descriptors,
-      judgeAvailable: judgeModelId !== null,
-    });
+    const shortlist = patchBase
+      ? authoringPatchToolShortlist(descriptors, patchBase.instruction, patchBase.draft)
+      : authoringToolShortlist(descriptors, args.prompt);
+    const officialLinearSaveIssueShortlisted = hasOfficialLinearSaveIssue(
+      shortlist.matches,
+      officialLinearConnectionIds,
+    );
+    const payload = patchBase
+      ? authoringPatchPayload({
+          provider: authoring.providerId,
+          model,
+          instruction: patchBase.instruction,
+          prompt: patchBase.prompt,
+          base: patchBase.draft,
+          descriptors,
+          judgeAvailable: judgeModelId !== null,
+          shortlist,
+        })
+      : authoringPayload({
+          provider: authoring.providerId,
+          model,
+          prompt: args.prompt,
+          descriptors,
+          judgeAvailable: judgeModelId !== null,
+          shortlist,
+        });
     if (!payload) {
-      console.warn('Workflow authoring catalog payload exceeded', catalogDiagnostics);
+      console.warn('Workflow authoring catalog payload exceeded', {
+        ...catalogDiagnostics,
+        shortlistedTools: shortlist.matches.length,
+        officialLinearSaveIssueShortlisted,
+      });
       return appError('workflow_authoring_failed', 'The selected tool metadata is too large.');
     }
 
@@ -753,7 +878,9 @@ export const generate = action({
       modelSource: configuredModel ? 'configured' : 'fallback',
     };
     const signal = AbortSignal.timeout(60_000);
-    const discovered = new Set<AuthoringToolDescriptor>();
+    const discovered = new Set<AuthoringToolDescriptor>(shortlist.matches);
+    for (const tool of requiredPatchTools) discovered.add(tool);
+    let searchCount = 0;
     let text: string | null;
     for (let round = 0; ; round += 1) {
       let response: Response;
@@ -798,6 +925,7 @@ export const generate = action({
           'Tool catalog search was invalid or exceeded its limit.',
         );
       }
+      searchCount += 1;
       const results = searchAuthoringTools(descriptors, search);
       for (const tool of results.matches) discovered.add(tool);
       payload.messages.push(
@@ -805,16 +933,66 @@ export const generate = action({
         { role: 'user', content: JSON.stringify({ searchResults: results }) },
       );
     }
-    const draft = parseAuthoringDraft(text, { judgeAvailable: judgeModelId !== null });
-    if (!draft.ok) {
-      console.warn('Workflow authoring rejected the model draft', catalogDiagnostics);
-      return appError('invalid_workflow', draft.message);
-    }
     const offered = [...discovered];
-    const checked = validateAuthoringDraftTools(draft.value, offered);
-    if (!checked.ok) return appError('invalid_workflow', checked.message);
+    const rejectionDiagnostics = {
+      ...diagnostics,
+      ...catalogDiagnostics,
+      shortlistedTools: shortlist.matches.length,
+      searchCount,
+      offeredReads: offered.filter((tool) => tool.mode === 'read').length,
+      offeredWrites: offered.filter((tool) => tool.mode === 'write').length,
+      officialLinearSaveIssueShortlisted,
+      officialLinearSaveIssueOffered: hasOfficialLinearSaveIssue(
+        offered,
+        officialLinearConnectionIds,
+      ),
+    };
+    let draftValue: AuthoringDraft;
+    if (patchBase) {
+      const parsedPatch = parseAuthoringPatch(text);
+      if (!parsedPatch.ok) {
+        console.warn('Workflow authoring rejected the model patch', {
+          ...diagnostics,
+          stage: 'patch',
+        });
+        return appError('invalid_workflow', parsedPatch.message);
+      }
+      const applied = applyAuthoringPatch(patchBase.draft, parsedPatch.value);
+      if (!applied.ok) {
+        console.warn('Workflow authoring rejected the model patch', {
+          ...diagnostics,
+          stage: 'apply',
+        });
+        return appError('invalid_workflow', applied.message);
+      }
+      draftValue = applied.value;
+    } else {
+      const draft = parseAuthoringDraft(text, { judgeAvailable: judgeModelId !== null });
+      if (!draft.ok) {
+        console.warn('Workflow authoring rejected the model draft', {
+          ...rejectionDiagnostics,
+          stage: 'parse',
+        });
+        return appError('invalid_workflow', draft.message);
+      }
+      draftValue = draft.value;
+    }
+    const checked = validateAuthoringDraftTools(draftValue, offered);
+    if (!checked.ok) {
+      console.warn('Workflow authoring rejected the model draft', {
+        ...rejectionDiagnostics,
+        stage: 'tools',
+      });
+      return appError('invalid_workflow', checked.message);
+    }
     const built = buildWorkflowPlanFromDraft(checked.value, offered, judgeModelId);
-    if (!built.ok) return appError('invalid_workflow', built.message);
+    if (!built.ok) {
+      console.warn('Workflow authoring rejected the model draft', {
+        ...rejectionDiagnostics,
+        stage: 'plan',
+      });
+      return appError('invalid_workflow', built.message);
+    }
 
     const validated = await ctx.runQuery(internal.sessionAutomation.validatePlan, {
       expectedOrgId: args.expectedOrgId,
@@ -825,6 +1003,29 @@ export const generate = action({
       steps: validated.steps,
       judgeIncluded: built.value.steps.some((step) => step.type === 'judge'),
     };
+  },
+});
+
+/** Load one saved normalized plan for a patch action, checking tenant and revision. */
+export const savedPlanForAction = internalQuery({
+  args: {
+    expectedOrgId: v.string(),
+    automationId: v.id('sessionAutomations'),
+    revision: v.number(),
+  },
+  returns: v.object({ plan: workflowPlanValidator, prompt: v.string() }),
+  handler: async (ctx, args): Promise<{ plan: WorkflowPlan; prompt: string }> => {
+    const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (!workspace) return appError('workflow_not_configured', 'Workspace setup is incomplete.');
+    const row = await automationRowFor(ctx, workspace._id, args.automationId);
+    if (!row) return appError('automation_not_found', 'That automation no longer exists.');
+    if (row.revision !== args.revision) return conflict();
+    if (!row.plan)
+      return appError('invalid_workflow', 'The saved automation has no workflow plan.');
+    const validated = validateWorkflowPlan(row.plan);
+    if (!validated.ok) return appError('invalid_workflow', validated.message);
+    return { plan: validated.value, prompt: row.prompt };
   },
 });
 
