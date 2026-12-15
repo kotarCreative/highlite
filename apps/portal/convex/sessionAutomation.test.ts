@@ -221,7 +221,11 @@ type Fixture = {
   caller: ReturnType<typeof identityFor>;
 };
 
-async function setupConnections(t: Test, slug = 'plan'): Promise<Fixture> {
+async function setupConnections(
+  t: Test,
+  slug = 'plan',
+  modelConfig: Record<string, string> = { defaultModel: 'gpt-test' },
+): Promise<Fixture> {
   const seed = await seedTenant(t, slug);
   stubEnv(seed.orgId);
   const workspaceId = await seedWorkspace(t, seed.orgId);
@@ -229,7 +233,7 @@ async function setupConnections(t: Test, slug = 'plan'): Promise<Fixture> {
     workspaceId,
     orgId: seed.orgId,
     providerId: 'openai',
-    config: { defaultModel: 'gpt-test' },
+    config: modelConfig,
     secret: { apiKey: MODEL_KEY },
   });
   const toolId = await seedConnection(t, {
@@ -414,6 +418,8 @@ function mockFetch(options: {
   authoringDraft?: unknown;
   provider?: () => Response;
   mcpTools?: Array<Record<string, unknown>>;
+  mcpToolPages?: Record<string, { tools: Array<Record<string, unknown>>; nextCursor?: string }>;
+  destructiveWrite?: boolean;
   mcpUrl?: string;
   tokenUrl?: string;
   token?: string;
@@ -445,15 +451,26 @@ function mockFetch(options: {
     if (url.startsWith('https://api.openai.com/') || url.startsWith('https://api.anthropic.com/')) {
       if (options.provider) return options.provider();
       const serialized = JSON.stringify(body);
+      const messages = (body as { messages?: { role: string }[] })?.messages ?? [];
+      const searches = messages.filter((message) => message.role === 'assistant').length;
+      const toolNames = [
+        ...new Set(
+          (
+            (options.authoringDraft as { steps?: { toolName?: string }[] } | undefined)?.steps ?? []
+          ).flatMap((step) => (step.toolName ? [step.toolName] : [])),
+        ),
+      ];
       const content = serialized.includes('HIGH_LITE_WORKFLOW_AUTHORING_V1')
         ? JSON.stringify(
-            options.authoringDraft ?? {
-              version: 1,
-              read: null,
-              write: null,
-              judge: null,
-              reason: 'none',
-            },
+            toolNames[searches]
+              ? { action: 'search_tools', query: toolNames[searches] }
+              : (options.authoringDraft ?? {
+                  version: 1,
+                  read: null,
+                  write: null,
+                  judge: null,
+                  reason: 'none',
+                }),
           )
         : '{"decision":true,"reason":"ok"}';
       return Response.json({
@@ -468,7 +485,11 @@ function mockFetch(options: {
     if (url === mcpUrl) {
       const rpc =
         typeof init?.body === 'string'
-          ? (JSON.parse(init.body) as { id?: number; method?: string })
+          ? (JSON.parse(init.body) as {
+              id?: number;
+              method?: string;
+              params?: { cursor?: string };
+            })
           : {};
       if (rpc.method === 'initialize')
         return Response.json(
@@ -488,7 +509,7 @@ function mockFetch(options: {
         return Response.json({
           jsonrpc: '2.0',
           id: rpc.id,
-          result: {
+          result: options.mcpToolPages?.[rpc.params?.cursor ?? ''] ?? {
             tools: options.mcpTools ?? [
               {
                 name: 'lookup',
@@ -513,7 +534,10 @@ function mockFetch(options: {
                   required: ['title', 'body'],
                   additionalProperties: false,
                 },
-                annotations: { readOnlyHint: false, destructiveHint: false },
+                annotations: {
+                  readOnlyHint: false,
+                  destructiveHint: options.destructiveWrite ?? false,
+                },
               },
             ],
           },
@@ -589,6 +613,148 @@ afterEach(() => {
 });
 
 describe('generic workflow authoring', () => {
+  test('offers a Linear issue write from a catalog beyond the old count and byte limits', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'linear-authoring', { defaultModel: 'gpt-6.2-sol' });
+    const linearUrl = 'https://mcp.linear.app/mcp';
+    const linear = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: linearUrl, permission: 'admin' },
+      secret: { token: MCP_TOKEN },
+    });
+    const prompt = 'Create a Linear bug ticket in the Engineering team from the recording.';
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      mcpUrl: linearUrl,
+      mcpToolPages: {
+        '': {
+          tools: Array.from({ length: 45 }, (_, index) => ({
+            name: `read_${index}`,
+            description: 'Read a record.',
+            annotations: { readOnlyHint: true },
+            inputSchema: {
+              type: 'object',
+              properties: { query: { type: 'string', description: 'Description '.repeat(130) } },
+            },
+          })),
+          nextCursor: 'linear-next',
+        },
+        'linear-next': {
+          tools: [
+            {
+              name: 'save_issue',
+              description: 'Create or update an issue. Omit id to create.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  team: { type: 'string' },
+                  title: { type: 'string' },
+                  description: { type: 'string' },
+                  labels: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['team', 'title'],
+              },
+            },
+          ],
+        },
+      },
+      authoringDraft: {
+        version: 1,
+        start: 's0',
+        steps: [
+          {
+            id: 's0',
+            type: 'mcp',
+            connectionId: linear,
+            toolName: 'save_issue',
+            arguments: [
+              { name: 'team', source: { kind: 'literal', value: 'Engineering' } },
+              { name: 'title', source: { kind: 'literal', value: 'Bug from recording' } },
+              { name: 'description', source: { kind: 'input' } },
+            ],
+            next: 's1',
+          },
+          { id: 's1', type: 'stop', outcome: 'completed', reason: 'Created the Linear issue.' },
+        ],
+        reason: 'Create a Linear issue with recording details.',
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const generated = await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt,
+      modelId: fixture.modelId,
+      connectionIds: [linear],
+    });
+    const provider = calls.find(({ url }) => url === 'https://api.openai.com/v1/chat/completions');
+    expect(provider?.body).toMatchObject({ model: 'gpt-6.2-sol' });
+    expect(JSON.stringify(provider?.body)).not.toContain('save_issue');
+    expect(JSON.stringify(calls.at(-1)?.body)).toContain('save_issue');
+    expect(JSON.stringify(calls.at(-1)?.body)).not.toContain('read_44');
+    expect(calls.filter(({ url }) => url === linearUrl).map(({ body }) => body)).toContainEqual(
+      expect.objectContaining({ method: 'tools/list', params: { cursor: 'linear-next' } }),
+    );
+    expect(generated.plan.steps).toContainEqual(
+      expect.objectContaining({ connectionId: linear, toolName: 'save_issue', mode: 'write' }),
+    );
+    expect(JSON.stringify(calls)).not.toContain('tools/call');
+  });
+
+  test('logs only safe diagnostics when the configured authoring model request fails', async () => {
+    const fixture = await setupConnections(newTest(), 'plan', { defaultModel: 'gpt-6.2-sol' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      provider: () =>
+        Response.json({ error: { message: 'private upstream text' } }, { status: 400 }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(
+        fixture.caller.action(api.sessionAutomation.generate, {
+          expectedOrgId: fixture.seed.orgId,
+          prompt: PROMPT,
+          modelId: fixture.modelId,
+          connectionIds: [fixture.toolId],
+        }),
+      ).rejects.toThrow('The authoring model was unavailable.');
+      const request = calls.find(({ url }) => url === 'https://api.openai.com/v1/chat/completions');
+      expect(request?.body).toMatchObject({ model: 'gpt-6.2-sol' });
+      expect(request?.body).not.toHaveProperty('temperature');
+      expect(warn.mock.calls).toContainEqual([
+        'Workflow authoring provider request failed',
+        { provider: 'openai', modelSource: 'configured', failure: 'http', status: 400 },
+      ]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private upstream text');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('uses GPT-6 Luna when the OpenAI connection has no configured model', async () => {
+    const fixture = await setupConnections(newTest(), 'plan', {});
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      authoringDraft: authoringDraft(fixture.toolId),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+    });
+
+    const request = calls.find(({ url }) => url === 'https://api.openai.com/v1/chat/completions');
+    expect(request?.body).toMatchObject({ model: 'gpt-6-luna' });
+    expect(request?.body).not.toHaveProperty('temperature');
+  });
+
   test('authors a plan from prompt and tool metadata, then saves and enables it', async () => {
     const t = newTest();
     const fixture = await setupConnections(t);
@@ -619,8 +785,10 @@ describe('generic workflow authoring', () => {
     expect(judge?.type === 'judge' ? judge.connectionId : null).toBe(judgeModelId);
 
     const authoringCall = calls.find(({ url }) => url.includes('api.openai.com'));
-    expect(authoringCall).toBeDefined();
-    const authoringBody = JSON.stringify(authoringCall?.body);
+    expect(authoringCall?.body).toMatchObject({ model: 'gpt-test' });
+    const authoringBody = JSON.stringify(
+      calls.filter(({ url }) => url.includes('api.openai.com')).at(-1)?.body,
+    );
     expect(authoringBody).toContain(PROMPT);
     expect(authoringBody).toContain('inputSchema');
     expect(authoringBody).toContain('query');
@@ -813,7 +981,7 @@ describe('generic workflow authoring', () => {
     expect(await runsFor(t, workspaceId)).toHaveLength(0);
   });
 
-  test('accepts safe custom reads but rejects custom writes even with Full access', async () => {
+  test('authors workspace MCP writes only on write-enabled connections', async () => {
     const t = newTest();
     const fixture = await setupConnections(t, 'custom');
     const customRead = await seedConnection(t, {
@@ -881,13 +1049,39 @@ describe('generic workflow authoring', () => {
     };
     const { fetchMock: writeFetch } = mockFetch({ frames: [], authoringDraft: writeDraft });
     vi.stubGlobal('fetch', writeFetch);
+    const write = await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      connectionIds: [customWrite],
+      judgeModelId: null,
+    });
+    expect(write.plan.steps).toContainEqual(
+      expect.objectContaining({
+        connectionId: customWrite,
+        toolName: 'create_note',
+        mode: 'write',
+      }),
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        frames: [],
+        authoringDraft: {
+          ...writeDraft,
+          steps: writeDraft.steps.map((step) =>
+            step.type === 'mcp' ? { ...step, connectionId: customRead } : step,
+          ),
+        },
+      }).fetchMock,
+    );
     await expect(
       fixture.caller.action(api.sessionAutomation.generate, {
         expectedOrgId: fixture.seed.orgId,
         prompt: PROMPT,
         modelId: fixture.modelId,
-        connectionIds: [customWrite],
-        judgeModelId: null,
+        connectionIds: [customRead],
       }),
     ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
   });
@@ -946,8 +1140,23 @@ describe('generic workflow authoring', () => {
 });
 
 describe('generic workflow dispatch and broker', () => {
-  async function enabledFixture(t: Test) {
-    const fixture = await setupPlan(t);
+  async function enabledFixture(t: Test, workspaceWrite = false) {
+    const base = await setupPlan(t);
+    const fixture = workspaceWrite
+      ? {
+          ...base,
+          plan: planFor(
+            base.modelId,
+            await seedConnection(t, {
+              workspaceId: base.workspaceId,
+              orgId: base.seed.orgId,
+              providerId: MCP_CUSTOM_PROVIDER_ID,
+              config: { url: MCP_URL, permission: 'admin' },
+              secret: { token: MCP_TOKEN },
+            }),
+          ),
+        }
+      : base;
     await fixture.caller.mutation(api.sessionAutomation.save, {
       expectedOrgId: fixture.seed.orgId,
       revision: 0,
@@ -1111,72 +1320,85 @@ describe('generic workflow dispatch and broker', () => {
     expect(finished?.status).toBe('completed');
   });
 
-  test('broker allows one tool-free judgment and exact read/write arguments', async () => {
-    const t = newTest();
-    const fixture = await enabledFixture(t);
-    const capture = await seedCapture(t, {
-      orgId: fixture.seed.orgId,
-      createdAt: Date.now() + 1_000,
-      status: 'processed',
-    });
-    const run = await startRun(t, fixture, capture);
-    await expect(
-      t.mutation(internal.sessionAutomation.grant, {
-        runId: run.runId,
-        permitHash: await automationDigest(run.permit),
-        tools: ['step.s0', 'step.s3'],
-        modes: { 'step.s0': 'read', 'step.s3': 'write' },
-      }),
-    ).resolves.toBe(true);
+  test.each([false, true])(
+    'broker matches exact arguments and rejects repeated writes (workspace=%s)',
+    async (workspaceWrite) => {
+      const t = newTest();
+      const fixture = await enabledFixture(t, workspaceWrite);
+      if (workspaceWrite) {
+        const olderCapture = await seedCapture(t, {
+          orgId: fixture.seed.orgId,
+          createdAt: Date.now() + 1_000,
+          status: 'processed',
+          disclosure: 2,
+        });
+        await expect(startRun(t, fixture, olderCapture)).rejects.toThrow('Run did not start');
+      }
+      const capture = await seedCapture(t, {
+        orgId: fixture.seed.orgId,
+        createdAt: Date.now() + 1_000,
+        status: 'processed',
+        disclosure: 3,
+      });
+      const run = await startRun(t, fixture, capture);
+      await expect(
+        t.mutation(internal.sessionAutomation.grant, {
+          runId: run.runId,
+          permitHash: await automationDigest(run.permit),
+          tools: ['step.s0', 'step.s3'],
+          modes: { 'step.s0': 'read', 'step.s3': 'write' },
+        }),
+      ).resolves.toBe(true);
 
-    const { fetchMock } = mockFetch({ frames: [] });
-    vi.stubGlobal('fetch', fetchMock);
+      const { fetchMock } = mockFetch({ frames: [], destructiveWrite: workspaceWrite });
+      vi.stubGlobal('fetch', fetchMock);
 
-    const model = await broker(t, run.runId, run.permit, { op: 'model', input: {} });
-    expect(model.status).toBe(403);
+      const model = await broker(t, run.runId, run.permit, { op: 'model', input: {} });
+      expect(model.status).toBe(403);
 
-    const judge = await broker(t, run.runId, run.permit, {
-      op: 'judge',
-      input: { instruction: 'Continue?', text: 'A recording.', context: '' },
-    });
-    expect(await judge.json()).toEqual({ ok: true, decision: { decision: true, reason: 'ok' } });
-    const secondJudge = await broker(t, run.runId, run.permit, {
-      op: 'judge',
-      input: { instruction: 'Continue?', text: 'A recording.', context: '' },
-    });
-    expect(secondJudge.status).toBe(200);
-    expect(await secondJudge.json()).toEqual({
-      ok: true,
-      decision: { decision: true, reason: 'ok' },
-    });
+      const judge = await broker(t, run.runId, run.permit, {
+        op: 'judge',
+        input: { instruction: 'Continue?', text: 'A recording.', context: '' },
+      });
+      expect(await judge.json()).toEqual({ ok: true, decision: { decision: true, reason: 'ok' } });
+      const secondJudge = await broker(t, run.runId, run.permit, {
+        op: 'judge',
+        input: { instruction: 'Continue?', text: 'A recording.', context: '' },
+      });
+      expect(secondJudge.status).toBe(200);
+      expect(await secondJudge.json()).toEqual({
+        ok: true,
+        decision: { decision: true, reason: 'ok' },
+      });
 
-    const read = await broker(t, run.runId, run.permit, {
-      op: 'tool',
-      name: 'step.s0',
-      args: { query: 'setting' },
-    });
-    expect(await read.json()).toEqual({ ok: true, text: 'ok' });
+      const read = await broker(t, run.runId, run.permit, {
+        op: 'tool',
+        name: 'step.s0',
+        args: { query: 'setting' },
+      });
+      expect(await read.json()).toEqual({ ok: true, text: 'ok' });
 
-    const wrongArgs = await broker(t, run.runId, run.permit, {
-      op: 'tool',
-      name: 'step.s3',
-      args: { title: 'Only a title' },
-    });
-    expect(await wrongArgs.json()).toEqual({ ok: false, uncertain: false });
+      const wrongArgs = await broker(t, run.runId, run.permit, {
+        op: 'tool',
+        name: 'step.s3',
+        args: { title: 'Only a title' },
+      });
+      expect(await wrongArgs.json()).toEqual({ ok: false, uncertain: false });
 
-    const write = await broker(t, run.runId, run.permit, {
-      op: 'tool',
-      name: 'step.s3',
-      args: { title: 'A title', body: 'A body' },
-    });
-    expect(await write.json()).toEqual({ ok: true, text: 'ok' });
-    const secondWrite = await broker(t, run.runId, run.permit, {
-      op: 'tool',
-      name: 'step.s3',
-      args: { title: 'A title', body: 'A body' },
-    });
-    expect(await secondWrite.json()).toEqual({ ok: false, uncertain: false });
-  });
+      const write = await broker(t, run.runId, run.permit, {
+        op: 'tool',
+        name: 'step.s3',
+        args: { title: 'A title', body: 'A body' },
+      });
+      expect(await write.json()).toEqual({ ok: true, text: 'ok' });
+      const secondWrite = await broker(t, run.runId, run.permit, {
+        op: 'tool',
+        name: 'step.s3',
+        args: { title: 'A title', body: 'A body' },
+      });
+      expect(await secondWrite.json()).toEqual({ ok: false, uncertain: false });
+    },
+  );
 
   test('broker mints, reuses, and refreshes a run-scoped OAuth token', async () => {
     const t = newTest();

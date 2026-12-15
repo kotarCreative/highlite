@@ -176,8 +176,8 @@ export function ModelsAndToolsFields({
       <div className="space-y-2 border-t px-4 py-4">
         <h3 className="text-sm font-medium">MCP connections</h3>
         <p className="text-xs leading-5 text-muted-foreground">
-          Choose the servers the plan may call. Only eligible tools are offered; custom servers are
-          read-only.
+          Choose the servers the plan may call. Only tools allowed by each server’s configured
+          permission are offered.
         </p>
         {mcp.length === 0 ? (
           <p className="text-sm text-muted-foreground">

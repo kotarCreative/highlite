@@ -281,8 +281,8 @@ export function ConnectionForm({
           />
           {field.key === 'permission' && isEdit && config[field.key] === '' ? (
             <p className="text-xs text-muted-foreground">
-              This connection currently allows non-destructive writes. Choose a new permission to
-              save changes.
+              This connection uses the legacy non-destructive write permission: reads and
+              non-destructive writes are allowed. Choose a new permission to save changes.
             </p>
           ) : null}
           {fieldErrors[field.key] ? (

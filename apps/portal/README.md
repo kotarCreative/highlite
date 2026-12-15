@@ -649,13 +649,14 @@ A generated plan is a bounded, versioned graph. It may contain many ordered,
 reachable MCP steps, conditions, judgments, and writes, with these step types:
 
 - an empty-input guard that stops before any model or tool call;
-- read-only MCP tool calls, with typed arguments sourced from the recording text, a literal, or an
+- read MCP tool calls, with typed arguments sourced from the recording text, a literal, or an
   earlier read result;
 - optional tool-free model judgments that return a typed boolean decision and a short reason;
 - deterministic conditions on judgment decisions, with separate true/false branches;
-- approved non-destructive write MCP tool calls, pinned by the operator as `automatic`
-  (create-only), with typed arguments sourced from the recording text, an earlier read result, an
-  earlier judgment reason, or a literal;
+- approved write MCP tool calls, with typed arguments sourced from the recording text, an earlier
+  read result, an earlier judgment reason, or a literal. Catalog writes are pinned by the operator
+  as `automatic` (create-only); workspace MCP writes are allowed by the connection's configured
+  preset and remain explicit in the exact approved plan;
 - terminal stop steps.
 
 The graph is forward-only and every step must be reachable from the start. A data source must be
@@ -663,34 +664,43 @@ guaranteed on every path to the step that uses it. Graph size and run budgets ar
 64 steps, but at most **20 shared broker calls** (MCP + judgment), **8 judgments**, and **10 write
 steps** per run. Exceeding a shared budget is rejected with a clear error rather than silently
 truncating or executing an oversized plan. The operator catalog still caps writes at one per
-connection per run, and each write step is granted once atomically; an uncertain write is never
-retried. Plans execute in one sandbox; there is no checkpointing or multi-worker segmentation, so
-a slow run can still hit the single-worker timeout and end without a retry.
+connection per run, while workspace MCP writes count against the shared budgets; each write step
+is granted once atomically, and an uncertain write is never retried. Plans execute in one sandbox;
+there is no checkpointing or multi-worker segmentation, so a slow run can still hit the
+single-worker timeout and end without a retry.
 
 If no runtime judgment model is selected, the plan is deterministic and makes **no model call at
 runtime**, even with multiple reads and branches. The authoring model is used only for Generate,
-never as an implicit runtime step. The model never chooses tools outside the selected eligible list
-or widens arguments. Catalog tools use their operator-pinned modes. Workspace custom/OAuth MCP
-connections are eligible for safe read tools only; custom writes are rejected instead of guessed.
+never as an implicit runtime step. OpenAI authoring uses `gpt-6-luna` when the connection's
+**Default model** is blank; a saved model takes precedence. The model never chooses tools outside
+the selected eligible list or widens arguments. Catalog tools use their operator-pinned modes.
+Workspace custom/OAuth MCP connections follow their configured preset in both generation and
+runtime: **Read-only** allows reads only, a legacy non-destructive write connection allows reads
+and non-destructive writes, and **Full access** allows all discovered tools including destructive
+ones. Every write or destructive step remains explicit in the reviewed plan and requires exact
+approval.
 
 Editing the prompt, authoring/judgment model, or MCP connections requires regenerating and
 re-approving the plan. Saving a draft changes nothing; **Approve & enable** publishes the exact
 saved revision and its connection pins. Pausing stops new dispatch and revokes further broker
 requests.
 
-Only recordings uploaded with the current disclosure after activation qualify. Failed processing,
-prior uploads, and the legacy relay never trigger runs. The model receives bounded captions and
-narration plus optional read output; selected MCP tools may receive relevant details in their
-arguments. Screenshots, audio, the raw ZIP, and host labels are excluded. The run may make many
-ordered MCP and judgment calls within the shared budgets above. An uncertain write is never
-retried. Run status expires with the recording, not with data stored on third-party sites.
+Only recordings uploaded with the disclosure required by the approved plan after activation
+qualify. Read/judgment-only plans require marker version 2; plans with writes require the existing
+marker version 3. Failed processing, prior uploads, and the legacy
+relay never trigger runs. The model receives bounded captions and narration plus optional read
+output; selected MCP tools may receive relevant details in their arguments. Screenshots, audio,
+the raw ZIP, and host labels are excluded. The run may make many ordered MCP and judgment calls
+within the shared budgets above. An uncertain write is never retried. Run status expires with the
+recording, not with data stored on third-party sites.
 
 MCP servers are either added by a workspace admin, which is trusted at workspace level and is not
-reviewed by the deployment operator, or pinned in the optional operator catalog. Generate uses
-operator-reviewed catalog connections plus safe custom reads. Workspace MCP connections use either
-a bearer token or OAuth client credentials. OAuth access tokens are minted at run start, stored
-encrypted with the run, and never sent to the isolated executor. Every call still transits Convex;
-the isolated executor never contacts an MCP server directly.
+reviewed by the deployment operator, or pinned in the optional operator catalog. Generation and
+runtime use catalog connections according to their operator pins and workspace connections
+according to their configured permission preset. Workspace MCP connections use either a bearer
+token or OAuth client credentials. OAuth access tokens are minted at run start, stored encrypted
+with the run, and never sent to the isolated executor. Every call still transits Convex; the
+isolated executor never contacts an MCP server directly.
 
 ### Isolated executor setup
 
@@ -1246,9 +1256,12 @@ and security model.
   **Use provider default** keeps the same default as leaving the setting blank.
 - To add an MCP server, choose **Custom MCP server**, enter the public HTTPS URL, choose
   **Read-only** (default) or **Full access**, and save a bearer token. There is no configurable
-  change limit. Full access includes destructive tools advertised by the server but does not
-  enable writes in generated automations. Convex is the only egress point; redirects, plain
-  HTTP, and private or loopback hosts are rejected.
+  change limit. Generated automations follow that preset: Read-only allows reads only, legacy
+  non-destructive write connections allow reads and non-destructive writes, and Full access
+  allows all advertised tools including destructive ones. Existing non-destructive write settings
+  stay until an admin chooses a new permission. Every write remains an exact reviewed plan step
+  with explicit approval. Convex is the only egress point; redirects, plain HTTP, and private or
+  loopback hosts are rejected.
 - For hosted endpoints and credential requirements, see
   [Test Linear, Jira Cloud, and GitHub](../../docs/integrations.md#test-linear-jira-cloud-and-github).
 - An admin-added MCP server is trusted at workspace level. This POC does not review the server

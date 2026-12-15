@@ -349,12 +349,14 @@ connection for execution.
   tools, and never retry after an uncertain write. A workspace-added connection chooses
   **Read-only** (tools with `readOnlyHint`) or **Full access** (including destructive tools),
   with no configurable change limit. Existing non-destructive write permissions stay in effect
-  until the admin explicitly chooses a new permission. Generated automations still only use reads
-  on workspace-added connections. The operator catalog keeps its deployment-pinned tool modes
-  and one write per connection per run. MCP annotations are server-provided hints, not a security
-  boundary; a compromised server can mislabel a destructive tool, so only connect trusted
-  servers. Do not claim SSRF-proof behavior or reviewed-tool guarantees for an
-  admin-supplied server; hardening and allowlisting are a later decision. The native Jira
+  until the admin explicitly chooses a new permission. Automation generation and runtime follow
+  the connection's preset: Read-only allows reads only; legacy non-destructive write allows reads
+  and non-destructive writes; Full access allows all discovered tools including destructive ones.
+  The operator catalog keeps its deployment-pinned tool modes and one write per connection per
+  run. MCP annotations are server-provided hints, not a security boundary; a compromised server
+  can mislabel a destructive tool, so only connect trusted servers. Do not claim SSRF-proof
+  behavior or reviewed-tool guarantees for an admin-supplied server; hardening and allowlisting
+  are a later decision. The native Jira
   integration is legacy, and relay recipes remain separate. The transport is the official
   `@modelcontextprotocol/client` package, wrapped by `convex/integrations/mcp.ts` so the endpoint,
   redirect, byte, session, live-grant, and no-uncertain-retry rules above stay in one owner.
@@ -390,26 +392,33 @@ invalidate the active grants. Never activate or replay legacy graph or automatio
   existing **20 runs/hour** workspace-wide cap applies across all automations. Exhausted capacity
   skips remaining dispatch rather than exceeding the limit or retrying implicitly.
 - A generated plan is a bounded, versioned graph. It may contain many ordered, reachable MCP
-  steps, conditions, judgments, and writes, with these step types: an empty-input guard, read-only
-  MCP calls, optional explicit tool-free model judgments, deterministic conditions with separate
-  branches, approved non-destructive write MCP calls, and stops. Arguments are typed sources:
+  steps, conditions, judgments, and writes, with these step types: an empty-input guard, read MCP
+  calls, optional explicit tool-free model judgments, deterministic conditions with separate
+  branches, approved write MCP calls (catalog `automatic` pins or workspace-preset writes,
+  including destructive tools under Full access), and stops. Arguments are typed sources:
   recording text, literal, read result text, or judgment reason.
 - Graph size and run budgets are separate. Validate reachable plans up to 64 steps, but enforce a
   shared per-run budget of 20 MCP/judgment broker calls, 8 judgments, and 10 write steps, plus a
   serialized-plan byte budget. Reject an oversized plan with a clear error; never silently drop
   steps, truncate, or segment it. Every step must be reachable, the graph moves forward only, and a
   data source or condition source must be guaranteed on every path to the step that uses it.
-- Per-connection write policy stays authoritative. Each write step is additionally tracked and
-  claimed once atomically by logical node, so multiple separately granted writes cannot be
-  replayed; an uncertain write is never retried.
+- Per-connection write policy stays authoritative: catalog connections keep their pinned
+  `automatic` create-only modes and one write per connection per run, while workspace connections
+  follow their configured preset, including destructive tools under Full access. Each write step
+  is tracked and claimed once atomically by logical node and counts against the shared write-step
+  budget, so multiple separately granted writes cannot be replayed; an uncertain write is never
+  retried.
 - The authoring model is one-time and distinct from runtime steps. It receives only the prompt and
   eligible tool names/descriptions/schemas (`tools/list` metadata, never `tools/call` results or
   recordings), and returns a strict bounded JSON draft. The server revalidates the draft against
   live connections and the exact schemas before building the canonical plan.
 - Catalog tools use their operator-pinned `read`/`automatic` modes. Workspace custom/OAuth MCP
-  endpoints are eligible for safe read tools only; custom writes and destructive tools are rejected
-  visibly rather than guessed. A plan may contain no judge step; in that case it is deterministic
-  and makes zero model calls at runtime.
+  endpoints follow their configured permission preset in both generation and runtime: Read-only
+  is eligible for reads only; legacy non-destructive write is eligible for reads and non-destructive
+  writes; Full access is eligible for all discovered tools including destructive ones. Write and
+  destructive steps remain explicit in the reviewed plan and require exact approval; unsupported
+  tools or arguments are rejected visibly rather than guessed. A plan may contain no judge step;
+  in that case it is deterministic and makes zero model calls at runtime.
 - The written plan, not a model turn, decides tools, arguments, branches, and writes. A generated
   plan is rendered as the exact flowchart and compiled by the canonical `convex/automations/workflowPlan.ts`
   into a confined `@opencode/codemode` script. The request never supplies runner source. An
@@ -433,18 +442,20 @@ invalidate the active grants. Never activate or replay legacy graph or automatio
   per-run broker interface. Keep every key and database binding outside the child. Convex checks
   each request under live tenant, capture, activation, connection, plan step, argument shape, and
   tool grants. No in-process fallback or general web access.
-- Read tools must be pinned read-only. Write tools must be pinned `automatic` (create-only, never
-  update/destructive) and are limited to one successful write per run. Atomically claim a write
-  and never retry after uncertainty. Pause revokes future broker calls, not requests already in
-  flight.
+- Catalog read tools must be pinned read-only and catalog write tools must be pinned `automatic`
+  (create-only, never update/destructive); catalog connections allow at most one successful write
+  per connection per run. Workspace MCP tools must stay within the connection's configured preset
+  (Read-only reads; legacy non-destructive writes; Full access including destructive tools), and
+  every write or destructive step remains subject to the shared write-step and broker budgets.
+  Atomically claim each write step once and never retry after uncertainty. Pause revokes future
+  broker calls, not requests already in flight.
 - The overview returns an exact `approvalToken` bound to the saved draft revision, plan digest,
   and every model/MCP connection scope, credential, and update pin. Enabling requires that token
   and revalidates it; a changed revision, plan, connection, or credential requires a fresh
   preview. The token is never stored in Convex.
-- **Disclosure is mode-specific.** A plan with a write step requires marker version 3, which
-  explicitly discloses that an approved automation can create content in an external service
-  where it may be retained. A read/judgment-only plan requires marker version 2. Version 2 must
-  never authorize a write.
+- **Disclosure is mode-specific.** A plan with any write step requires the existing marker
+  version 3. A read/judgment-only plan requires marker version 2. Version 2 must never authorize a
+  write.
 
 ## Stack and tooling
 

@@ -75,6 +75,72 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## MCP tool discovery pagination — 2026-12-14
+
+- **Convex:** Deployed the checked working tree based on `2424dc3` to `useful-salamander-394`
+  with message `portal 2424dc3 + MCP tools/list pagination and full-access discovery beyond 20 tools`.
+  MCP discovery follows pagination within bounded limits and no longer silently stops after 20
+  workspace tools. Plan generation logs eligible read and write counts and oversized-schema counts
+  on draft rejection without logging schemas or model output.
+- **Verification:** Root `pnpm check`, production dry run, and schema validation passed. No
+  schema, index, cron, environment, or secret changes. Formatting-only generated binding changes
+  were restored to their pre-deploy bytes. Anonymous capture-work returned 401 with
+  `Cache-Control: no-store`. The Worker and executor were not redeployed. Signed-in generation and
+  live Linear calls were not tested.
+
+## Workspace MCP automation permissions — 2026-12-14
+
+- **Convex:** Deployed the checked working tree based on `2424dc3` to `useful-salamander-394`
+  with message `portal 2424dc3 + MCP permission preset governs workflow authoring and broker, provider help`.
+  Plan generation and execution now honor workspace MCP permission presets. Read-only excludes
+  writes, legacy write permission excludes destructive calls, and Full access allows all
+  eligible discovered tools. Exact plan approval and the existing disclosure remain unchanged.
+- **Verification:** Root `pnpm check`, production dry run, and schema validation passed. No
+  schema, index, cron, environment, or secret changes. Convex regenerated Better Auth bindings
+  locally; the formatting-only changes were restored to their pre-deploy bytes. Anonymous
+  capture-work returned 401 with `Cache-Control: no-store`. The Worker and executor were not
+  redeployed. Signed-in generation and live Linear writes were not tested.
+
+## Automation authoring prompt update — 2026-12-14
+
+- **Convex:** Deployed the checked working tree based on `2424dc3`, including the previous
+  authoring hotfix, to `useful-salamander-394` with message
+  `portal 2424dc3 + workflow authoring prompt grounding for production`. The prompt directs
+  the model to use relevant eligible MCP tools and end each path with a completed or skipped
+  outcome. Tool eligibility and plan validation are unchanged.
+- **Verification:** Root `pnpm check`, the production dry run, and schema validation passed.
+  No schema, index, cron, environment, or secret changes. Anonymous capture-work returned 401
+  with `Cache-Control: no-store`. Signed-in generation was not tested. The Worker and executor
+  were not redeployed.
+
+## OpenAI automation authoring hotfix — 2026-12-14
+
+- **Convex:** Deployed the checked working tree based on `2424dc3` to `useful-salamander-394`
+  with message `portal 2424dc3 + OpenAI authoring temperature removal and safe logs`.
+  OpenAI authoring omits `temperature` and falls back to `gpt-6-luna` only when the connection
+  has no configured model. Provider failures log the provider, configured/fallback model source,
+  and HTTP status or timeout/transport category without logging request or response content.
+- **Verification:** Root `pnpm check`, production dry run, and schema validation passed. No
+  schema, index, cron, environment, or secret changes. Anonymous capture-work and automation
+  broker requests still return 401 with `Cache-Control: no-store`. Signed-in generation was not
+  tested. The Worker and executor were not redeployed.
+- **Rollback:** Redeploy the previous Convex functions from `2424dc3` if needed.
+
+## MCP connection permissions release — 2026-12-14
+
+- **Release:** `2424dc3` removes the configurable change limit from workspace-added MCP
+  connections and offers Read-only or Full access without widening legacy permissions.
+  Root `pnpm check` and the production Worker dry run passed.
+- **Convex:** deployed `portal 2424dc3cabbb` to `useful-salamander-394`. Schema validation
+  passed; no schema, index, cron, environment, or secret changes.
+- **Worker:** `f822d2cd-bc8d-4e79-b666-7f7a48cd35db` at 100%, message `portal 2424dc3cabbb`.
+  `/integrations` and `/sign-in` returned 200, `/` returned 307, and anonymous Convex
+  `/api/capture-upload/work` returned 401 with `Cache-Control: no-store`. No signed-in
+  provider tests were run. The processor and executor were not redeployed.
+- **Rollback:** the previous Worker version is `be68788c-0fe5-442f-b135-8545a41e3de6`.
+  The previous Convex release was `579c531`; roll both back if restoring the old MCP form
+  and validation together.
+
 ## Read gateway and compiler verification release — 2026-12-14
 
 - **Release:** `579c531` on `main`, including the shared private reader, isolated gateway

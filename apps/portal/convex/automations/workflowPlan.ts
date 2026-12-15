@@ -12,14 +12,14 @@
  *
  *   empty input guard
  *     -> any ordered/reachable reads, judgments, and conditions
- *     -> any approved non-destructive writes on permitted paths
+ *     -> any approved writes on permitted paths
  *     -> stop
  *
  * Graph size is bounded separately from the shared per-run broker-call,
  * judgment, and write budgets. A tool step names a workspace connection, an
  * exact tool, and a typed set of argument sources. `read` steps may only use
  * tools the operator reviewed as read-only. Catalog `write` steps may only use
- * operator-reviewed `automatic` tools; custom endpoints are read-only. This
+ * operator-reviewed `automatic` tools; workspace endpoints follow the configured preset. This
  * module is framework-free so the Convex action, the isolated executor, and
  * tests share one validator/compiler.
  */

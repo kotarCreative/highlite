@@ -756,7 +756,7 @@ function mcpPermissionConfigFields(): IntegrationConfigField[] {
       label: 'Tool permissions',
       kind: 'select',
       required: false,
-      help: 'Read-only shows tools marked read-only. Full access includes destructive tools, but generated automations still only use read tools.',
+      help: 'Read-only allows read tools only. Full access allows reads and writes, including destructive tools; generated automations follow this preset. Existing non-destructive write connections keep that legacy preset until a new permission is chosen.',
       defaultValue: 'read',
       options: [
         { value: 'read', label: 'Read-only' },

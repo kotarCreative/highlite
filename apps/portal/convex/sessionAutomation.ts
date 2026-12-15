@@ -6,14 +6,17 @@ import type { Id } from './_generated/dataModel';
 import { appError } from './lib/errors';
 import { automationJson } from './automations/automationExecutor';
 import { automationSecrets } from './automations/automationSecrets';
-import { mcpTargetFor } from './integrations/mcp';
+import { mcpPermissionAllows, mcpPlanMode, mcpTargetFor } from './integrations/mcp';
 import { withMcpConnection } from './integrations/mcpConnection';
 import {
   authoringPayload,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
   parseAuthoringProviderResponse,
+  readAuthoringSearch,
+  searchAuthoringTools,
   validateAuthoringDraftTools,
+  WORKFLOW_AUTHORING_LIMITS,
 } from './automations/workflowAuthoring';
 import type { AuthoringToolDescriptor } from './automations/workflowAuthoring';
 import {
@@ -112,8 +115,8 @@ type WorkflowPlanGate = { ok: true; value: GatedWorkflowPlan } | { ok: false; me
 /**
  * Revalidate the exact plan against the caller's live workspace connections.
  * Catalog read tools must be pinned read-only and catalog write tools must be
- * pinned `automatic` (create-only). Workspace custom endpoints are accepted for
- * read steps only; custom writes are rejected rather than guessed.
+ * pinned `automatic` (create-only). Workspace endpoints use their configured
+ * permissions; tool access is rediscovered before execution.
  */
 async function resolvePlanConnections(
   ctx: Parameters<typeof automationConnectionFor>[0],
@@ -149,8 +152,7 @@ async function resolvePlanConnections(
     const target = mcpTargetFor(resolved.connection.providerId, resolved.connection.config);
     if (!target) return null;
     if (target.tools === null) {
-      // Workspace custom/OAuth connections are safe for reads only.
-      if (step.mode !== 'read') return null;
+      if (!mcpPermissionAllows(target.permission, step.mode)) return null;
       continue;
     }
     const tool = target.tools.find((entry) => entry.name === step.toolName);
@@ -161,7 +163,7 @@ async function resolvePlanConnections(
   return { model: model ?? null, tools: [...byConnection.values()] };
 }
 
-// Separate from workspace connection settings: only reviewed catalog writes are eligible.
+// Catalog connections keep their own cap in addition to the shared plan budget.
 const CATALOG_WRITES_PER_CONNECTION_PER_RUN = 1;
 
 /** Report the reviewed catalog limit before dispatch; the broker also checks it atomically. */
@@ -181,8 +183,12 @@ async function planWriteBudgetIssue(
       return 'A write step references a connection outside this workspace.';
     }
     const target = mcpTargetFor(connection.providerId, connection.config);
-    if (!target || target.tools === null) {
-      return 'Custom MCP connections cannot be used for write steps.';
+    if (!target) return 'A write step references an unavailable connection.';
+    if (target.tools === null) {
+      if (!mcpPermissionAllows(target.permission, 'write')) {
+        return 'A write step requires an MCP connection with write permission.';
+      }
+      continue;
     }
     if (count > CATALOG_WRITES_PER_CONNECTION_PER_RUN) {
       return `This plan needs ${count} writes on ${connection.label}, but that connection permits ${CATALOG_WRITES_PER_CONNECTION_PER_RUN}.`;
@@ -641,6 +647,7 @@ export const generate = action({
     }
 
     const descriptors: AuthoringToolDescriptor[] = [];
+    let oversizedToolSchemas = 0;
     for (const connectionId of args.connectionIds) {
       const connection = await loadConnection(connectionId);
       if (connection.state !== 'connected' || connection.secret === null) {
@@ -663,24 +670,21 @@ export const generate = action({
         },
         async (mcp) => {
           for (const tool of mcp.tools) {
-            // Catalog tools keep their pinned read/automatic modes. A custom/OAuth
-            // endpoint is eligible for safe reads only; custom writes are rejected.
-            const eligible =
-              mcp.target.tools !== null
-                ? tool.mode === 'read' || tool.mode === 'write'
-                : tool.mode === 'read';
-            if (!eligible) continue;
+            // Discovery already filters tools by the catalog pins or workspace preset.
             const schema = tool.inputSchema;
-            if (new TextEncoder().encode(JSON.stringify(schema)).byteLength > 8_192) continue;
+            if (new TextEncoder().encode(JSON.stringify(schema)).byteLength > 8_192) {
+              oversizedToolSchemas += 1;
+              continue;
+            }
             descriptors.push({
               connectionId,
               connectionName: connection.label,
               toolName: tool.name,
               description: tool.description.slice(0, 500),
               inputSchema: schema,
-              mode: tool.mode === 'read' ? 'read' : 'write',
+              mode: mcpPlanMode(tool.mode),
             });
-            if (descriptors.length > 40) return 'too-many' as const;
+            if (descriptors.length > WORKFLOW_AUTHORING_LIMITS.tools) return 'too-many' as const;
           }
           return 'ok' as const;
         },
@@ -694,22 +698,33 @@ export const generate = action({
         );
       }
       if (opened.value === 'too-many') {
+        console.warn('Workflow authoring tool count exceeded', {
+          eligibleToolsSeen: descriptors.length,
+          limit: WORKFLOW_AUTHORING_LIMITS.tools,
+          oversizedToolSchemas,
+        });
         return appError(
           'workflow_authoring_failed',
           'Too many eligible tools; select fewer MCP connections.',
         );
       }
     }
+    const catalogDiagnostics = {
+      eligibleReads: descriptors.filter((tool) => tool.mode === 'read').length,
+      eligibleWrites: descriptors.filter((tool) => tool.mode === 'write').length,
+      oversizedToolSchemas,
+    };
     if (descriptors.length === 0) {
+      console.warn('Workflow authoring found no eligible tools', catalogDiagnostics);
       return appError(
         'workflow_connections_required',
         'The selected connections expose no eligible tools.',
       );
     }
 
+    const configuredModel = authoring.config.defaultModel?.trim();
     const model =
-      authoring.config.defaultModel?.trim() ||
-      (authoring.providerId === 'openai' ? 'gpt-4.1-mini' : 'claude-sonnet-4-5');
+      configuredModel || (authoring.providerId === 'openai' ? 'gpt-6-luna' : 'claude-sonnet-4-5');
     const payload = authoringPayload({
       provider: authoring.providerId,
       model,
@@ -718,6 +733,7 @@ export const generate = action({
       judgeAvailable: judgeModelId !== null,
     });
     if (!payload) {
+      console.warn('Workflow authoring catalog payload exceeded', catalogDiagnostics);
       return appError('workflow_authoring_failed', 'The selected tool metadata is too large.');
     }
 
@@ -731,36 +747,73 @@ export const generate = action({
       headers['x-api-key'] = authoringSecret.apiKey;
       headers['anthropic-version'] = '2023-06-01';
     }
-    let response: Response;
-    try {
-      response = await fetch(
-        authoring.providerId === 'openai'
-          ? 'https://api.openai.com/v1/chat/completions'
-          : 'https://api.anthropic.com/v1/messages',
-        {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(30_000),
-          headers,
-          body: JSON.stringify(payload),
-        },
+    // Keep tenant configuration and upstream content out of production logs.
+    const diagnostics = {
+      provider: authoring.providerId,
+      modelSource: configuredModel ? 'configured' : 'fallback',
+    };
+    const signal = AbortSignal.timeout(60_000);
+    const discovered = new Set<AuthoringToolDescriptor>();
+    let text: string | null;
+    for (let round = 0; ; round += 1) {
+      let response: Response;
+      try {
+        response = await fetch(
+          authoring.providerId === 'openai'
+            ? 'https://api.openai.com/v1/chat/completions'
+            : 'https://api.anthropic.com/v1/messages',
+          {
+            method: 'POST',
+            redirect: 'error',
+            signal,
+            headers,
+            body: JSON.stringify(payload),
+          },
+        );
+      } catch {
+        console.warn('Workflow authoring provider request failed', {
+          ...diagnostics,
+          failure: signal.aborted ? 'timeout' : 'transport',
+        });
+        return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
+      }
+      if (!response.ok) {
+        console.warn('Workflow authoring provider request failed', {
+          ...diagnostics,
+          failure: 'http',
+          status: response.status,
+        });
+        await response.body?.cancel();
+        return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
+      }
+      const upstream = await automationJson(response, 64 * 1_024);
+      text = parseAuthoringProviderResponse(authoring.providerId, upstream);
+      if (!text)
+        return appError('workflow_authoring_failed', 'The authoring model returned no plan.');
+      const search = readAuthoringSearch(text);
+      if (search === undefined) break;
+      if (!search || round >= WORKFLOW_AUTHORING_LIMITS.searchRounds) {
+        return appError(
+          'workflow_authoring_failed',
+          'Tool catalog search was invalid or exceeded its limit.',
+        );
+      }
+      const results = searchAuthoringTools(descriptors, search);
+      for (const tool of results.matches) discovered.add(tool);
+      payload.messages.push(
+        { role: 'assistant', content: JSON.stringify({ action: 'search_tools', ...search }) },
+        { role: 'user', content: JSON.stringify({ searchResults: results }) },
       );
-    } catch {
-      return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
     }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
-    }
-    const upstream = await automationJson(response, 64 * 1_024);
-    const text = parseAuthoringProviderResponse(authoring.providerId, upstream);
-    if (!text)
-      return appError('workflow_authoring_failed', 'The authoring model returned no plan.');
     const draft = parseAuthoringDraft(text, { judgeAvailable: judgeModelId !== null });
-    if (!draft.ok) return appError('invalid_workflow', draft.message);
-    const checked = validateAuthoringDraftTools(draft.value, descriptors);
+    if (!draft.ok) {
+      console.warn('Workflow authoring rejected the model draft', catalogDiagnostics);
+      return appError('invalid_workflow', draft.message);
+    }
+    const offered = [...discovered];
+    const checked = validateAuthoringDraftTools(draft.value, offered);
     if (!checked.ok) return appError('invalid_workflow', checked.message);
-    const built = buildWorkflowPlanFromDraft(checked.value, descriptors, judgeModelId);
+    const built = buildWorkflowPlanFromDraft(checked.value, offered, judgeModelId);
     if (!built.ok) return appError('invalid_workflow', built.message);
 
     const validated = await ctx.runQuery(internal.sessionAutomation.validatePlan, {
@@ -1240,11 +1293,12 @@ export const brokerClaim = internalMutation({
     if (!tool) return null;
     if (mode === 'write') {
       const target = mcpTargetFor(tool.connection.providerId, tool.connection.config);
-      if (!target || target.tools === null) return null;
+      if (!target || (target.tools === null && !mcpPermissionAllows(target.permission, 'write')))
+        return null;
       if (run.claimedWriteNodes?.includes(name)) return null;
       const written =
         run.writeCounts?.find((entry) => entry.connectionId === tool.connectionId)?.count ?? 0;
-      if (written >= CATALOG_WRITES_PER_CONNECTION_PER_RUN) return null;
+      if (target.tools !== null && written >= CATALOG_WRITES_PER_CONNECTION_PER_RUN) return null;
     }
     await ctx.db.patch('sessionAutomationRuns', runId, {
       toolCalls: run.toolCalls + 1,

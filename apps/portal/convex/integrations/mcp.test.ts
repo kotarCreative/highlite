@@ -53,9 +53,13 @@ function initializeResponse(id: unknown, protocolVersion = '2025-06-18'): Respon
   );
 }
 
-function rpcBody(init: RequestInit | undefined): { id?: unknown; method?: string } {
+function rpcBody(init: RequestInit | undefined): {
+  id?: unknown;
+  method?: string;
+  params?: { cursor?: unknown };
+} {
   return typeof init?.body === 'string'
-    ? (JSON.parse(init.body) as { id?: unknown; method?: string })
+    ? (JSON.parse(init.body) as { id?: unknown; method?: string; params?: { cursor?: unknown } })
     : {};
 }
 
@@ -109,6 +113,31 @@ function happyTransport(
     if (init?.method === 'DELETE') return new Response(null, { status: 204 });
     throw new Error(`Unexpected MCP request ${String(body.method)}`);
   });
+}
+
+function pagedToolsTransport(pages: Record<string, { tools: unknown[]; nextCursor?: unknown }>) {
+  return vi.fn<typeof fetch>(async (_input, init) => {
+    const body = rpcBody(init);
+    if (body.method === 'initialize') return initializeResponse(body.id);
+    if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    if (body.method === 'tools/list') {
+      const cursor = typeof body.params?.cursor === 'string' ? body.params.cursor : '';
+      const page = pages[cursor];
+      if (page === undefined) throw new Error(`Unexpected cursor ${cursor}`);
+      return rpcResult(body.id, page);
+    }
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    throw new Error(`Unexpected MCP request ${String(body.method)}`);
+  });
+}
+
+function listParams(
+  fetchMock: ReturnType<typeof vi.fn<typeof fetch>>,
+): Array<{ cursor?: unknown }> {
+  return fetchMock.mock.calls
+    .map(([, init]) => rpcBody(init))
+    .filter((body) => body.method === 'tools/list')
+    .map((body) => body.params ?? {});
 }
 
 afterEach(() => {
@@ -788,7 +817,7 @@ describe('workspace-supplied MCP endpoint', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  test('caps discovery, skips duplicates and invalid names or schemas', async () => {
+  test('discovers beyond 20 tools without silent truncation, skipping duplicates and invalid entries', async () => {
     const many = Array.from({ length: 25 }, (_, index) => ({
       name: `tool_${index}`,
       inputSchema: { type: 'object' },
@@ -805,9 +834,164 @@ describe('workspace-supplied MCP endpoint', () => {
         ...many,
       ]),
     });
-    expect(session?.tools).toHaveLength(20);
+    expect(session?.tools).toHaveLength(26);
     expect(session?.tools.map(({ name }) => name).slice(0, 2)).toEqual(['lookup', 'tool_0']);
+    expect(session?.tools.map(({ name }) => name)).toContain('tool_24');
     expect(session?.tools.map(({ name }) => name)).not.toContain('bad_schema');
+  });
+
+  test('follows tools/list pages and exposes a catalog over 20 tools', async () => {
+    const first = Array.from({ length: 20 }, (_, index) => ({
+      name: `first_${index}`,
+      inputSchema: { type: 'object' },
+    }));
+    const second = Array.from({ length: 12 }, (_, index) => ({
+      name: `second_${index}`,
+      inputSchema: { type: 'object' },
+    }));
+    const pages = {
+      '': { tools: first, nextCursor: 'page-2' },
+      'page-2': { tools: second },
+    };
+    const fetchMock = pagedToolsTransport(pages);
+    const session = await openMcpForAutomation({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL, permission: 'admin' },
+      secrets: { token: TOKEN },
+      fetch: fetchMock,
+    });
+
+    expect(session?.tools).toHaveLength(32);
+    expect(session?.tools.map(({ name }) => name)).toEqual([
+      ...first.map(({ name }) => name),
+      ...second.map(({ name }) => name),
+    ]);
+    expect(listParams(fetchMock)).toEqual([{}, { cursor: 'page-2' }]);
+
+    const probe = await testMcpServer({
+      providerId: MCP_CUSTOM_PROVIDER_ID,
+      config: { url: CUSTOM_URL, permission: 'admin' },
+      secrets: { token: TOKEN },
+      fetch: pagedToolsTransport(pages),
+    });
+    expect(probe).toEqual({ ok: true, toolCount: 32 });
+  });
+
+  test('rejects a paginated catalog that exceeds the aggregate listed-tools bound', async () => {
+    const pages = {
+      '': {
+        tools: Array.from({ length: 100 }, (_, index) => ({
+          name: `first_${index}`,
+          inputSchema: { type: 'object' },
+        })),
+        nextCursor: 'page-2',
+      },
+      'page-2': {
+        tools: Array.from({ length: 101 }, (_, index) => ({
+          name: `second_${index}`,
+          inputSchema: { type: 'object' },
+        })),
+      },
+    };
+    const fetchMock = pagedToolsTransport(pages);
+    expect(
+      await openMcpForAutomation({
+        providerId: MCP_CUSTOM_PROVIDER_ID,
+        config: { url: CUSTOM_URL, permission: 'admin' },
+        secrets: { token: TOKEN },
+        fetch: fetchMock,
+      }),
+    ).toBeNull();
+    expect(listParams(fetchMock)).toEqual([{}, { cursor: 'page-2' }]);
+
+    expect(
+      await testMcpServer({
+        providerId: MCP_CUSTOM_PROVIDER_ID,
+        config: { url: CUSTOM_URL, permission: 'admin' },
+        secrets: { token: TOKEN },
+        fetch: pagedToolsTransport(pages),
+      }),
+    ).toEqual({ ok: false, code: 'invalid_response' });
+  });
+
+  test('rejects malformed nextCursor values without following them', async () => {
+    const malformed = [
+      42,
+      null,
+      '',
+      'bad\ncursor',
+      'x'.repeat(MCP_LIMITS.listedToolCursorLength + 1),
+    ];
+    for (const nextCursor of malformed) {
+      const fetchMock = pagedToolsTransport({
+        '': { tools: [{ name: 'lookup', inputSchema: { type: 'object' } }], nextCursor },
+      });
+      expect(
+        await openMcpForAutomation({
+          providerId: MCP_CUSTOM_PROVIDER_ID,
+          config: { url: CUSTOM_URL, permission: 'admin' },
+          secrets: { token: TOKEN },
+          fetch: fetchMock,
+        }),
+      ).toBeNull();
+      expect(listParams(fetchMock)).toEqual([{}]);
+    }
+  });
+
+  test('rejects a repeated nextCursor instead of looping', async () => {
+    const pages = {
+      '': {
+        tools: [{ name: 'lookup', inputSchema: { type: 'object' } }],
+        nextCursor: 'repeat-me',
+      },
+      'repeat-me': {
+        tools: [{ name: 'second', inputSchema: { type: 'object' } }],
+        nextCursor: 'repeat-me',
+      },
+    };
+    const fetchMock = pagedToolsTransport(pages);
+    expect(
+      await openMcpForAutomation({
+        providerId: MCP_CUSTOM_PROVIDER_ID,
+        config: { url: CUSTOM_URL, permission: 'admin' },
+        secrets: { token: TOKEN },
+        fetch: fetchMock,
+      }),
+    ).toBeNull();
+    expect(listParams(fetchMock)).toEqual([{}, { cursor: 'repeat-me' }]);
+
+    expect(
+      await testMcpServer({
+        providerId: MCP_CUSTOM_PROVIDER_ID,
+        config: { url: CUSTOM_URL, permission: 'admin' },
+        secrets: { token: TOKEN },
+        fetch: pagedToolsTransport(pages),
+      }),
+    ).toEqual({ ok: false, code: 'invalid_response' });
+  });
+
+  test('stops following unique cursors at the page bound', async () => {
+    let page = 0;
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = rpcBody(init);
+      if (body.method === 'initialize') return initializeResponse(body.id);
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (body.method === 'tools/list') {
+        page += 1;
+        return rpcResult(body.id, { tools: [], nextCursor: `cursor-${page}` });
+      }
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      throw new Error(`Unexpected MCP request ${String(body.method)}`);
+    });
+    expect(
+      await openMcpForAutomation({
+        providerId: MCP_CUSTOM_PROVIDER_ID,
+        config: { url: CUSTOM_URL, permission: 'admin' },
+        secrets: { token: TOKEN },
+        fetch: fetchMock,
+      }),
+    ).toBeNull();
+    expect(listParams(fetchMock)).toHaveLength(MCP_LIMITS.listedToolPages);
   });
 
   test('counts only tools permitted by the read-only preset', async () => {

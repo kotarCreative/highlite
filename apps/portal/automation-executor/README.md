@@ -34,19 +34,21 @@ deployment.
 ## Plan shape
 
 A plan is a forward-only graph with many ordered, reachable MCP steps, judgments, conditions, and
-terminal stops within a shared run budget. MCP steps use exact operator-reviewed catalog tools or
-safe custom reads:
+terminal stops within a shared run budget. MCP steps use exact operator-pinned catalog tools or
+workspace MCP tools allowed by the connection's permission preset:
 
-- `read` tools are pinned read-only;
+- catalog `read` tools are pinned read-only;
 - catalog `write` tools are pinned `automatic` (create-only, never destructive);
-- custom/OAuth endpoints are accepted for reads only;
+- workspace custom/OAuth endpoints follow their preset: Read-only allows reads only, legacy
+  non-destructive write allows reads and non-destructive writes, and Full access allows all
+  discovered tools including destructive ones;
 - each argument is a typed source: recording text, literal, read result text, or judgment reason.
 
 A plan with no judgment step is deterministic and makes no model call at runtime. Convex
 independently revalidates the live connection, plan step, argument key/type shape, and write budget
-on every broker call. Each write node is claimed once atomically, and each reviewed catalog
-connection permits one write per run. Workspace-added MCP writes are rejected for generated plans
-rather than guessed.
+on every broker call. Each write node is claimed once atomically, each reviewed catalog connection
+permits one write per connection per run, and workspace writes count against the shared write-step
+budget. No write is retried after uncertainty.
 
 The graph may have up to 64 reachable steps, but the shared per-run budget is 20 MCP/judgment
 broker calls, 8 judgments, and 10 write steps. These are execution budgets, not per-step-type
@@ -78,7 +80,7 @@ stops the run before loading a sandbox.
 The generated script runs in the installed `@opencode/codemode` interpreter. It
 has no imports, `eval`, timers, filesystem, process, or network. Tool names are
 logical; the host broker holds the real Convex aliases. The sandbox cannot widen
-the plan, call an ungranted tool, make a second write, or reach another run.
+the plan, call an ungranted tool, replay a granted write, or reach another run.
 
 ## Configuration
 

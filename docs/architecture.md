@@ -111,8 +111,8 @@ retention, and backups belong to the operator.
 Only a terminal `processed` outcome can enqueue a session automation. The run is bound to the
 capture's workspace, activation, and disclosure marker, expires with the capture, and has a
 five-minute execution deadline. The executor is a fresh Dynamic Worker with no outbound network;
-its only binding is the per-run broker in `apps/portal/automation-executor`. A judgment-only
-plan uses marker version 2; any write step requires marker version 3. See
+its only binding is the per-run broker in `apps/portal/automation-executor`. Read/judgment-only
+plans require marker version 2; plans with writes require marker version 3. See
 [Session automations](../apps/portal/README.md#automations) and
 [isolated executor setup](../apps/portal/README.md#isolated-executor-setup).
 
@@ -185,10 +185,12 @@ feeds it.
 **Status:** accepted.
 
 Admins author a bounded, versioned plan; the server compiles it, and an isolated executor runs
-it with no outbound network and only a per-run broker. Read tools are pinned read-only; writes
-are create-only, limited per run, claimed once, and never retried after uncertainty. Only
-bounded captions and narration may leave the private artifact reader for a configured provider,
-under the current pre-recording disclosure.
+it with no outbound network and only a per-run broker. Catalog read tools are pinned read-only,
+catalog writes are create-only and capped at one per connection per run, and workspace MCP tools
+follow the connection's Read-only, legacy non-destructive write, or Full access preset. Every
+write is reviewed, explicitly approved, claimed once, counted against shared per-run budgets, and
+never retried after uncertainty. Only bounded captions and narration may leave the private
+artifact reader for a configured provider, under the current pre-recording disclosure.
 
 ## Retention and recovery
 

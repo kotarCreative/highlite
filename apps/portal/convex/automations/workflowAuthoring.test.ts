@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  authoringPayload,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
+  readAuthoringSearch,
+  searchAuthoringTools,
   validateAuthoringDraftTools,
 } from './workflowAuthoring';
 import { compileWorkflowPlanSource } from './workflowPlan';
@@ -74,6 +77,47 @@ const descriptors = [
     mode: 'write' as const,
   },
 ];
+
+describe('workflow authoring prompt', () => {
+  it.each(['openai', 'anthropic'])(
+    'grounds %s plans in eligible tools and outcomes',
+    (provider) => {
+      const prompt = 'Look up the recording reference in Search.';
+      const payload = authoringPayload({
+        provider,
+        model: 'test-model',
+        prompt,
+        descriptors: descriptors.slice(0, 1),
+        judgeAvailable: false,
+      });
+      const messages = payload?.messages as { role: string; content: string }[];
+      const system = provider === 'anthropic' ? payload?.system : messages[0]?.content;
+      expect(system).toContain('at least one relevant MCP step');
+      expect(system).toContain('Every path must end at a stop');
+      expect(system).toContain('A completed stop means the requested outcome was achieved');
+      expect(system).toContain(
+        'Do not invent tools, guess required values, add an unrelated MCP step',
+      );
+      expect(JSON.parse(messages.at(-1)!.content)).toEqual({
+        prompt,
+        judgeAvailable: false,
+        connections: [
+          {
+            connectionId: 'search-conn',
+            connectionName: 'Search',
+          },
+        ],
+      });
+    },
+  );
+
+  it('returns schemas only for matching eligible metadata', () => {
+    const search = readAuthoringSearch('{"action":"search_tools","query":"search_records"}');
+    expect(search).toBeTruthy();
+    expect(searchAuthoringTools(descriptors, search!).matches).toEqual([descriptors[0]]);
+    expect(readAuthoringSearch('{"action":"search_tools","query":"x","mode":"admin"}')).toBeNull();
+  });
+});
 
 function draftWithJudge() {
   return {

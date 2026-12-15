@@ -9,6 +9,7 @@ import {
   automationObject,
 } from './automations/automationExecutor';
 import { automationSecrets } from './automations/automationSecrets';
+import { mcpPlanMode } from './integrations/mcp';
 import { withMcpConnection } from './integrations/mcpConnection';
 
 function json(value: unknown, status = 200) {
@@ -425,7 +426,7 @@ export const automationBroker = httpAction(async (ctx, request) => {
         },
         async (mcp) => {
           const tool = mcp.tools.find(({ name }) => name === claim.name);
-          if (!tool || tool.mode !== claim.mode || !args) return null;
+          if (!tool || mcpPlanMode(tool.mode) !== claim.mode || !args) return null;
           if (!(await ctx.runMutation(internal.sessionAutomation.brokerMaySendTool, claimArgs))) {
             return null;
           }

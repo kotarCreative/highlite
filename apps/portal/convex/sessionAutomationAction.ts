@@ -8,6 +8,7 @@ import {
   automationObject,
   toolAlias,
 } from './automations/automationExecutor';
+import { mcpPlanMode } from './integrations/mcp';
 import { withMcpConnection } from './integrations/mcpConnection';
 import { readWorkflowRecording } from './automations/workflowRecording';
 import {
@@ -108,8 +109,7 @@ export const run = internalAction({
         if (!tool) return null;
         if (new TextEncoder().encode(JSON.stringify(tool.inputSchema)).byteLength > 8_192)
           return null;
-        if (step.mode === 'read' && tool.mode !== 'read') return null;
-        if (step.mode === 'write' && tool.mode !== 'write') return null;
+        if (step.mode !== mcpPlanMode(tool.mode)) return null;
         const logical = workflowPlanToolName(step.id);
         grantTools.push({
           name: logical,

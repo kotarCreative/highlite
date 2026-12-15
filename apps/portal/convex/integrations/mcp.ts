@@ -141,7 +141,12 @@ export const MCP_LIMITS = {
   toolNameLength: 128,
   toolDescriptionLength: 2_000,
   toolSchemaBytes: 32_768,
+  /** Maximum aggregate tools discovered across every `tools/list` page. */
   listedTools: 200,
+  /** Maximum `tools/list` pages followed for one discovery (matches the SDK default). */
+  listedToolPages: 64,
+  /** Maximum opaque `nextCursor` length accepted between pages. */
+  listedToolCursorLength: 2_048,
   requestBytes: 65_536,
   responseBytes: 524_288,
   callTextBytes: 65_536,
@@ -159,8 +164,6 @@ const SERVER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const SECRET_VALUE_PATTERN = /^[\x21-\x7E]+$/;
 const SESSION_ID_MAX_LENGTH = 256;
-/** A workspace-supplied endpoint may expose at most this many tools per run. */
-const MAX_CUSTOM_TOOLS = 20;
 
 type RpcFailureCode =
   | 'credential_rejected'
@@ -179,6 +182,9 @@ type OpenResult = { ok: true; session: McpAutomationSession } | { ok: false; cod
  */
 const listToolsResultSchema = z.object({
   tools: z.array(z.unknown()),
+  // Validated below so a malformed cursor maps to `invalid_response` rather
+  // than a schema failure or an unbounded follow-up request.
+  nextCursor: z.unknown().optional(),
 });
 
 const callToolResultSchema = z.object({
@@ -426,6 +432,11 @@ export function mcpPermissionAllows(permission: McpPermission, access: McpToolAc
   if (permission === 'read') return access === 'read';
   if (permission === 'write') return access !== 'destructive';
   return true;
+}
+
+/** A plan treats every non-read operation as a write for approval and budgets. */
+export function mcpPlanMode(access: McpToolAccess): 'read' | 'write' {
+  return access === 'read' ? 'read' : 'write';
 }
 
 /** Whether one live connection target still permits a granted tool access. */
@@ -715,32 +726,58 @@ async function openSession(input: {
     return await fail(error);
   }
 
-  let listed: { tools: unknown[] };
-  try {
-    listed = await client.request({ method: 'tools/list', params: {} }, listToolsResultSchema, {
-      timeout: requestWindow(deadline),
-    });
-  } catch (error) {
-    return await fail(error);
-  }
+  const listedTools: unknown[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  let pages = 0;
+  while (true) {
+    if (pages >= MCP_LIMITS.listedToolPages) {
+      return await fail(new McpTransportLimitError());
+    }
+    pages += 1;
+    let listed: { tools: unknown[]; nextCursor?: unknown };
+    try {
+      listed = await client.request(
+        { method: 'tools/list', params: cursor === undefined ? {} : { cursor } },
+        listToolsResultSchema,
+        { timeout: requestWindow(deadline) },
+      );
+    } catch (error) {
+      return await fail(error);
+    }
 
-  if (listed.tools.length > MCP_LIMITS.listedTools) {
-    return await fail(new McpTransportLimitError());
+    if (listed.tools.length > MCP_LIMITS.listedTools - listedTools.length) {
+      return await fail(new McpTransportLimitError());
+    }
+    listedTools.push(...listed.tools);
+
+    if (listed.nextCursor === undefined) break;
+    if (
+      typeof listed.nextCursor !== 'string' ||
+      listed.nextCursor.length === 0 ||
+      listed.nextCursor.length > MCP_LIMITS.listedToolCursorLength ||
+      hasControlCharacters(listed.nextCursor) ||
+      seenCursors.has(listed.nextCursor)
+    ) {
+      return await fail(new McpTransportLimitError());
+    }
+    seenCursors.add(listed.nextCursor);
+    cursor = listed.nextCursor;
   }
 
   const allowed =
     server.tools === null ? null : new Map(server.tools.map((tool) => [tool.name, tool.mode]));
   const tools: McpAutomationTool[] = [];
   const exposed = new Set<string>();
-  for (const rawTool of listed.tools) {
+  for (const rawTool of listedTools) {
     const entry = record(rawTool);
     if (entry === null || typeof entry.name !== 'string') continue;
     if (allowed === null) {
       // Workspace-supplied endpoint: classify each listed tool from its MCP
-      // annotations, then apply the connection's permission preset.
+      // annotations, then apply the connection's permission preset. Every
+      // permitted tool is exposed up to the aggregate `listedTools` bound.
       const access = customToolAccess(entry, server.permission);
       if (access === null) continue;
-      if (tools.length >= MAX_CUSTOM_TOOLS) break;
       if (!TOOL_NAME_PATTERN.test(entry.name) || exposed.has(entry.name)) continue;
       const inputSchema = boundedInputSchema(entry.inputSchema);
       if (inputSchema === null) continue;

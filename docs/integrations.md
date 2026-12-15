@@ -50,13 +50,19 @@ workspace can have multiple custom MCP connections.
 - Convex remains the only egress point. The browser never contacts the MCP server directly, and
   each test or tool call is made server-side by Convex.
 - Tool permissions offer two choices:
-  - **Read-only** exposes only tools whose MCP annotations set `readOnlyHint: true`.
+  - **Read-only** exposes only tools whose MCP annotations set `readOnlyHint: true`. Generated
+    automations can use those reads but cannot make writes through the connection.
   - **Full access** also exposes write and destructive tools. It does not change what the supplied
-    credential can access, nor does it allow generated automations to write through this connection.
+    credential can access, and generated automations follow this preset for both reads and
+    writes, including destructive tools, in an exact approved plan.
   - Existing non-destructive write settings stay in effect until an admin explicitly chooses a
-    new permission. They are never upgraded to Full access automatically.
+    new permission. They are never upgraded to Full access automatically. A legacy
+    non-destructive write connection allows reads and non-destructive writes in generated
+    automations, but not destructive tools.
 - Unannotated tools are treated as writes. A server that does not publish MCP annotations will
-  therefore expose no tools in Read-only and has no eligible read tools for generated automations.
+  therefore expose no tools in Read-only and has no eligible tools for generated automations
+  under Read-only. Under a legacy non-destructive write or Full access preset, unannotated tools
+  are eligible only as write steps.
 - MCP annotations are server-provided hints, not a security boundary. A compromised or
   misconfigured server can mislabel a destructive tool as read-only. Only connect trusted servers,
   and prefer the operator catalog when a deployment must restrict tools and hosts.
@@ -67,9 +73,20 @@ reviewed host list. Treat the token as least-privilege and the server as an admi
 dependency. Hardening and allowlisting are a later decision. Do not claim SSRF-proof behavior
 or reviewed-tool guarantees for these connections.
 
-Workspace-added MCP connections have no configurable change limit. Generated automations still
-only use them for reads. The optional operator catalog keeps its deployment-pinned tool modes
-and permits at most one write per connection per run; an uncertain write is never retried.
+Workspace-added MCP connections have no configurable change limit. Automation generation and
+runtime both follow the connection's permission preset: **Read-only** allows reads only; a legacy
+non-destructive write connection allows reads and non-destructive writes; **Full access** allows
+all discovered tools, including destructive ones. Every write or destructive step remains explicit
+in the reviewed plan and requires exact approval, and all steps run within the shared per-run
+budgets; each write step is claimed once and an uncertain write is never retried. The optional
+operator catalog stays separately pinned with its deployment-configured `read`/`automatic` tool
+modes and permits at most one write per connection per run. Existing recording disclosure markers
+remain unchanged.
+
+Highlite follows MCP tool-list pagination within its discovery limits. The authoring model
+searches eligible metadata on demand rather than receiving the full catalog. It can only put
+tools returned by search into a plan and cannot invoke them while drafting. Search and schemas
+are bounded, and diagnostics report counts without logging tool schemas or model output.
 
 ### OAuth client credentials
 
@@ -264,7 +281,7 @@ Choose **Custom MCP server** for each of these hosted endpoints:
 
 | Provider                                                                                                                           | MCP server URL                        | Bearer credential                                                                                                                                                                                          |
 | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Linear](https://linear.app/docs/mcp)                                                                                              | `https://mcp.linear.app/mcp/readonly` | Linear API key with **Read** access. Use `https://mcp.linear.app/mcp` if you need a write-capable endpoint.                                                                                                |
+| [Linear](https://linear.app/docs/mcp)                                                                                              | `https://mcp.linear.app/mcp/readonly` | Linear API key with **Read** access. Use `https://mcp.linear.app/mcp` with **Full access** only if generated automations need to write.                                                                    |
 | [Jira Cloud (Atlassian Rovo MCP)](https://developer.atlassian.com/cloud/rovo-mcp/guides/configuring-authentication-via-api-token/) | `https://mcp.atlassian.com/v2/mcp`    | Atlassian service-account API key. An Atlassian admin must enable API-token authentication and grant the required Jira read scopes. Personal Atlassian tokens use Basic auth and do not work in this form. |
 | [GitHub](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)                                              | `https://api.githubcopilot.com/mcp/`  | GitHub personal access token with read permissions for a test repository. Keep the trailing slash.                                                                                                         |
 
