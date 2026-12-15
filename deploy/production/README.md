@@ -75,6 +75,17 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Search-only automation authoring — 2026-12-14
+
+- **Convex:** Deployed commit `1bc446b7b1b9` to `useful-salamander-394` with message
+  `portal 1bc446b7b1b9 search-only authoring and MCP discovery`. The planner searches eligible
+  tool metadata on demand. It does not receive the full catalog or invoke MCP tools while
+  drafting. Exact plan approval and runtime tool permissions are unchanged.
+- **Verification:** Root `pnpm check`, the production dry run, and schema validation passed.
+  No schema, index, cron, environment, or secret changes. Anonymous capture-work returned 401
+  with `Cache-Control: no-store`. The Worker and executor were not redeployed. Signed-in
+  generation and live Linear calls were not tested.
+
 ## MCP tool discovery pagination — 2026-12-14
 
 - **Convex:** Deployed the checked working tree based on `2424dc3` to `useful-salamander-394`
