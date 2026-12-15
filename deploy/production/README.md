@@ -75,6 +75,30 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Saved-plan patches and bounded MCP schemas — 2026-12-15
+
+- **Commit:** `0e99ff29ba29`. Adds natural-language saved-plan patch previews in the Workflow
+  editor and backend, together with the checked working-tree bounded MCP schema and prompt
+  shortlist work recorded below. Patch requests load the latest normalized saved plan from a
+  tenant-checked row, reject stale revisions, apply only bounded replace/insert/remove
+  operations to the canonical-to-draft plan, and revalidate the result through the existing
+  authoring and canonical gates. Preview neither saves nor enables a draft. No schema, index,
+  cron, environment, secret, processor, executor, or relay changes.
+- **Convex:** Deployed to `useful-salamander-394` with message
+  `portal 0e99ff29ba29 saved-plan patches and bounded tool schemas`. Schema validation passed
+  with no index deletions; the deployed function spec includes `savedPlanForAction`.
+- **Portal Worker:** `0078e5fe-4cae-4421-a737-617c3fe77bf0` at 100%, deployment
+  `a7502efd-dbba-402f-a4aa-c0c5c707bb6e`, message `portal 0e99ff29ba29`. Rollback version:
+  `f822d2cd-bc8d-4e79-b666-7f7a48cd35db` (`portal 2424dc3cabbb`).
+- **Verification:** Root `pnpm check`, the production dry run, and Convex schema validation
+  passed. Live `/` returned 307; `/sessions`, `/sign-in`, `/admin`, `/workflows`,
+  `/workflows/new`, `/embed/v2.js`, and `/embed/compiler-v2.wasm` returned 200.
+  `/workflows/new` references the rebuilt `workflow-editor-page-uPkd0gNJ.js`; the embed hashes
+  are unchanged (`v2.js` `f359c12f...`, WASM `4ba89c6b...`). Anonymous Convex
+  `/api/capture-upload/work` and `/api/session-automation/broker` returned 401 with
+  `Cache-Control: no-store`. Signed-in patch preview and live Linear calls remain for browser
+  retest.
+
 ## Linear automation authoring verified — 2026-12-15
 
 - **Convex:** Deployed the checked working tree based on `0c68e46` to `useful-salamander-394`
