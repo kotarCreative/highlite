@@ -56,6 +56,160 @@ const VIDEO_BITS_PER_SECOND = 500_000;
 const VIDEO_CHUNK_INTERVAL_MS = 1_000;
 const FRAME_WAIT_MS = 1_000;
 
+interface ViewportCaptureRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface FirefoxWindow extends Window {
+  mozInnerScreenX?: number;
+  mozInnerScreenY?: number;
+}
+
+interface FirefoxScreen extends Screen {
+  availLeft?: number;
+}
+
+function aspectError(
+  width: number,
+  height: number,
+  expectedWidth: number,
+  expectedHeight: number,
+): number {
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    expectedWidth <= 0 ||
+    expectedHeight <= 0 ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    !Number.isFinite(expectedWidth) ||
+    !Number.isFinite(expectedHeight)
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return (
+    Math.abs(width / height - expectedWidth / expectedHeight) / (expectedWidth / expectedHeight)
+  );
+}
+
+function clampCaptureRect(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  frameWidth: number,
+  frameHeight: number,
+): ViewportCaptureRect | null {
+  if (![x, y, width, height].every(Number.isFinite)) return null;
+  const left = Math.round(x);
+  const top = Math.round(y);
+  const right = Math.round(x + width);
+  const bottom = Math.round(y + height);
+  if (left < -1 || top < -1 || right > frameWidth + 1 || bottom > frameHeight + 1) return null;
+  const clampedLeft = Math.max(0, Math.min(frameWidth - 1, left));
+  const clampedTop = Math.max(0, Math.min(frameHeight - 1, top));
+  return {
+    x: clampedLeft,
+    y: clampedTop,
+    width: Math.max(1, Math.min(frameWidth - clampedLeft, right - clampedLeft)),
+    height: Math.max(1, Math.min(frameHeight - clampedTop, bottom - clampedTop)),
+  };
+}
+
+/**
+ * Locate the browser viewport inside the shared video frame. Chromium tab
+ * captures are already viewport-only; Firefox/Zen window and display captures
+ * include chrome and sidebars, so their offset and scale define the capture
+ * target frame, matching Scrawl's TargetFrame normalization.
+ */
+function viewportInsideCapture(frameWidth: number, frameHeight: number): ViewportCaptureRect {
+  const full = { x: 0, y: 0, width: frameWidth, height: frameHeight };
+  if (
+    typeof window === 'undefined' ||
+    frameWidth <= 0 ||
+    frameHeight <= 0 ||
+    !Number.isFinite(window.innerWidth) ||
+    !Number.isFinite(window.innerHeight) ||
+    window.innerWidth <= 0 ||
+    window.innerHeight <= 0
+  ) {
+    return full;
+  }
+
+  const innerWidth = window.innerWidth;
+  const innerHeight = window.innerHeight;
+  const viewportError = aspectError(frameWidth, frameHeight, innerWidth, innerHeight);
+  if (viewportError <= 0.01) return full;
+
+  let best: { rect: ViewportCaptureRect | null; error: number } = {
+    rect: null,
+    error: Number.POSITIVE_INFINITY,
+  };
+  const consider = (rect: ViewportCaptureRect | null, error: number): void => {
+    if (rect && error < best.error) best = { rect, error };
+  };
+
+  const firefoxWindow = window as FirefoxWindow;
+  const innerScreenX = firefoxWindow.mozInnerScreenX;
+  const innerScreenY = firefoxWindow.mozInnerScreenY;
+  if (
+    Number.isFinite(innerScreenX) &&
+    Number.isFinite(innerScreenY) &&
+    Number.isFinite(window.outerWidth) &&
+    Number.isFinite(window.outerHeight) &&
+    window.outerWidth > 0 &&
+    window.outerHeight > 0
+  ) {
+    const scaleX = frameWidth / window.outerWidth;
+    const scaleY = frameHeight / window.outerHeight;
+    const error = aspectError(frameWidth, frameHeight, window.outerWidth, window.outerHeight);
+    consider(
+      clampCaptureRect(
+        (innerScreenX! - window.screenX) * scaleX,
+        (innerScreenY! - window.screenY) * scaleY,
+        innerWidth * scaleX,
+        innerHeight * scaleY,
+        frameWidth,
+        frameHeight,
+      ),
+      error,
+    );
+  }
+
+  const screen = window.screen as FirefoxScreen | undefined;
+  if (
+    Number.isFinite(innerScreenX) &&
+    Number.isFinite(innerScreenY) &&
+    screen &&
+    Number.isFinite(screen.width) &&
+    Number.isFinite(screen.height) &&
+    screen.width > 0 &&
+    screen.height > 0
+  ) {
+    const scaleX = frameWidth / screen.width;
+    const scaleY = frameHeight / screen.height;
+    const availLeft = screen.availLeft;
+    const displayLeft = typeof availLeft === 'number' && Number.isFinite(availLeft) ? availLeft : 0;
+    const error = aspectError(frameWidth, frameHeight, screen.width, screen.height);
+    consider(
+      clampCaptureRect(
+        (innerScreenX! - displayLeft) * scaleX,
+        innerScreenY! * scaleY,
+        innerWidth * scaleX,
+        innerHeight * scaleY,
+        frameWidth,
+        frameHeight,
+      ),
+      error,
+    );
+  }
+
+  return best.error <= 0.02 && best.rect ? best.rect : full;
+}
+
 function waitForFreshFrame(video: HTMLVideoElement): Promise<boolean> {
   if (typeof video.requestVideoFrameCallback !== 'function') return Promise.resolve(false);
   return new Promise((resolve) => {
@@ -155,14 +309,25 @@ export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideo
     if (this.#waitForPagePaint && !(await waitForFreshFrame(video))) return null;
     if (video !== this.#video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return null;
 
+    if (video.videoWidth === 0 || video.videoHeight === 0) return null;
+    const capture = viewportInsideCapture(video.videoWidth, video.videoHeight);
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    if (canvas.width === 0 || canvas.height === 0) return null;
+    canvas.width = capture.width;
+    canvas.height = capture.height;
 
     const context = canvas.getContext('2d');
     if (!context) return null;
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    context.drawImage(
+      video,
+      capture.x,
+      capture.y,
+      capture.width,
+      capture.height,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    );
 
     return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
   }
