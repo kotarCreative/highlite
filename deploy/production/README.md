@@ -83,7 +83,7 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
 
 ## Screenshot annotations and workflow controls — 2026-12-15
 
-- **Source:** `a658fe2`, `188a7e9`, and `0d47fae`. Still captures hide the SDK overlay
+- **Source:** `a658fe2`, `188a7e9`, and `0d47fae`. Still captures hide the annotation canvas
   before sampling a fresh tab frame, the compiler keeps distinct annotation events separate and
   omits strokes from earlier frames, and the portal adds the workflow, capture-context, and
   reader changes. `0d47fae` refreshes the landing-trial endpoint in `portal.env.example`.

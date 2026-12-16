@@ -566,15 +566,17 @@ async function captureUntilStop(page, state, postsBefore = 0) {
   await mark.click();
   await page.waitForTimeout(500);
 
-  const overlayOpacities = await page.evaluate(() => window.__v2Smoke.screenshotOverlayOpacities);
-  assert.ok(overlayOpacities.length > 0, 'The tab stream should supply still frames.');
+  const captureOpacities = await page.evaluate(() => window.__v2Smoke.screenshotCanvasOpacities);
+  assert.ok(captureOpacities.length > 0, 'The tab stream should supply still frames.');
   assert.ok(
-    overlayOpacities.every((opacity) => opacity === '0'),
-    'Every still frame must sample the stream while the SDK overlay is hidden.',
+    captureOpacities.every((opacity) => opacity.canvas === '0' && opacity.host === '1'),
+    'Still frames must hide only the annotation canvas and keep the toolbar visible.',
   );
   await page.waitForFunction(() => {
-    const host = document.querySelector('[data-highlite-root]');
-    return host && getComputedStyle(host).opacity === '1';
+    const canvas = document
+      .querySelector('[data-highlite-root]')
+      ?.shadowRoot?.querySelector('canvas');
+    return canvas && getComputedStyle(canvas).opacity === '1';
   });
 
   assert.equal(
@@ -718,12 +720,16 @@ try {
     const track = stream.getVideoTracks()[0];
     const getSettings = track.getSettings.bind(track);
     track.getSettings = () => ({ ...getSettings(), displaySurface: 'browser' });
-    window.__v2Smoke = { displayCalls: 0, microphoneCalls: 0, screenshotOverlayOpacities: [] };
+    window.__v2Smoke = { displayCalls: 0, microphoneCalls: 0, screenshotCanvasOpacities: [] };
     const drawImage = CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
       if (source instanceof HTMLVideoElement && source.srcObject === stream) {
         const host = document.querySelector('[data-highlite-root]');
-        window.__v2Smoke.screenshotOverlayOpacities.push(host && getComputedStyle(host).opacity);
+        const canvas = host?.shadowRoot?.querySelector('canvas');
+        window.__v2Smoke.screenshotCanvasOpacities.push({
+          host: host && getComputedStyle(host).opacity,
+          canvas: canvas && getComputedStyle(canvas).opacity,
+        });
       }
       return drawImage.call(this, source, ...args);
     };

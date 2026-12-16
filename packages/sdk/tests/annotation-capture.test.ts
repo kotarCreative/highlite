@@ -68,7 +68,7 @@ describe('SDK annotation keyframe timing', () => {
     vi.unstubAllGlobals();
   });
 
-  it('hides the overlay until the pixels arrive and keeps the annotation event time', async () => {
+  it('hides annotations until the pixels arrive and keeps the annotation event time', async () => {
     stubSdkBrowser();
     let nowMs = 1_000;
     const image = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });

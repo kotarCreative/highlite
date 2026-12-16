@@ -736,12 +736,13 @@ export class CaptureToolbar {
   }
 
   hideForFrameCapture(): () => void {
-    // Concurrent captures must all finish before any overlay pixels reappear.
+    // Hide only the annotation canvas so captures exclude strokes without
+    // flashing the controls. Concurrent captures keep it hidden until all finish.
     if (this.#capturesInProgress++ === 0) {
-      this.#host.style.setProperty('opacity', '0', 'important');
+      this.#canvas.style.setProperty('opacity', '0', 'important');
     }
     return () => {
-      if (--this.#capturesInProgress === 0) this.#host.style.removeProperty('opacity');
+      if (--this.#capturesInProgress === 0) this.#canvas.style.removeProperty('opacity');
     };
   }
 
