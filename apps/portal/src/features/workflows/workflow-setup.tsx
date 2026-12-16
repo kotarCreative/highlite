@@ -10,20 +10,21 @@ import { cn } from '@/lib/utils';
 import {
   aiConnectionChoices,
   connectionChoiceText,
+  defaultModelForConnection,
   isConnected,
   MAX_ALLOWED_MCP_CONNECTIONS,
   MAX_AUTOMATION_PROMPT,
   mcpConnectionChoices,
+  modelChoicesForConnection,
 } from './automation-model';
-import type { ConnectionChoice } from './automation-model';
+import type { ConnectionChoice, ModelChoice } from './automation-model';
 
 export const SELECT_CLASS =
   'h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground shadow-xs transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60';
 
-function ModelSelect({
+function ProviderSelect({
   id,
   label,
-  description,
   choices,
   value,
   optional,
@@ -33,7 +34,6 @@ function ModelSelect({
 }: {
   id: string;
   label: string;
-  description: string;
   choices: readonly ConnectionChoice[];
   value: Id<'integrations'> | null;
   optional?: boolean;
@@ -41,69 +41,94 @@ function ModelSelect({
   disabled: boolean;
   onChange: (id: Id<'integrations'> | null) => void;
 }) {
-  const descriptionId = `${id}-description`;
-  const empty = choices.length === 0 && unavailableLabel === null;
-
   return (
     <div className="min-w-0 space-y-1.5">
-      <Label htmlFor={id}>
-        {label}
-        {optional ? <span className="font-normal text-muted-foreground"> (optional)</span> : null}
-      </Label>
-      {empty ? (
-        <p className="text-sm text-muted-foreground">
-          No connected model.{' '}
-          <Link
-            to="/integrations"
-            className="font-medium text-foreground underline underline-offset-4"
-          >
-            Connect a provider
-          </Link>
-          .
-        </p>
-      ) : (
-        <select
-          id={id}
-          value={value ?? ''}
-          disabled={disabled || choices.length === 0}
-          onChange={(event) => {
-            const next = event.target.value;
-            onChange(next === '' ? null : (next as Id<'integrations'>));
-          }}
-          aria-describedby={descriptionId}
-          className={cn(SELECT_CLASS, optional && 'bg-muted/40')}
-        >
-          {optional ? (
-            <option value="">Off</option>
-          ) : value === null && choices.length > 0 ? (
-            <option value="" disabled>
-              Choose a model
-            </option>
-          ) : null}
-          {unavailableLabel !== null && value !== null ? (
-            <option value={value} disabled>
-              {unavailableLabel} — reconnect required
-            </option>
-          ) : null}
-          {choices.map((choice) => (
-            <option key={choice.connection._id} value={choice.connection._id}>
-              {connectionChoiceText(choice)}
-            </option>
-          ))}
-        </select>
-      )}
-      <p id={descriptionId} className="text-xs leading-5 text-muted-foreground">
-        {description}
-      </p>
+      <Label htmlFor={id}>{label}</Label>
+      <select
+        id={id}
+        value={value ?? ''}
+        disabled={disabled || choices.length === 0}
+        onChange={(event) => {
+          const next = event.target.value;
+          onChange(next === '' ? null : (next as Id<'integrations'>));
+        }}
+        className={cn(SELECT_CLASS, optional && 'bg-muted/40')}
+      >
+        {optional ? (
+          <option value="">Off</option>
+        ) : value === null && choices.length > 0 ? (
+          <option value="" disabled>
+            Choose a provider
+          </option>
+        ) : null}
+        {unavailableLabel !== null && value !== null ? (
+          <option value={value} disabled>
+            {unavailableLabel} — reconnect required
+          </option>
+        ) : null}
+        {choices.map((choice) => (
+          <option key={choice.connection._id} value={choice.connection._id}>
+            {connectionChoiceText(choice)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function ModelSelect({
+  id,
+  label,
+  options,
+  value,
+  placeholder,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  options: readonly ModelChoice[];
+  value: string | null;
+  placeholder: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const current = value ?? '';
+  const hasCurrent = current !== '' && options.some((option) => option.value === current);
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <select
+        id={id}
+        value={current}
+        disabled={disabled || options.length === 0}
+        onChange={(event) => onChange(event.target.value)}
+        className={cn(SELECT_CLASS)}
+      >
+        {!hasCurrent ? (
+          <option value="" disabled>
+            {placeholder}
+          </option>
+        ) : null}
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }
 
 export function ModelsAndToolsFields({
   modelId,
+  model,
   onModelChange,
+  onModelSelect,
   judgeModelId,
+  judgeModel,
   onJudgeChange,
+  onJudgeModelSelect,
   connections,
   providers,
   connectionIds,
@@ -112,9 +137,13 @@ export function ModelsAndToolsFields({
   idPrefix = 'workflow',
 }: {
   modelId: Id<'integrations'> | null;
-  onModelChange: (id: Id<'integrations'> | null) => void;
+  model: string | null;
+  onModelChange: (id: Id<'integrations'> | null, model: string | null) => void;
+  onModelSelect: (model: string) => void;
   judgeModelId: Id<'integrations'> | null;
-  onJudgeChange: (id: Id<'integrations'> | null) => void;
+  judgeModel: string | null;
+  onJudgeChange: (id: Id<'integrations'> | null, model: string | null) => void;
+  onJudgeModelSelect: (model: string) => void;
   connections: readonly IntegrationConnection[];
   providers: readonly IntegrationProvider[];
   connectionIds: readonly Id<'integrations'>[];
@@ -123,17 +152,36 @@ export function ModelsAndToolsFields({
   idPrefix?: string;
 }) {
   const baseId = useId();
-  const authoringId = `${idPrefix}-authoring-model-${baseId}`;
-  const runtimeId = `${idPrefix}-runtime-model-${baseId}`;
+  const authoringProviderId = `${idPrefix}-authoring-provider-${baseId}`;
+  const authoringModelId = `${idPrefix}-authoring-model-${baseId}`;
+  const runtimeProviderId = `${idPrefix}-runtime-provider-${baseId}`;
+  const runtimeModelId = `${idPrefix}-runtime-model-${baseId}`;
   const modelChoices = aiConnectionChoices(connections, providers);
   const mcp = mcpConnectionChoices(connections, providers);
   const limitReached = connectionIds.length >= MAX_ALLOWED_MCP_CONNECTIONS;
+  const authoringConnection =
+    (modelId ? connections.find((connection) => connection._id === modelId) : null) ?? null;
+  const runtimeConnection =
+    (judgeModelId ? connections.find((connection) => connection._id === judgeModelId) : null) ??
+    null;
+  const authoringModels = authoringConnection
+    ? modelChoicesForConnection(providers, authoringConnection, model)
+    : [];
+  const runtimeModels = runtimeConnection
+    ? modelChoicesForConnection(providers, runtimeConnection, judgeModel)
+    : [];
 
   function savedLabel(id: Id<'integrations'> | null): string | null {
     if (id === null || modelChoices.some((choice) => choice.connection._id === id)) {
       return null;
     }
     return connections.find((connection) => connection._id === id)?.label ?? 'Saved model';
+  }
+
+  function defaultModelFor(id: Id<'integrations'> | null): string | null {
+    if (id === null) return null;
+    const connection = connections.find((candidate) => candidate._id === id);
+    return connection ? defaultModelForConnection(providers, connection) : null;
   }
 
   function toggleConnection(connection: IntegrationConnection) {
@@ -147,31 +195,80 @@ export function ModelsAndToolsFields({
 
   return (
     <div className="space-y-5">
-      <div className="grid gap-5 sm:grid-cols-2">
-        <ModelSelect
-          id={authoringId}
-          label="Generate with"
-          description="Drafts the plan once. Runtime judgment is a separate choice."
-          choices={modelChoices}
-          value={modelId}
-          unavailableLabel={savedLabel(modelId)}
-          disabled={disabled}
-          onChange={onModelChange}
-        />
-        {modelChoices.length > 0 || savedLabel(judgeModelId) !== null ? (
-          <ModelSelect
-            id={runtimeId}
-            label="Runtime model"
-            description="Off keeps the plan deterministic. Choose a model when the prompt should analyze the recording or include screenshots; judgment and agent steps use it."
-            choices={modelChoices}
-            value={judgeModelId}
-            optional
-            unavailableLabel={savedLabel(judgeModelId)}
-            disabled={disabled}
-            onChange={onJudgeChange}
-          />
-        ) : null}
-      </div>
+      {modelChoices.length === 0 &&
+      savedLabel(modelId) === null &&
+      savedLabel(judgeModelId) === null ? (
+        <p className="text-sm text-muted-foreground">
+          No connected model.{' '}
+          <Link
+            to="/integrations"
+            className="font-medium text-foreground underline underline-offset-4"
+          >
+            Connect a provider
+          </Link>
+          .
+        </p>
+      ) : (
+        <div className="grid gap-5 sm:grid-cols-2">
+          <div className="min-w-0 space-y-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-medium">Generate with</h3>
+              <p className="text-xs leading-5 text-muted-foreground">
+                Drafts the plan once. Runtime judgment is a separate choice.
+              </p>
+            </div>
+            <ProviderSelect
+              id={authoringProviderId}
+              label="Provider"
+              choices={modelChoices}
+              value={modelId}
+              unavailableLabel={savedLabel(modelId)}
+              disabled={disabled}
+              onChange={(id) => onModelChange(id, defaultModelFor(id))}
+            />
+            <ModelSelect
+              id={authoringModelId}
+              label="Model"
+              options={authoringModels}
+              value={model}
+              placeholder={modelId === null ? 'Choose a provider first' : 'Choose a model'}
+              disabled={disabled || modelId === null}
+              onChange={onModelSelect}
+            />
+          </div>
+          <div className="min-w-0 space-y-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-medium">
+                Runtime model
+                <span className="font-normal text-muted-foreground"> (optional)</span>
+              </h3>
+              <p className="text-xs leading-5 text-muted-foreground">
+                Off keeps the plan deterministic. Choose a provider and model when the prompt should
+                analyze the recording or include screenshots; judgment and agent steps use it.
+              </p>
+            </div>
+            <ProviderSelect
+              id={runtimeProviderId}
+              label="Provider"
+              choices={modelChoices}
+              value={judgeModelId}
+              optional
+              unavailableLabel={savedLabel(judgeModelId)}
+              disabled={disabled}
+              onChange={(id) => onJudgeChange(id, defaultModelFor(id))}
+            />
+            <ModelSelect
+              id={runtimeModelId}
+              label="Model"
+              options={runtimeModels}
+              value={judgeModel}
+              placeholder={judgeModelId === null ? 'Off' : 'Choose a model'}
+              disabled={disabled || judgeModelId === null}
+              onChange={onJudgeModelSelect}
+            />
+          </div>
+        </div>
+      )}
 
       <div className="space-y-2">
         <h3 className="text-sm font-medium">MCP connections</h3>
@@ -245,9 +342,13 @@ export function WorkflowSetupPanel({
   prompt,
   onPromptChange,
   modelId,
+  model,
   onModelChange,
+  onModelSelect,
   judgeModelId,
+  judgeModel,
   onJudgeChange,
+  onJudgeModelSelect,
   connections,
   providers,
   connectionIds,
@@ -260,9 +361,13 @@ export function WorkflowSetupPanel({
   prompt: string;
   onPromptChange: (value: string) => void;
   modelId: Id<'integrations'> | null;
-  onModelChange: (id: Id<'integrations'> | null) => void;
+  model: string | null;
+  onModelChange: (id: Id<'integrations'> | null, model: string | null) => void;
+  onModelSelect: (model: string) => void;
   judgeModelId: Id<'integrations'> | null;
-  onJudgeChange: (id: Id<'integrations'> | null) => void;
+  judgeModel: string | null;
+  onJudgeChange: (id: Id<'integrations'> | null, model: string | null) => void;
+  onJudgeModelSelect: (model: string) => void;
   connections: readonly IntegrationConnection[];
   providers: readonly IntegrationProvider[];
   connectionIds: readonly Id<'integrations'>[];
@@ -324,9 +429,13 @@ export function WorkflowSetupPanel({
         <div className="border-t px-4 py-4">
           <ModelsAndToolsFields
             modelId={modelId}
+            model={model}
             onModelChange={onModelChange}
+            onModelSelect={onModelSelect}
             judgeModelId={judgeModelId}
+            judgeModel={judgeModel}
             onJudgeChange={onJudgeChange}
+            onJudgeModelSelect={onJudgeModelSelect}
             connections={connections}
             providers={providers}
             connectionIds={connectionIds}

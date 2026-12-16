@@ -19,6 +19,7 @@ import type { WorkflowArgumentSource, WorkflowPlan, WorkflowStep } from './workf
 
 export const WORKFLOW_AUTHORING_LIMITS = {
   promptChars: 4_000,
+  modelChars: 128,
   responseBytes: 64 * 1_024,
   responseChars: 64 * 1_024,
   repairRounds: 3,
@@ -277,6 +278,15 @@ export function parseAuthoringText(
   options: { allowEmpty?: boolean; allowLineBreaks?: boolean } = {},
 ): AuthoringValidation<string> {
   return readText(value, max, options.allowEmpty ?? false, options.allowLineBreaks ?? false);
+}
+
+/** Normalize one provider model identifier shared by authoring and runtime runs. */
+export function normalizeWorkflowModelId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > WORKFLOW_AUTHORING_LIMITS.modelChars) return null;
+  if (/\s/.test(trimmed) || hasControlCharacters(trimmed)) return null;
+  return trimmed;
 }
 
 export function parseAuthoringStepId(value: unknown): AuthoringValidation<string> {

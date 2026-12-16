@@ -107,7 +107,10 @@ export type ToolsValues = {
 export function validateTools(values: ToolsValues): boolean {
   const { builder, availableConnectionIds } = values;
   if (builder.prompt.trim().length === 0) return false;
-  if (builder.modelId === null) return false;
+  if (builder.modelId === null || !builder.model?.trim()) return false;
+  if (builder.judgeModelId !== null ? !builder.judgeModel?.trim() : builder.judgeModel !== null) {
+    return false;
+  }
   if (builder.connectionIds.length === 0) return false;
   if (builder.connectionIds.length > 5) return false;
   if (new Set(builder.connectionIds).size !== builder.connectionIds.length) return false;

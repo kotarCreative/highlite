@@ -368,8 +368,9 @@ connection for execution.
 Owners and admins manage a bounded set of **named** automations per workspace. Each one has its own
 guided editor, saved draft revision, active revision, status, and run history; the list is a real
 tenant-scoped index, not a client-side view over a singleton. Owners and admins enter a name and
-prompt, choose an assigned site (or all sites), choose an authoring model, select MCP connections,
-and generate a provider-agnostic workflow. The authoring model sees the prompt and eligible MCP
+prompt, choose an assigned site (or all sites), choose an authoring provider and specific model,
+select MCP connections, and optionally choose a runtime provider and specific model, then generate
+a provider-agnostic workflow. The authoring model sees the prompt and eligible MCP
 tool metadata; when previewing a patch it also sees the saved plan and change request. It never
 sees a recording or invokes a tool. Saving a draft stays side-effect-free and never enables it.
 Enabling publishes an exact, approved revision with tested, same-workspace connections and its
@@ -428,6 +429,11 @@ replay legacy graph or automation drafts.
   is tracked and claimed once atomically by logical node and counts against the shared write-step
   budget, so multiple separately granted writes cannot be replayed; an uncertain write is never
   retried.
+- Generation and runtime model choices each select a connected provider connection and a specific
+  model identifier. Both are stored on the saved draft, bound into the exact plan approval, and the
+  runtime model is pinned on the activation so runtime resolution uses that exact model instead of
+  a later connection default. Legacy rows without a stored model keep falling back to the
+  connection's configured default model.
 - The authoring model is one-time and distinct from runtime steps. For generation it receives the
   prompt and eligible tool names/descriptions/schemas (`tools/list` metadata, never `tools/call`
   results or recordings), and returns a strict bounded JSON draft. The server revalidates the

@@ -5,6 +5,7 @@ import { isIntegrationSecretStorageConfigured } from '../integrations/integratio
 import { automationExecutorConfig } from './automationExecutor';
 import { mcpTargetFor } from '../integrations/mcp';
 import { workflowRecordingConfig } from './workflowRecording';
+import { normalizeWorkflowModelId } from './workflowAuthoring';
 import { findWorkspaceByOrgId } from '../lib/workspaces';
 import {
   MODEL_AUTOMATION_DISCLOSURE_VERSION,
@@ -221,6 +222,7 @@ export async function automationConnectionFor(
   id: Id<'integrations'>,
   kind: 'model' | 'tool',
   pin?: Pin,
+  runtimeModel?: string,
 ) {
   const integration = await ctx.db.get('integrations', id);
   if (integration?.workspaceId !== workspaceId) return null;
@@ -241,12 +243,36 @@ export async function automationConnectionFor(
     (pin && pin.credentialIv !== secret.iv)
   )
     return null;
+
+  let model: string | undefined;
+  if (kind === 'model') {
+    const fallback = integration.providerId === 'openai' ? 'gpt-4.1-mini' : 'claude-sonnet-4-5';
+    const configured = integration.config.defaultModel?.trim();
+    if (configured && !normalizeWorkflowModelId(configured)) return null;
+    const requested =
+      pin?.model !== undefined ? pin.model : runtimeModel !== undefined ? runtimeModel : configured;
+    if (requested !== undefined) {
+      const normalized = normalizeWorkflowModelId(requested);
+      if (!normalized) return null;
+      model = normalized;
+    } else {
+      model = fallback;
+    }
+  }
+
   return {
-    pin: { id, scope, updatedAt: integration.updatedAt, credentialIv: secret.iv },
+    pin: {
+      id,
+      scope,
+      updatedAt: integration.updatedAt,
+      credentialIv: secret.iv,
+      ...(model !== undefined ? { model } : {}),
+    },
     connection: {
       id,
       providerId: integration.providerId,
-      config: integration.config,
+      config:
+        model === undefined ? integration.config : { ...integration.config, defaultModel: model },
       secret: { keyVersion: secret.keyVersion, iv: secret.iv, ciphertext: secret.ciphertext },
     },
   };

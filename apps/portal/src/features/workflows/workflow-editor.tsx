@@ -120,6 +120,9 @@ export function AutomationEditor({
   const enableMutation = useMutation(api.sessionAutomation.enable);
   const pause = useMutation(api.sessionAutomation.pause);
 
+  const initialBuilder = initial
+    ? builderFromDraft(initial.draft, integrations.connections, integrations.providers)
+    : emptyBuilder();
   const [step, setStep] = useState<WizardStepId>(initial?.draft.plan ? 'review' : 'basics');
   const [attempted, setAttempted] = useState(false);
   const [automationId, setAutomationId] = useState<Id<'sessionAutomations'> | null>(
@@ -127,9 +130,7 @@ export function AutomationEditor({
   );
   const [name, setName] = useState(initial?.name ?? '');
   const [embedId, setEmbedId] = useState<Id<'embeds'> | null>(initial?.draft.embedId ?? null);
-  const [builder, setBuilder] = useState<BuilderState>(() =>
-    initial ? builderFromDraft(initial.draft) : emptyBuilder(),
-  );
+  const [builder, setBuilder] = useState<BuilderState>(initialBuilder);
   const [savedRevision, setSavedRevision] = useState(initial?.draft.revision ?? 0);
   const [activeRevision, setActiveRevision] = useState(initial?.activeRevision ?? null);
   const [lifecycle, setLifecycle] = useState<AutomationLifecycle>(initial?.status ?? 'draft');
@@ -148,7 +149,7 @@ export function AutomationEditor({
       : null,
   );
   const [generatedBuilder, setGeneratedBuilder] = useState<BuilderState | null>(() =>
-    initial?.draft.plan ? builderFromDraft(initial.draft) : null,
+    initial?.draft.plan ? initialBuilder : null,
   );
   const [dirty, setDirty] = useState(false);
   const [generatedFromSaved, setGeneratedFromSaved] = useState(Boolean(initial?.draft.plan));
@@ -194,7 +195,9 @@ export function AutomationEditor({
     (entry) => entry.type === 'judge' || entry.type === 'agent',
   );
   const patchKeepsRuntimeModel =
-    !savedModelStep || savedModelStep.connectionId === builder.judgeModelId;
+    !savedModelStep ||
+    (savedModelStep.connectionId === builder.judgeModelId &&
+      (generatedBuilder?.judgeModel ?? null) === builder.judgeModel);
   const canPatch =
     savedRevision > 0 &&
     savedPatchPlan !== null &&
@@ -260,8 +263,10 @@ export function AutomationEditor({
         expectedOrgId,
         prompt: builder.prompt,
         modelId: builder.modelId!,
+        model: builder.model ?? undefined,
         connectionIds: builder.connectionIds,
         judgeModelId: builder.judgeModelId,
+        judgeModel: builder.judgeModel ?? undefined,
       })) as GenerateResult;
       setGenerated(result);
       setGeneratedBuilder(builder);
@@ -289,8 +294,10 @@ export function AutomationEditor({
         expectedOrgId,
         prompt: builder.prompt,
         modelId: builder.modelId,
+        model: builder.model ?? undefined,
         connectionIds: builder.connectionIds,
         judgeModelId: builder.judgeModelId,
+        judgeModel: builder.judgeModel ?? undefined,
         patch: { automationId, revision: savedRevision, instruction },
       });
       const base = patchBase ?? generated;
@@ -319,6 +326,10 @@ export function AutomationEditor({
             automationId,
             name: name.trim(),
             prompt: builder.prompt,
+            modelId: builder.modelId!,
+            model: builder.model ?? undefined,
+            judgeModelId: builder.judgeModelId,
+            judgeModel: builder.judgeModel ?? undefined,
             revision: savedRevision,
             plan: generated.plan,
             embedId,
@@ -327,6 +338,10 @@ export function AutomationEditor({
             expectedOrgId,
             name: name.trim(),
             prompt: builder.prompt,
+            modelId: builder.modelId!,
+            model: builder.model ?? undefined,
+            judgeModelId: builder.judgeModelId,
+            judgeModel: builder.judgeModel ?? undefined,
             plan: generated.plan,
             embedId,
           });
@@ -602,13 +617,23 @@ export function AutomationEditor({
               <ModelsAndToolsFields
                 idPrefix="wizard"
                 modelId={builder.modelId}
-                onModelChange={(id) => {
-                  setBuilder({ ...builder, modelId: id });
+                model={builder.model}
+                onModelChange={(id, model) => {
+                  setBuilder({ ...builder, modelId: id, model });
+                  markEdited();
+                }}
+                onModelSelect={(model) => {
+                  setBuilder({ ...builder, model });
                   markEdited();
                 }}
                 judgeModelId={builder.judgeModelId}
-                onJudgeChange={(id) => {
-                  setBuilder({ ...builder, judgeModelId: id });
+                judgeModel={builder.judgeModel}
+                onJudgeChange={(id, model) => {
+                  setBuilder({ ...builder, judgeModelId: id, judgeModel: model });
+                  markEdited();
+                }}
+                onJudgeModelSelect={(model) => {
+                  setBuilder({ ...builder, judgeModel: model });
                   markEdited();
                 }}
                 connections={integrations.connections}

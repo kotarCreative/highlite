@@ -14,6 +14,7 @@ import {
   authoringToolShortlist,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
+  normalizeWorkflowModelId,
   parseAuthoringProviderResponse,
   parseAuthoringText,
   readAuthoringNoPlan,
@@ -152,6 +153,7 @@ async function resolvePlanConnections(
   ctx: Parameters<typeof automationConnectionFor>[0],
   workspaceId: Id<'workspaces'>,
   plan: WorkflowPlan,
+  runtimeModel?: string,
 ): Promise<PlanConnections | null> {
   const modelStep = plan.steps.find((step) => step.type === 'judge' || step.type === 'agent');
   const model = modelStep
@@ -160,6 +162,8 @@ async function resolvePlanConnections(
         workspaceId,
         modelStep.connectionId as Id<'integrations'>,
         'model',
+        undefined,
+        runtimeModel,
       )
     : null;
   if (modelStep && !model) return null;
@@ -268,12 +272,13 @@ async function gateWorkflowPlan(
   ctx: Parameters<typeof automationConnectionFor>[0],
   workspaceId: Id<'workspaces'>,
   value: unknown,
+  runtimeModel?: string,
 ): Promise<WorkflowPlanGate> {
   const validated = validateWorkflowPlan(value);
   if (!validated.ok) return { ok: false, message: validated.message };
   const plan = validated.value;
   const writeIssue = await planWriteBudgetIssue(ctx, workspaceId, plan);
-  const connections = await resolvePlanConnections(ctx, workspaceId, plan);
+  const connections = await resolvePlanConnections(ctx, workspaceId, plan, runtimeModel);
   const labels = connections
     ? await planConnectionLabels(ctx, connections)
     : new Map<string, string>();
@@ -348,6 +353,9 @@ async function planApprovalInput(
             scope: connections.model.pin.scope,
             updatedAt: connections.model.pin.updatedAt,
             credentialIv: connections.model.pin.credentialIv,
+            ...(connections.model.pin.model !== undefined
+              ? { model: connections.model.pin.model }
+              : {}),
           },
         ]
       : []),
@@ -437,6 +445,9 @@ function draftFromRow(
     revision: row.revision,
     prompt: row.prompt,
     modelId: row.modelId,
+    ...(row.model !== undefined ? { model: row.model } : {}),
+    ...(row.judgeModelId !== undefined ? { judgeModelId: row.judgeModelId } : {}),
+    ...(row.judgeModel !== undefined ? { judgeModel: row.judgeModel } : {}),
     toolIds: row.toolIds,
     ...(row.embedId !== undefined ? { embedId: row.embedId } : {}),
     ...(plan ? { plan } : {}),
@@ -533,7 +544,9 @@ export const overview = query({
       automationRunsFor(ctx, row._id),
     ]);
     const now = Date.now();
-    const gate = row.plan ? await gateWorkflowPlan(ctx, workspace._id, row.plan) : null;
+    const gate = row.plan
+      ? await gateWorkflowPlan(ctx, workspace._id, row.plan, row.judgeModel)
+      : null;
     const targetLive = await embedTargetIsLive(ctx, workspace._id, row.embedId);
     const planPreview =
       gate?.ok && targetLive
@@ -602,12 +615,17 @@ export const detail = query({
     const plan = activation?.plan ?? row.plan;
     // Gate the plan the canvas would show, and the saved draft separately so a
     // preview is never minted for a structurally invalid stored plan.
-    const canvasGate = plan ? await gateWorkflowPlan(ctx, workspace._id, plan) : null;
+    const canvasRuntimeModel = activation
+      ? (activation.model?.model ?? row.judgeModel)
+      : row.judgeModel;
+    const canvasGate = plan
+      ? await gateWorkflowPlan(ctx, workspace._id, plan, canvasRuntimeModel)
+      : null;
     const draftGate =
       row.plan === plan
         ? canvasGate
         : row.plan
-          ? await gateWorkflowPlan(ctx, workspace._id, row.plan)
+          ? await gateWorkflowPlan(ctx, workspace._id, row.plan, row.judgeModel)
           : null;
     const draftTargetLive = await embedTargetIsLive(ctx, workspace._id, row.embedId);
     const planPreview =
@@ -661,12 +679,16 @@ export const generate = action({
   args: {
     expectedOrgId: v.string(),
     prompt: v.string(),
-    /** Authoring model connection. Distinct from any runtime judge step. */
+    /** Authoring provider connection. Distinct from any runtime judge step. */
     modelId: v.id('integrations'),
+    /** Specific authoring model; defaults to the connection's configured model. */
+    model: v.optional(v.string()),
     /** MCP connections the authoring model may choose from. */
     connectionIds: v.array(v.id('integrations')),
     /** Optional model connection for a runtime judge step. */
     judgeModelId: v.optional(v.union(v.id('integrations'), v.null())),
+    /** Specific runtime model; defaults to the runtime connection's configured model. */
+    judgeModel: v.optional(v.string()),
     /** Optional bounded patch against one saved draft revision. */
     patch: v.optional(
       v.object({
@@ -697,12 +719,23 @@ export const generate = action({
     if (args.prompt.trim().length === 0 || args.prompt.length > 4_000) {
       return appError('invalid_workflow', 'Enter a prompt of at most 4,000 characters.');
     }
+    const requestedAuthoringModel =
+      args.model === undefined ? null : normalizeWorkflowModelId(args.model);
+    if (args.model !== undefined && requestedAuthoringModel === null) {
+      return appError('invalid_workflow', 'Choose a valid generation model.');
+    }
+    const requestedJudgeModel =
+      args.judgeModel === undefined ? null : normalizeWorkflowModelId(args.judgeModel);
+    if (args.judgeModel !== undefined && requestedJudgeModel === null) {
+      return appError('invalid_workflow', 'Choose a valid runtime model.');
+    }
 
     let patchBase: {
       plan: WorkflowPlan;
       draft: AuthoringDraft;
       instruction: string;
       prompt: string;
+      runtimeModel?: string;
     } | null = null;
     if (args.patch) {
       const instruction = parseAuthoringText(
@@ -726,6 +759,7 @@ export const generate = action({
         draft: authoringDraftFromPlan(saved.plan),
         instruction: instruction.value,
         prompt: saved.prompt,
+        ...(saved.runtimeModel !== undefined ? { runtimeModel: saved.runtimeModel } : {}),
       };
     }
 
@@ -766,6 +800,7 @@ export const generate = action({
     ) {
       return appError('invalid_workflow', 'A patch must keep the saved runtime model.');
     }
+    let runtimeModel: string | null = null;
     if (judgeModelId !== null) {
       const judge = await loadConnection(judgeModelId);
       if (
@@ -775,6 +810,22 @@ export const generate = action({
       ) {
         return appError('workflow_authoring_failed', 'Choose a connected runtime judgment model.');
       }
+      const configuredJudgeModel = judge.config.defaultModel?.trim();
+      if (configuredJudgeModel && !normalizeWorkflowModelId(configuredJudgeModel)) {
+        return appError('invalid_workflow', 'Choose a valid runtime model.');
+      }
+      runtimeModel =
+        requestedJudgeModel ??
+        configuredJudgeModel ??
+        (judge.providerId === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-4.1-mini');
+      if (patchBase?.runtimeModel && patchBase.runtimeModel !== runtimeModel) {
+        return appError('invalid_workflow', 'A patch must keep the saved runtime model.');
+      }
+    } else if (requestedJudgeModel !== null) {
+      return appError(
+        'invalid_workflow',
+        'Choose a runtime provider before choosing a runtime model.',
+      );
     }
 
     const descriptors: AuthoringToolDescriptor[] = [];
@@ -895,8 +946,13 @@ export const generate = action({
     }
 
     const configuredModel = authoring.config.defaultModel?.trim();
+    if (configuredModel && !normalizeWorkflowModelId(configuredModel)) {
+      return appError('workflow_authoring_failed', 'Choose a valid generation model.');
+    }
     const model =
-      configuredModel || (authoring.providerId === 'openai' ? 'gpt-6-luna' : 'claude-sonnet-4-5');
+      requestedAuthoringModel ??
+      configuredModel ??
+      (authoring.providerId === 'openai' ? 'gpt-6-luna' : 'claude-sonnet-4-5');
     const shortlist = patchBase
       ? authoringPatchToolShortlist(descriptors, patchBase.instruction, patchBase.draft)
       : authoringToolShortlist(descriptors, args.prompt);
@@ -945,7 +1001,11 @@ export const generate = action({
     // Keep tenant configuration and upstream content out of production logs.
     const diagnostics = {
       provider: authoring.providerId,
-      modelSource: configuredModel ? 'configured' : 'fallback',
+      modelSource: requestedAuthoringModel
+        ? 'selected'
+        : configuredModel
+          ? 'configured'
+          : 'fallback',
     };
     const signal = AbortSignal.timeout(60_000);
     const discovered = new Set<AuthoringToolDescriptor>(shortlist.matches);
@@ -1014,6 +1074,7 @@ export const generate = action({
       const validated = await ctx.runQuery(internal.sessionAutomation.validatePlan, {
         expectedOrgId: args.expectedOrgId,
         plan: built.value,
+        ...(runtimeModel !== null ? { judgeModel: runtimeModel } : {}),
       });
       if (!validated.ok) {
         return {
@@ -1159,8 +1220,15 @@ export const savedPlanForAction = internalQuery({
     automationId: v.id('sessionAutomations'),
     revision: v.number(),
   },
-  returns: v.object({ plan: workflowPlanValidator, prompt: v.string() }),
-  handler: async (ctx, args): Promise<{ plan: WorkflowPlan; prompt: string }> => {
+  returns: v.object({
+    plan: workflowPlanValidator,
+    prompt: v.string(),
+    runtimeModel: v.optional(v.string()),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ plan: WorkflowPlan; prompt: string; runtimeModel?: string }> => {
     const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
     const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
     if (!workspace) return appError('workflow_not_configured', 'Workspace setup is incomplete.');
@@ -1171,13 +1239,34 @@ export const savedPlanForAction = internalQuery({
       return appError('invalid_workflow', 'The saved automation has no workflow plan.');
     const validated = validateWorkflowPlan(row.plan);
     if (!validated.ok) return appError('invalid_workflow', validated.message);
-    return { plan: validated.value, prompt: row.prompt };
+    const modelStep = validated.value.steps.find(
+      (step) => step.type === 'judge' || step.type === 'agent',
+    );
+    let runtimeModel = row.judgeModel;
+    if (modelStep && runtimeModel === undefined) {
+      const connection = await ctx.db.get(
+        'integrations',
+        modelStep.connectionId as Id<'integrations'>,
+      );
+      runtimeModel =
+        connection?.config.defaultModel?.trim() ||
+        (connection?.providerId === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-4.1-mini');
+    }
+    return {
+      plan: validated.value,
+      prompt: row.prompt,
+      ...(runtimeModel !== undefined ? { runtimeModel } : {}),
+    };
   },
 });
 
 /** Revalidate a generated plan against live connections for the action. */
 export const validatePlan = internalQuery({
-  args: { expectedOrgId: v.string(), plan: workflowPlanValidator },
+  args: {
+    expectedOrgId: v.string(),
+    plan: workflowPlanValidator,
+    judgeModel: v.optional(v.string()),
+  },
   returns: v.union(
     v.object({
       ok: v.literal(true),
@@ -1214,7 +1303,10 @@ export const validatePlan = internalQuery({
         message: 'Workspace setup is incomplete.',
       };
     }
-    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
+    if (args.judgeModel !== undefined && !normalizeWorkflowModelId(args.judgeModel)) {
+      return { ok: false, code: 'invalid_workflow', message: 'Choose a valid runtime model.' };
+    }
+    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan, args.judgeModel);
     if (!gate.ok) return { ok: false, code: 'invalid_workflow', message: gate.message };
     if (gate.value.writeIssue) {
       return { ok: false, code: 'invalid_workflow', message: gate.value.writeIssue };
@@ -1245,19 +1337,102 @@ function checkedPrompt(prompt: string | undefined, plan: WorkflowPlan): string {
   return value;
 }
 
+function checkedDraftModel(value: string | undefined, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  const normalized = normalizeWorkflowModelId(value);
+  if (!normalized) return appError('invalid_workflow', `Choose a valid ${label} model.`);
+  return normalized;
+}
+
+async function requireModelConnection(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  workspaceId: Id<'workspaces'>,
+  id: Id<'integrations'>,
+): Promise<Id<'integrations'>> {
+  const connection = await ctx.db.get('integrations', id);
+  if (
+    connection?.workspaceId !== workspaceId ||
+    connection.state !== 'connected' ||
+    (connection.providerId !== 'openai' && connection.providerId !== 'anthropic')
+  ) {
+    return appError('workflow_connections_required', 'Choose a connected model provider.');
+  }
+  return connection._id;
+}
+
+type DraftCurrent = {
+  modelId: Id<'integrations'> | null;
+  model?: string;
+  judgeModelId?: Id<'integrations'> | null;
+  judgeModel?: string;
+};
+
+async function resolveDraftModels(
+  ctx: Parameters<typeof automationConnectionFor>[0],
+  workspaceId: Id<'workspaces'>,
+  plan: WorkflowPlan,
+  args: {
+    modelId?: Id<'integrations'>;
+    model?: string;
+    judgeModelId?: Id<'integrations'> | null;
+    judgeModel?: string;
+  },
+  current?: DraftCurrent,
+) {
+  const modelStep = plan.steps.find((step) => step.type === 'judge' || step.type === 'agent');
+  const planModelConnectionId = modelStep ? (modelStep.connectionId as Id<'integrations'>) : null;
+  const modelId =
+    args.modelId !== undefined
+      ? await requireModelConnection(ctx, workspaceId, args.modelId)
+      : (planModelConnectionId ?? current?.modelId ?? null);
+  let model = checkedDraftModel(args.model, 'generation');
+  if (model === undefined && args.modelId === undefined) model = current?.model;
+  if (model !== undefined && modelId === null) {
+    return appError('invalid_workflow', 'Choose a generation provider before choosing a model.');
+  }
+
+  const judgeModelId =
+    args.judgeModelId !== undefined
+      ? args.judgeModelId
+      : (planModelConnectionId ?? current?.judgeModelId ?? null);
+  if (planModelConnectionId !== null && judgeModelId !== planModelConnectionId) {
+    return appError(
+      'invalid_workflow',
+      'The plan runtime connection must match the selected runtime provider.',
+    );
+  }
+  if (args.judgeModelId !== undefined && judgeModelId !== null) {
+    await requireModelConnection(ctx, workspaceId, judgeModelId);
+  }
+  let judgeModel = checkedDraftModel(args.judgeModel, 'runtime');
+  if (judgeModel === undefined && args.judgeModelId === undefined) judgeModel = current?.judgeModel;
+  if (judgeModel !== undefined && judgeModelId === null) {
+    return appError(
+      'invalid_workflow',
+      'Choose a runtime provider before choosing a runtime model.',
+    );
+  }
+  return { modelId, model, judgeModelId, judgeModel };
+}
+
 function draftFieldsFor(
   plan: WorkflowPlan,
   prompt: string,
   connections: PlanConnections,
   embedId: Id<'embeds'> | null,
+  selection: {
+    modelId: Id<'integrations'> | null;
+    model?: string;
+    judgeModelId: Id<'integrations'> | null;
+    judgeModel?: string;
+  },
 ) {
-  const modelStep = plan.steps.find((step) => step.type === 'judge' || step.type === 'agent');
   return {
     prompt,
-    modelId:
-      modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
-        ? (modelStep.connectionId as Id<'integrations'>)
-        : null,
+    modelId: selection.modelId,
+    ...(selection.model !== undefined ? { model: selection.model } : {}),
+    judgeModelId: selection.judgeModelId,
+    ...(selection.judgeModel !== undefined ? { judgeModel: selection.judgeModel } : {}),
     toolIds: connections.tools.map((tool) => tool.connectionId),
     plan,
     reviewedIssue: false,
@@ -1272,6 +1447,10 @@ export const createDraft = mutation({
     expectedOrgId: v.string(),
     name: v.string(),
     prompt: v.optional(v.string()),
+    modelId: v.optional(v.id('integrations')),
+    model: v.optional(v.string()),
+    judgeModelId: v.optional(v.union(v.id('integrations'), v.null())),
+    judgeModel: v.optional(v.string()),
     plan: workflowPlanValidator,
     planDigest: v.optional(v.string()),
     embedId: v.optional(v.union(v.id('embeds'), v.null())),
@@ -1296,7 +1475,8 @@ export const createDraft = mutation({
       args.embedId === undefined || args.embedId === null
         ? null
         : await requireLiveTargetEmbed(ctx, workspace._id, args.embedId);
-    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
+    const selection = await resolveDraftModels(ctx, workspace._id, args.plan, args);
+    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan, selection.judgeModel);
     if (!gate.ok) return appError('invalid_workflow', gate.message);
     if (gate.value.writeIssue) return appError('invalid_workflow', gate.value.writeIssue);
     if (
@@ -1308,7 +1488,13 @@ export const createDraft = mutation({
     const gated = requireGatedPlan(gate, 'Regenerate the plan with live workspace connections.');
     const now = Date.now();
     const prompt = checkedPrompt(args.prompt, gated.plan);
-    const draftFields = draftFieldsFor(gated.plan, prompt, gated.connections, targetEmbedId);
+    const draftFields = draftFieldsFor(
+      gated.plan,
+      prompt,
+      gated.connections,
+      targetEmbedId,
+      selection,
+    );
     const { embedId: draftEmbedId, ...insertFields } = draftFields;
     const id = await ctx.db.insert('sessionAutomations', {
       workspaceId: workspace._id,
@@ -1352,6 +1538,10 @@ export const save = mutation({
     automationId: v.optional(v.id('sessionAutomations')),
     name: v.optional(v.string()),
     prompt: v.optional(v.string()),
+    modelId: v.optional(v.id('integrations')),
+    model: v.optional(v.string()),
+    judgeModelId: v.optional(v.union(v.id('integrations'), v.null())),
+    judgeModel: v.optional(v.string()),
     revision: v.number(),
     plan: workflowPlanValidator,
     planDigest: v.optional(v.string()),
@@ -1393,7 +1583,14 @@ export const save = mutation({
     } else {
       targetEmbedId = await requireLiveTargetEmbed(ctx, workspace._id, args.embedId);
     }
-    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
+    const selection = await resolveDraftModels(
+      ctx,
+      workspace._id,
+      args.plan,
+      args,
+      current ?? undefined,
+    );
+    const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan, selection.judgeModel);
     if (!gate.ok) return appError('invalid_workflow', gate.message);
     if (gate.value.writeIssue) return appError('invalid_workflow', gate.value.writeIssue);
     if (
@@ -1405,7 +1602,13 @@ export const save = mutation({
     const gated = requireGatedPlan(gate, 'Regenerate the plan with live workspace connections.');
     const now = Date.now();
     const prompt = checkedPrompt(args.prompt, gated.plan);
-    const draftFields = draftFieldsFor(gated.plan, prompt, gated.connections, targetEmbedId);
+    const draftFields = draftFieldsFor(
+      gated.plan,
+      prompt,
+      gated.connections,
+      targetEmbedId,
+      selection,
+    );
     let id: Id<'sessionAutomations'>;
     if (current) {
       id = current._id;
@@ -1503,7 +1706,7 @@ export const enable = mutation({
       }
     }
     const gated = requireGatedPlan(
-      await gateWorkflowPlan(ctx, workspace._id, row.plan),
+      await gateWorkflowPlan(ctx, workspace._id, row.plan, row.judgeModel),
       'A selected connection changed. Regenerate and approve the plan.',
     );
     if (!args.approvalToken)

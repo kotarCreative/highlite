@@ -24,7 +24,9 @@ function context(overrides: Partial<WizardContext> = {}): WizardContext {
     builder: {
       prompt: 'Create one issue when the bug repeats.',
       modelId,
+      model: 'gpt-test',
       judgeModelId: null,
+      judgeModel: null,
       connectionIds: [toolId],
     },
     availableConnectionIds: [toolId],
@@ -97,15 +99,41 @@ describe('guided automation wizard', () => {
         availableConnectionIds: [toolId],
       }),
     ).toBe(false);
+    const base = {
+      prompt: 'Do it.',
+      modelId,
+      model: 'gpt-test',
+      judgeModelId: null,
+      judgeModel: null,
+      connectionIds: [toolId],
+    };
     expect(
       validateTools({
-        builder: { prompt: 'Do it.', modelId, judgeModelId: null, connectionIds: [toolId] },
+        builder: base,
         availableConnectionIds: [],
       }),
     ).toBe(false);
     expect(
       validateTools({
-        builder: { prompt: 'Do it.', modelId, judgeModelId: null, connectionIds: [toolId] },
+        builder: base,
+        availableConnectionIds: [toolId],
+      }),
+    ).toBe(true);
+    expect(
+      validateTools({
+        builder: { ...base, model: null },
+        availableConnectionIds: [toolId],
+      }),
+    ).toBe(false);
+    expect(
+      validateTools({
+        builder: { ...base, judgeModelId: modelId, judgeModel: null },
+        availableConnectionIds: [toolId],
+      }),
+    ).toBe(false);
+    expect(
+      validateTools({
+        builder: { ...base, judgeModelId: modelId, judgeModel: 'runtime-test' },
         availableConnectionIds: [toolId],
       }),
     ).toBe(true);
@@ -114,7 +142,7 @@ describe('guided automation wizard', () => {
       canContinue(
         'tools',
         context({
-          builder: { prompt: 'Do it.', modelId, judgeModelId: null, connectionIds: [toolId] },
+          builder: base,
           availableConnectionIds: [],
         }),
       ),

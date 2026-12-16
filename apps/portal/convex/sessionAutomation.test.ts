@@ -1418,6 +1418,86 @@ describe('generic workflow authoring', () => {
     expect(request?.body).not.toHaveProperty('temperature');
   });
 
+  test('uses selected generation and runtime models instead of connection defaults', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'selected-models');
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      authoringDraft: authoringDraft(fixture.toolId, { judge: true }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      model: 'gpt-6.2-sol',
+      connectionIds: [fixture.toolId],
+      judgeModelId: fixture.modelId,
+      judgeModel: 'gpt-6-luna',
+    });
+    const authoringCall = calls.find(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    expect(authoringCall?.body).toMatchObject({ model: 'gpt-6.2-sol' });
+
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Selected models',
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      model: 'gpt-6.2-sol',
+      judgeModelId: fixture.modelId,
+      judgeModel: 'gpt-6-luna',
+      plan: fixture.plan,
+    });
+    const detail = await fixture.caller.query(api.sessionAutomation.detail, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: draft.id,
+    });
+    expect(detail?.draft).toMatchObject({
+      modelId: fixture.modelId,
+      model: 'gpt-6.2-sol',
+      judgeModelId: fixture.modelId,
+      judgeModel: 'gpt-6-luna',
+    });
+    await fixture.caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: draft.id,
+      revision: draft.revision,
+      expectedActiveRevision: null,
+      approvalToken: detail!.planPreview!.approvalToken,
+    });
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', draft.id))
+        .unique(),
+    );
+    expect(activation?.model?.model).toBe('gpt-6-luna');
+
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 1_000,
+      status: 'processed',
+      disclosure: 4,
+    });
+    const run = await startRun(t, fixture, capture);
+    await t.mutation(internal.sessionAutomation.grant, {
+      runId: run.runId,
+      permitHash: await automationDigest(run.permit),
+      tools: ['step.s0', 'step.s3'],
+      modes: { 'step.s0': 'read', 'step.s3': 'write' },
+    });
+    const judge = await broker(t, run.runId, run.permit, {
+      op: 'judge',
+      input: { stepId: 's1', instruction: 'Continue?', text: 'A recording.', context: '' },
+    });
+    expect(await judge.json()).toEqual({ ok: true, decision: { decision: true, reason: 'ok' } });
+    const runtimeCall = calls.find(({ url }) => url === 'https://api.openai.com/v1/responses');
+    expect(runtimeCall?.body).toMatchObject({ model: 'gpt-6-luna' });
+  });
+
   test('authors a plan from prompt and tool metadata, then saves and enables it', async () => {
     const t = newTest();
     const fixture = await setupConnections(t);
@@ -3943,6 +4023,28 @@ describe('named automations', () => {
     expect(await verifyWorkflowPlanApproval(token!, base)).toBe(true);
     expect(await verifyWorkflowPlanApproval(token!, { ...base, embedId: siteA })).toBe(false);
     expect(await verifyWorkflowPlanApproval(token!, { ...base, embedId: null })).toBe(false);
+
+    const modelConnection = {
+      id: fixture.modelId as string,
+      role: 'model' as const,
+      scope: 'openai',
+      updatedAt: 1,
+      credentialIv: 'iv',
+      model: 'gpt-6-luna',
+    };
+    const modelToken = await mintWorkflowPlanApproval({
+      ...base,
+      connections: [modelConnection],
+    });
+    expect(
+      await verifyWorkflowPlanApproval(modelToken!, { ...base, connections: [modelConnection] }),
+    ).toBe(true);
+    expect(
+      await verifyWorkflowPlanApproval(modelToken!, {
+        ...base,
+        connections: [{ ...modelConnection, model: 'gpt-6.2-sol' }],
+      }),
+    ).toBe(false);
   });
 
   test('keeps the active site snapshot until a new revision is explicitly enabled', async () => {

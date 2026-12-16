@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   authoringPayload,
   authoringToolShortlist,
+  normalizeWorkflowModelId,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
   readAuthoringNoPlan,
@@ -477,6 +478,19 @@ function draftWithJudge() {
     ],
   };
 }
+
+describe('workflow model selection', () => {
+  it('normalizes safe provider model identifiers', () => {
+    expect(normalizeWorkflowModelId(' gpt-6.2-sol ')).toBe('gpt-6.2-sol');
+    expect(normalizeWorkflowModelId('ft:gpt-4.1-mini:example:custom')).toBe(
+      'ft:gpt-4.1-mini:example:custom',
+    );
+    expect(normalizeWorkflowModelId('')).toBeNull();
+    expect(normalizeWorkflowModelId('bad model')).toBeNull();
+    expect(normalizeWorkflowModelId('bad\u0000model')).toBeNull();
+    expect(normalizeWorkflowModelId('x'.repeat(129))).toBeNull();
+  });
+});
 
 describe('workflow authoring draft graph', () => {
   it('supports multiple reads, judgments, conditions, and separately granted writes', () => {

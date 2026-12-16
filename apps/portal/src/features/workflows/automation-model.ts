@@ -186,6 +186,41 @@ export function aiConnectionChoices(
   return connectionChoices(connectedAiConnections(connections), providers);
 }
 
+export type ModelChoice = {
+  value: string;
+  label: string;
+};
+
+/** Specific model choices for one provider connection, preserving custom saved IDs. */
+export function modelChoicesForConnection(
+  providers: readonly IntegrationProvider[],
+  connection: IntegrationConnection,
+  extra?: string | null,
+): ModelChoice[] {
+  const field = providers
+    .find((provider) => provider.id === connection.providerId)
+    ?.configFields.find((candidate) => candidate.key === 'defaultModel');
+  const choices: ModelChoice[] = (field?.options ?? []).map((option) => ({ ...option }));
+  const add = (value: string | null | undefined) => {
+    const model = value?.trim();
+    if (!model || choices.some((choice) => choice.value === model)) return;
+    choices.push({ value: model, label: model });
+  };
+  add(connection.config.defaultModel);
+  add(extra);
+  return choices;
+}
+
+/** Default model for a provider selection: configured model, then first catalog option. */
+export function defaultModelForConnection(
+  providers: readonly IntegrationProvider[],
+  connection: IntegrationConnection,
+): string | null {
+  const configured = connection.config.defaultModel?.trim();
+  if (configured) return configured;
+  return modelChoicesForConnection(providers, connection)[0]?.value ?? null;
+}
+
 /** All MCP rows stay visible so a stale saved selection is explainable. */
 export function mcpConnectionChoices(
   connections: readonly IntegrationConnection[],

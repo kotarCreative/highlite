@@ -1,19 +1,45 @@
 import type { Id } from '@/features/backend/api';
+import type { IntegrationConnection, IntegrationProvider } from '@/features/integrations/types';
 import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/automations/workflowPlan';
+import { defaultModelForConnection } from './automation-model';
 import type { SessionAutomationDraft, WorkflowPlanPreview } from './types';
 
 export type BuilderState = {
   prompt: string;
-  /** One-time authoring model. It is not a runtime step. */
+  /** One-time authoring provider connection. It is not a runtime step. */
   modelId: Id<'integrations'> | null;
-  /** Optional model for a runtime judge step. */
+  /** Specific authoring model selected for `modelId`. */
+  model: string | null;
+  /** Optional runtime provider connection for judge or agent steps. */
   judgeModelId: Id<'integrations'> | null;
+  /** Specific runtime model selected for `judgeModelId`. */
+  judgeModel: string | null;
   /** MCP connections the authoring model may choose from. */
   connectionIds: Id<'integrations'>[];
 };
 
 export function emptyBuilder(): BuilderState {
-  return { prompt: '', modelId: null, judgeModelId: null, connectionIds: [] };
+  return {
+    prompt: '',
+    modelId: null,
+    model: null,
+    judgeModelId: null,
+    judgeModel: null,
+    connectionIds: [],
+  };
+}
+
+function resolveModel(
+  connectionId: Id<'integrations'> | null,
+  explicit: string | undefined | null,
+  connections: readonly IntegrationConnection[],
+  providers: readonly IntegrationProvider[],
+): string | null {
+  const selected = explicit?.trim();
+  if (selected) return selected;
+  if (connectionId === null) return null;
+  const connection = connections.find((candidate) => candidate._id === connectionId);
+  return connection ? defaultModelForConnection(providers, connection) : null;
 }
 
 function planConnections(plan: WorkflowPlan): Id<'integrations'>[] {
@@ -28,34 +54,47 @@ function planConnections(plan: WorkflowPlan): Id<'integrations'>[] {
 }
 
 /** Rebuild the authoring inputs from a saved canonical plan. */
-export function builderFromDraft(draft: SessionAutomationDraft): BuilderState {
-  if (!draft.plan) {
-    return {
-      prompt: draft.prompt,
-      modelId: draft.modelId,
-      judgeModelId: null,
-      connectionIds: draft.toolIds,
-    };
-  }
-  const modelStep = draft.plan.steps.find((step) => step.type === 'judge' || step.type === 'agent');
+export function builderFromDraft(
+  draft: SessionAutomationDraft,
+  connections: readonly IntegrationConnection[] = [],
+  providers: readonly IntegrationProvider[] = [],
+): BuilderState {
+  const modelStep = draft.plan?.steps.find(
+    (step) => step.type === 'judge' || step.type === 'agent',
+  );
+  const runtimeConnectionId =
+    modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
+      ? (modelStep.connectionId as Id<'integrations'>)
+      : (draft.judgeModelId ?? null);
   return {
     prompt:
-      draft.prompt.trim().length > 0
-        ? draft.prompt
-        : modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
+      draft.plan && draft.prompt.trim().length === 0 && modelStep
+        ? modelStep.type === 'judge' || modelStep.type === 'agent'
           ? modelStep.instruction
-          : draft.prompt,
+          : draft.prompt
+        : draft.prompt,
     modelId: draft.modelId,
-    judgeModelId:
-      modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
-        ? (modelStep.connectionId as Id<'integrations'>)
-        : null,
-    connectionIds: planConnections(draft.plan),
+    model: resolveModel(draft.modelId, draft.model, connections, providers),
+    judgeModelId: runtimeConnectionId,
+    judgeModel: resolveModel(runtimeConnectionId, draft.judgeModel, connections, providers),
+    connectionIds: draft.plan ? planConnections(draft.plan) : draft.toolIds,
   };
 }
 
 export function builderReady(state: BuilderState): boolean {
-  return state.prompt.trim().length > 0 && state.modelId !== null && state.connectionIds.length > 0;
+  if (
+    state.prompt.trim().length === 0 ||
+    state.modelId === null ||
+    state.model === null ||
+    state.model.trim().length === 0 ||
+    state.connectionIds.length === 0
+  ) {
+    return false;
+  }
+  if (state.judgeModelId !== null) {
+    return state.judgeModel !== null && state.judgeModel.trim().length > 0;
+  }
+  return state.judgeModel === null;
 }
 
 export function sameBuilder(left: BuilderState, right: BuilderState): boolean {

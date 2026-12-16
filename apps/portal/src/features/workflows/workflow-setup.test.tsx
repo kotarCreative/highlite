@@ -13,7 +13,11 @@ vi.mock('@tanstack/react-router', () => ({
 
 const now = Date.UTC(2026, 11, 7, 16, 30);
 
-function provider(id: string, name: string): IntegrationProvider {
+function provider(
+  id: string,
+  name: string,
+  models: Array<{ value: string; label: string }> = [],
+): IntegrationProvider {
   return {
     id,
     name,
@@ -26,13 +30,30 @@ function provider(id: string, name: string): IntegrationProvider {
     allowMultiple: true,
     capabilities: ['text.generate'],
     secretFields: [],
-    configFields: [],
+    configFields:
+      models.length > 0
+        ? [
+            {
+              key: 'defaultModel',
+              label: 'Default model',
+              kind: 'text',
+              required: false,
+              placeholder: null,
+              help: null,
+              defaultValue: null,
+              options: models,
+            },
+          ]
+        : [],
   };
 }
 
 const providers = [
-  provider('openai', 'OpenAI'),
-  provider('anthropic', 'Anthropic'),
+  provider('openai', 'OpenAI', [
+    { value: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+    { value: 'gpt-4.1-mini', label: 'GPT-4.1 mini' },
+  ]),
+  provider('anthropic', 'Anthropic', [{ value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' }]),
   provider('mcp_custom', 'MCP server'),
 ];
 
@@ -69,7 +90,9 @@ const connections = [
 function render(overrides: {
   connections?: readonly IntegrationConnection[];
   modelId?: Id<'integrations'> | null;
+  model?: string | null;
   judgeModelId?: Id<'integrations'> | null;
+  judgeModel?: string | null;
 }): string {
   return renderToStaticMarkup(
     createElement(WorkflowSetupPanel, {
@@ -78,10 +101,14 @@ function render(overrides: {
       prompt: 'Create one issue when the recording shows the bug.',
       onPromptChange: () => undefined,
       modelId: overrides.modelId === undefined ? connections[0]._id : overrides.modelId,
+      model: overrides.model === undefined ? 'workspace/custom-model-v1' : overrides.model,
       onModelChange: () => undefined,
+      onModelSelect: () => undefined,
       judgeModelId:
         overrides.judgeModelId === undefined ? connections[1]._id : overrides.judgeModelId,
+      judgeModel: overrides.judgeModel === undefined ? 'claude-sonnet-4-6' : overrides.judgeModel,
       onJudgeChange: () => undefined,
+      onJudgeModelSelect: () => undefined,
       connections: overrides.connections ?? connections,
       providers,
       connectionIds: [connections[2]._id],
@@ -103,23 +130,32 @@ describe('workflow setup presentation', () => {
     expect(markup).not.toContain('Session processed');
   });
 
-  it('shows admin labels verbatim in compact select and MCP rows', () => {
+  it('shows admin labels verbatim in provider selects and model options', () => {
     const markup = render({});
 
     expect(markup).toContain('>Research model</option>');
     expect(markup).toContain('>Review model</option>');
+    expect(markup).toContain('>GPT-6.2 Sol</option>');
+    expect(markup).toContain('>GPT-4.1 mini</option>');
+    expect(markup).toContain('>Claude Sonnet 4.6</option>');
+    expect(markup).toContain('>workspace/custom-model-v1</option>');
     expect(markup).toContain('>Issue tracker</span>');
     expect(markup).toContain('>Old archive</span>');
-    expect(markup).not.toContain('workspace/custom-model-v1');
     expect(markup).not.toContain('>Connected<');
     expect(markup).not.toContain('Reconnect first');
     expect(markup).toContain('Reconnect to use');
     expect(markup).toContain('1 of 5 selected.');
   });
 
-  it('offers runtime judgment as an explicit off choice', () => {
+  it('offers provider and model pickers for generation and optional runtime', () => {
     const markup = render({});
 
+    expect(markup).toContain('workflow-authoring-provider');
+    expect(markup).toContain('workflow-authoring-model');
+    expect(markup).toContain('workflow-runtime-provider');
+    expect(markup).toContain('workflow-runtime-model');
+    expect(markup).toContain('>Provider</label>');
+    expect(markup).toContain('>Model</label>');
     expect(markup).toContain('<option value="">Off</option>');
     expect(markup).toContain('Runtime model');
     expect(markup).not.toContain('one tool-free');
@@ -132,6 +168,7 @@ describe('workflow setup presentation', () => {
         connection('model-two', 'anthropic', 'Reviewer'),
       ],
       modelId: null,
+      model: null,
     });
 
     expect(markup).toContain('>Reviewer (OpenAI)</option>');

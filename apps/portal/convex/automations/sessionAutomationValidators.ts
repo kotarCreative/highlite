@@ -124,6 +124,8 @@ export const automationConnectionPin = v.object({
   credentialIv: v.string(),
   // Exact reviewed MCP endpoint and reviewed tools/modes (never credentials).
   scope: v.string(),
+  /** Exact approved runtime model for a model pin; absent on legacy pins. */
+  model: v.optional(v.string()),
 });
 
 export const workflowPlanConnectionPin = v.object({
@@ -135,6 +137,11 @@ export const automationDraftFields = {
   revision: v.number(),
   prompt: v.string(),
   modelId: v.union(v.id('integrations'), v.null()),
+  /** Specific authoring model selected for `modelId`; absent on legacy rows. */
+  model: v.optional(v.string()),
+  /** Runtime model provider and specific model; absent on legacy rows. */
+  judgeModelId: v.optional(v.union(v.id('integrations'), v.null())),
+  judgeModel: v.optional(v.string()),
   toolIds: v.array(v.id('integrations')),
   /** Target site for this draft; absent means all workspace sites. */
   embedId: v.optional(v.id('embeds')),

@@ -22,6 +22,8 @@ export type WorkflowPlanApprovalConnection = {
   scope: string;
   updatedAt: number;
   credentialIv: string;
+  /** Exact selected model for a model connection pin. */
+  model?: string;
 };
 
 export type WorkflowPlanApprovalInput = {
@@ -39,12 +41,13 @@ function canonicalConnections(
   connections: readonly WorkflowPlanApprovalConnection[],
 ): WorkflowPlanApprovalConnection[] {
   return [...connections]
-    .map(({ id, role, scope, updatedAt, credentialIv }) => ({
+    .map(({ id, role, scope, updatedAt, credentialIv, model }) => ({
       id,
       role,
       scope,
       updatedAt,
       credentialIv,
+      ...(model !== undefined ? { model } : {}),
     }))
     .sort((left, right) => {
       if (left.id !== right.id) return left.id < right.id ? -1 : 1;

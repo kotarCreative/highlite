@@ -637,10 +637,14 @@ current step. In the first step, assign the automation to one registered site or
 that exact site; **All sites** keeps the workspace-wide behavior (and remains the compatibility
 state for older automations without a target). The trigger is fixed: a new portal recording from
 the assigned site (or any site) finishes processing successfully.
-Choose an authoring model, select the MCP connections it may use, and choose whether to allow an
-optional runtime judgment model. Choose a **Runtime model** when the prompt should analyze the
-recording or include relevant screenshots; leaving it **Off** keeps the plan deterministic and
-generation returns an actionable error instead of a runnable plan when analysis is required. Choose **Generate**. The authoring model sees only the prompt and
+Choose a generation provider and then a specific model, select the MCP connections it may use,
+and choose whether to allow an optional runtime judgment provider and model. Choose a **Runtime
+model** when the prompt should analyze the recording or include relevant screenshots; leaving it
+**Off** keeps the plan deterministic and generation returns an actionable error instead of a
+runnable plan when analysis is required. The selected generation and runtime models are saved
+with the draft and bound to the exact enable approval; the enabled revision pins the runtime
+model so changing a provider connection default later does not silently change it. Choose
+**Generate**. The authoring model sees only the prompt and
 eligible MCP tool metadata (names, descriptions, modes, and input schemas); it never sees a
 recording. Tool metadata is eligible up to the 32 KiB MCP transport bound. The exact schema
 validates the plan; runtime grants conservatively remove only JSON Schema annotations when

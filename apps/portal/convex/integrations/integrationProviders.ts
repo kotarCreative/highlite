@@ -346,6 +346,8 @@ const openai: IntegrationProviderDefinition = {
       help: MODEL_PICKER_HELP,
       options: [
         { value: OPENAI_DEFAULT_MODEL, label: 'GPT-4.1 mini' },
+        { value: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+        { value: 'gpt-6-luna', label: 'GPT-6 Luna' },
         { value: 'gpt-4.1', label: 'GPT-4.1' },
         { value: 'gpt-4.1-nano', label: 'GPT-4.1 nano' },
         { value: 'gpt-4o', label: 'GPT-4o' },

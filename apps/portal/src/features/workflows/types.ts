@@ -21,6 +21,11 @@ export type SessionAutomationDraft = {
   revision: number;
   prompt: string;
   modelId: Id<'integrations'> | null;
+  /** Specific authoring model for `modelId`; absent on legacy rows. */
+  model?: string;
+  /** Runtime model provider and specific model; absent on legacy rows. */
+  judgeModelId?: Id<'integrations'> | null;
+  judgeModel?: string;
   toolIds: Id<'integrations'>[];
   /** Saved draft site target. Absent means all sites / legacy. */
   embedId?: Id<'embeds'>;
