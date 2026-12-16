@@ -1,6 +1,7 @@
 import { parseRecordingArtifactConfig } from '../../../../convex/captures/recordingArtifactConfig';
 import {
   readRecordingArtifact,
+  readRecordingContext,
   readRecordingFrame,
   type RecordingFetch,
 } from '../../../../convex/captures/recordingArtifacts';
@@ -12,6 +13,7 @@ import {
   readGatewayJsonResponse,
 } from '../../read-gateway/server/responses';
 import { parseRecordingResource } from './admission';
+import type { RecordingInteractionEvidence } from '../interaction-contract';
 
 export interface RecordingViewerDeps {
   env: Record<string, string | undefined>;
@@ -50,6 +52,26 @@ export async function handleRecordingRequest(
       ? readGatewayJsonResponse(result.value)
       : readGatewayErrorResponse(result.kind);
   }
+  if (resource.kind === 'interactions') {
+    const result = await readRecordingContext(
+      config,
+      deps.artifactFetch,
+      resource.sessionId,
+      deps.detailTimeoutMs,
+    );
+    if (!result.ok) return readGatewayErrorResponse(result.kind);
+
+    const evidence: RecordingInteractionEvidence = {
+      actions: result.value.actions.map(({ seq, atMs, action, frameIndexes }) => ({
+        seq,
+        atMs,
+        action,
+        frameIndexes,
+      })),
+    };
+    return readGatewayJsonResponse(evidence);
+  }
+
   const result = await readRecordingFrame(
     config,
     deps.artifactFetch,

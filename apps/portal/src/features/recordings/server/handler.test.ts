@@ -238,6 +238,43 @@ describe('live membership and processed-row recheck', () => {
   });
 });
 
+describe('interaction evidence', () => {
+  const path = `/api/recordings/${CAP_ID}/interactions?workspace=${ORG}`;
+  const action = { seq: 1, atMs: 300, action: 'Clicked Checkout', frameIndexes: [1] };
+
+  it('returns only the bounded action timeline through the authenticated, no-store reader', async () => {
+    const run = harness(() =>
+      json({
+        schemaVersion: 1,
+        durationMs: 1_000,
+        page: { initialUrl: 'https://example.com', title: 'Checkout' },
+        environment: [],
+        context: [{ scope: 'private', value: 'do-not-return' }],
+        notes: [],
+        limitations: [],
+        actions: [{ ...action, kind: 'click', target: { selector: '#checkout' } }],
+        narration: [],
+        annotations: [],
+        frames: ARTIFACT.frames,
+      }),
+    );
+    const response = await handleRecordingRequest(request(path), run.deps);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ actions: [action] });
+    expect(run.accessCalls).toEqual([{ expectedOrgId: ORG, sessionId: CAP_ID }]);
+    expect(run.calls.map(({ url }) => url)).toEqual([`${ORIGIN}/recordings/${CAP_ID}/context`]);
+  });
+
+  it('does not fetch interaction evidence if the live processed row is unavailable', async () => {
+    const run = harness(() => json({}), { access: async () => false });
+    const response = await handleRecordingRequest(request(path), run.deps);
+    expect(response.status).toBe(404);
+    expect(run.calls).toEqual([]);
+  });
+});
+
 describe('detail reads', () => {
   it('returns only the normalized artifact and uses the exclusive processor credential', async () => {
     const run = harness(() =>

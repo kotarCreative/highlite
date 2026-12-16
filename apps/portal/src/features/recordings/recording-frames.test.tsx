@@ -27,6 +27,7 @@ describe('selected recording frames', () => {
     expect(markup).toContain('role="region"');
     expect(markup).toContain(`src="/api/recordings/${CAP_ID}/frames/1?workspace=org_1"`);
     expect(markup).toContain(`src="/api/recordings/${CAP_ID}/frames/3?workspace=org_1"`);
+    expect(markup).toContain('id="recording-frame-3"');
     expect(markup).toContain('alt="Checkout"');
     expect(markup).toContain('Narration');
     expect(markup).toContain('Click the cart.');

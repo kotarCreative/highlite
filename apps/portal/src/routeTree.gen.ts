@@ -31,6 +31,7 @@ import { Route as ApiRecordingsIdRouteImport } from './routes/api.recordings.$id
 import { Route as ApiSessionsIdRouteImport } from './routes/api.sessions.$id'
 import { Route as AppSessionsRecordingsSessionIdRouteImport } from './routes/_app/sessions_.recordings.$sessionId'
 import { Route as AppWorkflowsAutomationIdEditRouteImport } from './routes/_app/workflows_.$automationId_.edit'
+import { Route as ApiRecordingsIdInteractionsRouteImport } from './routes/api.recordings.$id.interactions'
 import { Route as ApiSessionsIdBundleDotzipRouteImport } from './routes/api.sessions.$id.bundle[.]zip'
 import { Route as ApiRecordingsIdFramesIndexRouteImport } from './routes/api.recordings.$id.frames.$index'
 import { Route as ApiSessionsIdFramesFrameRouteImport } from './routes/api.sessions.$id.frames.$frame'
@@ -147,6 +148,12 @@ const AppWorkflowsAutomationIdEditRoute =
     path: '/workflows/$automationId/edit',
     getParentRoute: () => AppRoute,
   } as any)
+const ApiRecordingsIdInteractionsRoute =
+  ApiRecordingsIdInteractionsRouteImport.update({
+    id: '/interactions',
+    path: '/interactions',
+    getParentRoute: () => ApiRecordingsIdRoute,
+  } as any)
 const ApiSessionsIdBundleDotzipRoute =
   ApiSessionsIdBundleDotzipRouteImport.update({
     id: '/bundle.zip',
@@ -188,6 +195,7 @@ export interface FileRoutesByFullPath {
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
   '/sessions/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
   '/workflows/$automationId/edit': typeof AppWorkflowsAutomationIdEditRoute
+  '/api/recordings/$id/interactions': typeof ApiRecordingsIdInteractionsRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
   '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
@@ -214,6 +222,7 @@ export interface FileRoutesByTo {
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
   '/sessions/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
   '/workflows/$automationId/edit': typeof AppWorkflowsAutomationIdEditRoute
+  '/api/recordings/$id/interactions': typeof ApiRecordingsIdInteractionsRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
   '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
@@ -242,6 +251,7 @@ export interface FileRoutesById {
   '/api/sessions/$id': typeof ApiSessionsIdRouteWithChildren
   '/_app/sessions_/recordings/$sessionId': typeof AppSessionsRecordingsSessionIdRoute
   '/_app/workflows_/$automationId_/edit': typeof AppWorkflowsAutomationIdEditRoute
+  '/api/recordings/$id/interactions': typeof ApiRecordingsIdInteractionsRoute
   '/api/sessions/$id/bundle.zip': typeof ApiSessionsIdBundleDotzipRoute
   '/api/recordings/$id/frames/$index': typeof ApiRecordingsIdFramesIndexRoute
   '/api/sessions/$id/frames/$frame': typeof ApiSessionsIdFramesFrameRoute
@@ -270,6 +280,7 @@ export interface FileRouteTypes {
     | '/api/sessions/$id'
     | '/sessions/recordings/$sessionId'
     | '/workflows/$automationId/edit'
+    | '/api/recordings/$id/interactions'
     | '/api/sessions/$id/bundle.zip'
     | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
@@ -296,6 +307,7 @@ export interface FileRouteTypes {
     | '/api/sessions/$id'
     | '/sessions/recordings/$sessionId'
     | '/workflows/$automationId/edit'
+    | '/api/recordings/$id/interactions'
     | '/api/sessions/$id/bundle.zip'
     | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
@@ -323,6 +335,7 @@ export interface FileRouteTypes {
     | '/api/sessions/$id'
     | '/_app/sessions_/recordings/$sessionId'
     | '/_app/workflows_/$automationId_/edit'
+    | '/api/recordings/$id/interactions'
     | '/api/sessions/$id/bundle.zip'
     | '/api/recordings/$id/frames/$index'
     | '/api/sessions/$id/frames/$frame'
@@ -492,6 +505,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppWorkflowsAutomationIdEditRouteImport
       parentRoute: typeof AppRoute
     }
+    '/api/recordings/$id/interactions': {
+      id: '/api/recordings/$id/interactions'
+      path: '/interactions'
+      fullPath: '/api/recordings/$id/interactions'
+      preLoaderRoute: typeof ApiRecordingsIdInteractionsRouteImport
+      parentRoute: typeof ApiRecordingsIdRoute
+    }
     '/api/sessions/$id/bundle.zip': {
       id: '/api/sessions/$id/bundle.zip'
       path: '/bundle.zip'
@@ -583,10 +603,12 @@ const ApiSessionsRouteWithChildren = ApiSessionsRoute._addFileChildren(
 )
 
 interface ApiRecordingsIdRouteChildren {
+  ApiRecordingsIdInteractionsRoute: typeof ApiRecordingsIdInteractionsRoute
   ApiRecordingsIdFramesIndexRoute: typeof ApiRecordingsIdFramesIndexRoute
 }
 
 const ApiRecordingsIdRouteChildren: ApiRecordingsIdRouteChildren = {
+  ApiRecordingsIdInteractionsRoute: ApiRecordingsIdInteractionsRoute,
   ApiRecordingsIdFramesIndexRoute: ApiRecordingsIdFramesIndexRoute,
 }
 

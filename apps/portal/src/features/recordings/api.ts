@@ -9,6 +9,10 @@ import {
   recordingDetailUrl,
   type RecordingArtifact,
 } from '../../../convex/captures/recordingContract';
+import {
+  parseRecordingInteractions,
+  type RecordingInteractionEvidence,
+} from './interaction-contract';
 
 /**
  * Same-origin transport for the processed-recording artifact reader.
@@ -41,6 +45,20 @@ export function fetchRecordingArtifact(
     path: recordingDetailUrl(orgId, sessionId),
     signal,
     parse: parseRecordingArtifact,
+    fetch: fetchImpl,
+  });
+}
+
+export function fetchRecordingInteractions(
+  orgId: string,
+  sessionId: string,
+  signal: AbortSignal,
+  fetchImpl?: ReadFetch,
+): Promise<RecordingsRequest<RecordingInteractionEvidence>> {
+  return readSameOriginJson({
+    path: `/api/recordings/${encodeURIComponent(sessionId)}/interactions?workspace=${encodeURIComponent(orgId)}`,
+    signal,
+    parse: parseRecordingInteractions,
     fetch: fetchImpl,
   });
 }

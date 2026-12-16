@@ -10,6 +10,10 @@ import {
 } from '../../../convex/captures/recordingContract';
 import { formatDuration } from '@/features/sessions/format';
 
+export function recordingFrameAnchor(index: number): string {
+  return `recording-frame-${index}`;
+}
+
 function RecordingFrameFigure({
   orgId,
   sessionId,
@@ -32,7 +36,11 @@ function RecordingFrameFigure({
   const transcript = frame.transcript.trim();
 
   return (
-    <figure className="min-w-0">
+    <figure
+      id={recordingFrameAnchor(frame.index)}
+      tabIndex={-1}
+      className="min-w-0 scroll-mt-20 target:rounded-lg target:ring-2 target:ring-ring"
+    >
       <div className="relative aspect-[16/10] overflow-hidden rounded-lg border border-border bg-muted/40">
         {failed ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground">

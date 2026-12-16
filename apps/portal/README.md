@@ -1112,6 +1112,13 @@ is offered through the portal. Every frame, context, and detail read revalidates
 membership and the processed row; no public links or caches are used. The first processor
 deployment covers one workspace, not every workspace with an embed.
 
+In **Sessions**, open a processed recording to see **Interaction evidence**: an ordered list of
+recorded actions with elapsed timestamps and links to related selected frames. A linked frame
+may show a nearby moment rather than the exact action. The portal reads just the action text,
+ordering, timestamps, and frame references needed for the list, independently of the selected
+frames. Older recordings without a context artifact can still show their frames and narration.
+Legacy relay sessions are unchanged.
+
 For the host page, add the exact Convex `.site` origin to `connect-src`; see
 [CSP and embedding](#csp-and-embedding). Do not add `*.convex.site` or any wildcard.
 

@@ -4,7 +4,7 @@ import { useConvexAuth, useQuery_experimental } from 'convex/react';
 import { api } from '@/features/backend/api';
 import { useReadResource } from '@/features/read-gateway/use-read-resource';
 import type { ReadResourceState } from '@/features/read-gateway/use-read-resource';
-import { fetchRecordingArtifact } from '@/features/recordings/api';
+import { fetchRecordingArtifact, fetchRecordingInteractions } from '@/features/recordings/api';
 import type { RecordingsFailureCode } from '@/features/recordings/api';
 import type { RecordingArtifact } from '../../../convex/captures/recordingContract';
 
@@ -82,6 +82,14 @@ export type RecordingResourceState = ReadResourceState<RecordingArtifact, Record
 export function useRecordingArtifact(orgId: string, sessionId: string): RecordingResourceState {
   const load = useCallback(
     (signal: AbortSignal) => fetchRecordingArtifact(orgId, sessionId, signal),
+    [orgId, sessionId],
+  );
+  return useReadResource(`${orgId}\u0000${sessionId}`, load);
+}
+
+export function useRecordingInteractions(orgId: string, sessionId: string) {
+  const load = useCallback(
+    (signal: AbortSignal) => fetchRecordingInteractions(orgId, sessionId, signal),
     [orgId, sessionId],
   );
   return useReadResource(`${orgId}\u0000${sessionId}`, load);

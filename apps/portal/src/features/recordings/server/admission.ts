@@ -6,6 +6,7 @@ import {
 
 export type RecordingResource =
   | { kind: 'detail'; sessionId: string }
+  | { kind: 'interactions'; sessionId: string }
   | { kind: 'frame'; sessionId: string; index: number };
 
 /**
@@ -23,6 +24,9 @@ export function parseRecordingResource(pathname: string): RecordingResource | nu
   if (!sessionId) return null;
 
   if (parts.length === 4) return { kind: 'detail', sessionId };
+  if (parts.length === 5 && parts[4] === 'interactions') {
+    return { kind: 'interactions', sessionId };
+  }
 
   if (parts.length === 6 && parts[4] === 'frames') {
     const frameSegment = parts[5];

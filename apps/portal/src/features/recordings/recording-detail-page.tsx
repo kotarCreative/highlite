@@ -7,12 +7,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import type { RecordingsFailureCode } from '@/features/recordings/api';
 import { recordingsErrorCopy } from '@/features/recordings/error-copy';
 import { RecordingFrames } from '@/features/recordings/recording-frames';
+import { RecordingInteractions } from '@/features/recordings/recording-interactions';
 import { RecordingLabels } from '@/features/recordings/processed-recordings';
 import { PageBackLink, PageHeading } from '@/components/portal/page-heading';
 import { formatSessionDate } from '@/features/sessions/format';
 import {
   useProcessedRecordings,
   useRecordingArtifact,
+  useRecordingInteractions,
   type ProcessedRecording,
 } from '@/features/recordings/use-processed-recordings';
 
@@ -74,34 +76,80 @@ function ProcessedRecordingArtifact({
   recording: ProcessedRecording;
 }) {
   const artifact = useRecordingArtifact(orgId, recording.sessionId);
+  const interactions = useRecordingInteractions(orgId, recording.sessionId);
+  const framePositions = new Map(
+    artifact.status === 'ready' ? artifact.data.frames.map(({ index }, i) => [index, i + 1]) : [],
+  );
 
   return (
-    <section aria-labelledby="recording-frames-heading" className="space-y-3">
-      <div className="space-y-1">
-        <h2
-          id="recording-frames-heading"
-          className="font-serif text-xl font-semibold tracking-tight text-foreground"
-        >
-          Selected frames
-        </h2>
-        <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          Key moments from the recording, with narration where available.
-        </p>
-      </div>
+    <>
+      <section aria-labelledby="recording-interactions-heading" className="space-y-3">
+        <div className="space-y-1">
+          <h2
+            id="recording-interactions-heading"
+            className="font-serif text-xl font-semibold tracking-tight text-foreground"
+          >
+            Interaction evidence
+          </h2>
+          <p className="text-sm leading-6 text-muted-foreground">
+            Recorded actions in order. Related frames may show a nearby moment.
+          </p>
+        </div>
+        {interactions.status === 'loading' ? (
+          <div role="status">
+            <span className="sr-only">Loading interaction evidence</span>
+            <Skeleton className="h-24 w-full" />
+          </div>
+        ) : interactions.status === 'error' ? (
+          interactions.code === 'not_found' ? (
+            <p className="text-sm text-muted-foreground">
+              Interaction evidence isn’t available for this recording.
+            </p>
+          ) : (
+            <ErrorNotice
+              title="Couldn’t load interaction evidence"
+              description={recordingsErrorCopy(interactions.code, 'recording').description}
+              onRetry={
+                recordingsErrorCopy(interactions.code, 'recording').retry
+                  ? interactions.retry
+                  : undefined
+              }
+            />
+          )
+        ) : (
+          <RecordingInteractions
+            actions={interactions.data.actions}
+            framePositions={framePositions}
+          />
+        )}
+      </section>
+      <section aria-labelledby="recording-frames-heading" className="space-y-3">
+        <div className="space-y-1">
+          <h2
+            id="recording-frames-heading"
+            className="font-serif text-xl font-semibold tracking-tight text-foreground"
+          >
+            Selected frames
+          </h2>
+          <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
+            Key moments from the recording, with narration where available.
+          </p>
+        </div>
 
-      {artifact.status === 'loading' ? (
-        <Skeleton className="h-56 w-full" />
-      ) : artifact.status === 'error' ? (
-        <RecordingErrorNotice code={artifact.code} onRetry={artifact.retry} />
-      ) : (
-        <RecordingFrames
-          key={`${orgId}:${recording.sessionId}`}
-          orgId={orgId}
-          sessionId={recording.sessionId}
-          artifact={artifact.data}
-        />
-      )}
-    </section>
+        {artifact.status === 'loading' ? (
+          <Skeleton className="h-56 w-full" />
+        ) : artifact.status === 'error' ? (
+          <RecordingErrorNotice code={artifact.code} onRetry={artifact.retry} />
+        ) : (
+          <RecordingFrames
+            key={`${orgId}:${recording.sessionId}`}
+            orgId={orgId}
+            sessionId={recording.sessionId}
+            artifact={artifact.data}
+          />
+        )}
+      </section>
+    </>
   );
 }
 
