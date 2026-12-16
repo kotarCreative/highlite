@@ -75,6 +75,36 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Provider and specific model selection — 2026-12-16
+
+- **Commit:** `3ac84a1`. Generation and runtime choices now separate provider
+  selection from specific model selection. Model choices include the provider catalog
+  plus the connection's configured/custom model; both selected models are saved on the
+  draft, bound into the exact enable approval, and the runtime model is pinned on the
+  activation and used by the broker instead of a connection default. Legacy drafts without
+  stored models keep falling back to the connection default.
+- **Convex:** production `useful-salamander-394` deployed from clean `3ac84a1` with message
+  `portal 3ac84a1 provider and specific model selection`. Schema validation passed with no
+  indexes deleted and the function count is 69. Draft fields `model`, `judgeModelId`, and
+  `judgeModel` are additive optional fields, and the model connection pin now carries an
+  optional pinned `model`. No environment, secret, cron, executor, processor, or landing-trial
+  change.
+- **Portal Worker:** version `9cf7bdbc-e9cf-453e-8d63-ec602f3f7879` at 100%, deployment
+  `e622a5c9-8bd7-42fa-aa9a-ee413337e215`, message `portal 3ac84a118920`. Previous rollback
+  version: `19f32a0f-9a92-45db-aec4-f12dd22b3333` (`portal fb860973bd42`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb` and
+  `/embed/compiler-v2.wasm` remains
+  `a6644e6ba3e627f904bf2231a577d7f74764f2c90d6c6f7636955b1808509b6c`.
+- **Verification:** Root `pnpm check` and the production dry run passed. Live `/` returned 307;
+  `/sessions`, `/sign-in`, `/workflows`, `/workflows/new`, and both embed assets returned 200.
+  Anonymous Convex broker and claim requests returned 401 with `Cache-Control: no-store`;
+  upload without an allowed Origin returned 403 `no-store`. A signed-in production browser replay
+  confirmed the Provider and Model selects for generation and runtime, including GPT-6.2 Sol and
+  GPT-6 Luna options, and generated a plan with OpenAI runtime model GPT-6 Luna selected.
+  The unsaved test draft was not persisted.
+- **Rollback:** roll the Worker back to `19f32a0f-9a92-45db-aec4-f12dd22b3333`; redeploy Convex
+  from `fb86097`. No executor restart or rollback is needed.
+
 ## Runtime model guidance for no-plan authoring — 2026-12-16
 
 - **Cause:** Production `sessionAutomation:generate` logs for the “analyze the session and create
