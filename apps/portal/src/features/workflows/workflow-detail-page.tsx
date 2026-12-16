@@ -1,6 +1,16 @@
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery_experimental } from 'convex/react';
-import { ArrowLeft, CircleDot, LockKeyhole, Pause, Pencil, Play, Workflow } from 'lucide-react';
+import {
+  ArrowLeft,
+  CircleDot,
+  LoaderCircle,
+  LockKeyhole,
+  Pause,
+  Pencil,
+  Play,
+  Trash2,
+  Workflow,
+} from 'lucide-react';
 import { useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
@@ -56,11 +66,14 @@ function AutomationDetailData({
     query: api.embeds.siteOptions,
     args: { expectedOrgId },
   });
+  const navigate = useNavigate();
   const enableMutation = useMutation(api.sessionAutomation.enable);
   const pauseMutation = useMutation(api.sessionAutomation.pause);
+  const removeMutation = useMutation(api.sessionAutomation.remove);
   const [confirmedToken, setConfirmedToken] = useState<string | null>(null);
-  const [pending, setPending] = useState<'enable' | 'pause' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<'enable' | 'pause' | 'delete' | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [error, setError] = useState<{ title: string; description: string } | null>(null);
 
   if (result.status === 'error' || siteOptions.status === 'error') {
     const problem = toPortalError(
@@ -149,7 +162,7 @@ function AutomationDetailData({
       });
       setConfirmedToken(null);
     } catch (failure) {
-      setError(describeFailure(failure));
+      setError({ title: 'Couldn’t update this automation', description: describeFailure(failure) });
     } finally {
       setPending(null);
     }
@@ -166,8 +179,24 @@ function AutomationDetailData({
         expectedActiveRevision: detail!.activeRevision!,
       });
     } catch (failure) {
-      setError(describeFailure(failure));
+      setError({ title: 'Couldn’t update this automation', description: describeFailure(failure) });
     } finally {
+      setPending(null);
+    }
+  }
+
+  async function deleteAutomation() {
+    if (pending) return;
+    setPending('delete');
+    setError(null);
+    try {
+      await removeMutation({
+        expectedOrgId,
+        automationId: detail!.id,
+      });
+      await navigate({ to: '/workflows' });
+    } catch (failure) {
+      setError({ title: 'Couldn’t delete this automation', description: describeFailure(failure) });
       setPending(null);
     }
   }
@@ -220,10 +249,59 @@ function AutomationDetailData({
               <Pause aria-hidden="true" /> Pause
             </Button>
           ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground hover:text-destructive"
+            disabled={pending !== null}
+            onClick={() => {
+              setConfirmingDelete(true);
+              setError(null);
+            }}
+            aria-expanded={confirmingDelete}
+          >
+            <Trash2 aria-hidden="true" /> Delete
+          </Button>
         </div>
       </div>
 
-      {error ? <ErrorNotice title="Couldn’t update this automation" description={error} /> : null}
+      {error ? <ErrorNotice title={error.title} description={error.description} /> : null}
+
+      {confirmingDelete ? (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+          <p className="text-sm font-medium text-foreground">Delete this automation?</p>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            This removes “{detail.name}”, its saved and enabled revisions, and its run history. Any
+            active or queued runs stop. This can’t be undone.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={() => void deleteAutomation()}
+              disabled={pending !== null}
+            >
+              {pending === 'delete' ? (
+                <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+              ) : (
+                <Trash2 aria-hidden="true" className="size-4" />
+              )}
+              {pending === 'delete' ? 'Deleting…' : 'Delete automation'}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setConfirmingDelete(false)}
+              disabled={pending !== null}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {!detail.ready && detail.status === 'enabled' ? (
         <Alert variant="warning">

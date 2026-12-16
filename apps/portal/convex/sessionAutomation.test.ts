@@ -26,6 +26,7 @@ import {
 } from './automations/workflowPlanApproval';
 import { buildWorkflowPlan } from './automations/workflowPlan';
 import type { WorkflowPlan } from './automations/workflowPlan';
+import { WORKFLOW_AUTHORING_LIMITS } from './automations/workflowAuthoring';
 
 const modules = import.meta.glob(['./**/*.ts', '!./**/*.test.ts', '!./betterAuth/**']);
 const authModules = import.meta.glob(['./betterAuth/**/*.ts', '!./betterAuth/**/*.test.ts']);
@@ -1582,6 +1583,165 @@ describe('generic workflow authoring', () => {
     ).rejects.toMatchObject({
       data: { code: 'invalid_workflow', message: expect.stringContaining('permits 1') },
     });
+  });
+
+  test('repairs a rejected authoring draft with bounded validation feedback', async () => {
+    const fixture = await setupConnections(newTest(), 'authoring-repair');
+    const payload = authoringDraft(fixture.toolId);
+    const invalidDraft = JSON.parse(JSON.stringify(payload)) as {
+      steps: Array<{ toolName?: string; arguments?: Array<{ name: string }> }>;
+    };
+    for (const step of invalidDraft.steps) {
+      if (step.toolName === 'create_note') {
+        step.arguments = step.arguments?.filter((binding) => binding.name !== 'body');
+      }
+    }
+    let providerCalls = 0;
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      provider: () => {
+        providerCalls += 1;
+        const content =
+          providerCalls === 1 ? JSON.stringify(invalidDraft) : JSON.stringify(payload);
+        return Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content },
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const generated = await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: 'Look up a record and create a note.',
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+      judgeModelId: null,
+    });
+    expect(generated.plan.steps).toContainEqual(
+      expect.objectContaining({ type: 'mcp', toolName: 'create_note', mode: 'write' }),
+    );
+    expect(providerCalls).toBe(2);
+    const providerRequests = calls.filter(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    expect(providerRequests).toHaveLength(2);
+    const repairRequest = JSON.stringify(providerRequests[1]?.body);
+    expect(repairRequest).toContain('omitted required argument body');
+    expect(repairRequest).toContain('failed server validation');
+    expect(repairRequest).toContain('Mock deterministic authoring plan.');
+  });
+
+  test('repairs a rejected plan patch with bounded validation feedback', async () => {
+    const fixture = await setupPlan(newTest(), 'patch-repair');
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Patch repair',
+      prompt: PROMPT,
+      plan: fixture.plan,
+    });
+    const judge = fixture.plan.steps.find((step) => step.type === 'judge');
+    if (!judge || judge.type !== 'judge') throw new Error('Expected a judge step in fixture.');
+    const replacement = {
+      id: judge.id,
+      type: 'judge',
+      instruction: 'Updated judgment instruction.',
+      contextStepId: judge.contextStepId,
+      next: judge.next,
+    };
+    let providerCalls = 0;
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      provider: () => {
+        providerCalls += 1;
+        const content = JSON.stringify({
+          operations: [
+            providerCalls === 1
+              ? { op: 'replace', step: { ...replacement, id: 'missing' } }
+              : { op: 'replace', step: replacement },
+          ],
+          reason: 'Update the judgment instruction.',
+        });
+        return Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content },
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const patched = await fixture.caller.action(api.sessionAutomation.generate, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+      judgeModelId: fixture.modelId,
+      patch: {
+        automationId: draft.id,
+        revision: draft.revision,
+        instruction: 'Update the judgment instruction.',
+      },
+    });
+    expect(providerCalls).toBe(2);
+    expect(patched.plan.steps).toContainEqual(
+      expect.objectContaining({
+        id: judge.id,
+        instruction: 'Updated judgment instruction.',
+      }),
+    );
+    const providerRequests = calls.filter(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    const repairRequest = JSON.stringify(providerRequests[1]?.body);
+    expect(repairRequest).toContain('replacement step must keep an existing step id');
+    expect(repairRequest).toContain('Your patch failed server validation.');
+  });
+
+  test('bounds authoring validation repair attempts', async () => {
+    const fixture = await setupConnections(newTest(), 'authoring-repair-limit');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let providerCalls = 0;
+    const { fetchMock } = mockFetch({
+      frames: [],
+      provider: () => {
+        providerCalls += 1;
+        return Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: 'not json' },
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(
+        fixture.caller.action(api.sessionAutomation.generate, {
+          expectedOrgId: fixture.seed.orgId,
+          prompt: PROMPT,
+          modelId: fixture.modelId,
+          connectionIds: [fixture.toolId],
+        }),
+      ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+      expect(providerCalls).toBe(1 + WORKFLOW_AUTHORING_LIMITS.repairRounds);
+      const rejections = warn.mock.calls.filter(
+        ([message]) => message === 'Workflow authoring rejected the model draft',
+      );
+      expect(rejections).toHaveLength(1 + WORKFLOW_AUTHORING_LIMITS.repairRounds);
+      expect(
+        rejections.map(([, details]) => (details as { repairAttempt: number }).repairAttempt),
+      ).toEqual([0, 1, 2, 3]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test('rejects stale approval and tampered plans', async () => {
@@ -3169,6 +3329,155 @@ describe('named automations', () => {
     });
   });
 
+  test('deletes one automation with its activation and runs without touching another', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'named-delete');
+    const target = await createNamed(t, fixture, 'Delete target');
+    const keep = await createNamed(t, fixture, 'Keep target');
+    await enableNamed(t, fixture, target.id, target.revision);
+
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', target.id))
+        .unique(),
+    );
+    expect(activation).not.toBeNull();
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 1_000,
+    });
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: capture.sessionId,
+      status: 'processed',
+    });
+
+    const targetRuns = await runsForAutomation(t, target.id);
+    expect(targetRuns).toHaveLength(1);
+    const runId = targetRuns[0]!._id;
+    const permit = crypto.randomUUID();
+    expect(
+      await t.mutation(internal.sessionAutomation.start, {
+        runId,
+        permitHash: await automationDigest(permit),
+      }),
+    ).not.toBeNull();
+    expect(
+      await t.mutation(internal.sessionAutomation.grant, {
+        runId,
+        permitHash: await automationDigest(permit),
+        tools: ['step.s0', 'step.s3'],
+        modes: { 'step.s0': 'read', 'step.s3': 'write' },
+      }),
+    ).toBe(true);
+    expect(await (await broker(t, runId, permit, { op: 'live' })).json()).toEqual({ ok: true });
+
+    expect(
+      await fixture.caller.mutation(api.sessionAutomation.remove, {
+        expectedOrgId: fixture.seed.orgId,
+        automationId: target.id,
+      }),
+    ).toEqual({ removed: true });
+
+    expect(await namedDetail(t, fixture, target.id)).toBeNull();
+    expect(await t.run(async (ctx) => ctx.db.get('sessionAutomations', target.id))).toBeNull();
+    expect(
+      await t.run(async (ctx) =>
+        ctx.db
+          .query('sessionAutomationActivations')
+          .withIndex('by_automation', (q) => q.eq('automationId', target.id))
+          .collect(),
+      ),
+    ).toEqual([]);
+    expect(await runsForAutomation(t, target.id)).toEqual([]);
+    expect(await (await broker(t, runId, permit, { op: 'live' })).json()).toEqual({ ok: false });
+    expect(await namedDetail(t, fixture, keep.id)).toMatchObject({ name: 'Keep target' });
+    expect(
+      (
+        await fixture.caller.query(api.sessionAutomation.list, {
+          expectedOrgId: fixture.seed.orgId,
+        })
+      )?.automations.map((entry) => entry.name),
+    ).toEqual(['Keep target']);
+
+    const laterCapture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 2_000,
+    });
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: laterCapture.sessionId,
+      status: 'processed',
+    });
+    expect(await runsFor(t, fixture.workspaceId)).toEqual([]);
+
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.remove, {
+        expectedOrgId: fixture.seed.orgId,
+        automationId: target.id,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'automation_not_found' } });
+  });
+
+  test('deletes an unnamed legacy singleton with its legacy activation and runs', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'named-delete-legacy');
+    const saved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 0,
+      prompt: PROMPT,
+      plan: fixture.plan,
+    });
+    const detail = await namedDetail(t, fixture, saved.id);
+    await fixture.caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: saved.revision,
+      expectedActiveRevision: null,
+      approvalToken: detail!.planPreview!.approvalToken,
+    });
+    const activation = await t.run(async (ctx) => {
+      const row = await ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+        .unique();
+      await ctx.db.patch('sessionAutomationActivations', row!._id, { automationId: undefined });
+      return { ...row!, automationId: undefined };
+    });
+    expect(activation.automationId).toBeUndefined();
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation.enabledAt + 1_000,
+    });
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: capture.sessionId,
+      status: 'processed',
+    });
+    const legacyRuns = await runsFor(t, fixture.workspaceId);
+    expect(legacyRuns).toHaveLength(1);
+    await t.run(async (ctx) =>
+      ctx.db.patch('sessionAutomationRuns', legacyRuns[0]!._id, { automationId: undefined }),
+    );
+
+    expect(
+      await fixture.caller.mutation(api.sessionAutomation.remove, {
+        expectedOrgId: fixture.seed.orgId,
+        automationId: saved.id,
+      }),
+    ).toEqual({ removed: true });
+    expect(await namedDetail(t, fixture, saved.id)).toBeNull();
+    expect(
+      await t.run(async (ctx) =>
+        ctx.db
+          .query('sessionAutomationActivations')
+          .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+          .collect(),
+      ),
+    ).toEqual([]);
+    expect(await runsFor(t, fixture.workspaceId)).toEqual([]);
+  });
+
   test('lists and opens an unnamed legacy singleton with a clear default name', async () => {
     const t = newTest();
     const fixture = await setupConnections(t, 'named-legacy');
@@ -3236,6 +3545,12 @@ describe('named automations', () => {
         expectedOrgId: other.seed.orgId,
         automationId: owned.id,
         expectedActiveRevision: 1,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'automation_not_found' } });
+    await expect(
+      other.caller.mutation(api.sessionAutomation.remove, {
+        expectedOrgId: other.seed.orgId,
+        automationId: owned.id,
       }),
     ).rejects.toMatchObject({ data: { code: 'automation_not_found' } });
 

@@ -21,6 +21,7 @@ export const WORKFLOW_AUTHORING_LIMITS = {
   promptChars: 4_000,
   responseBytes: 64 * 1_024,
   responseChars: 64 * 1_024,
+  repairRounds: 3,
   connections: 5,
   tools: 200,
   steps: 64,
@@ -54,6 +55,7 @@ export type AuthoringArgumentSource =
   | { kind: 'literal'; value: string | number | boolean }
   | { kind: 'read_result'; stepId: string }
   | { kind: 'judge_reason'; stepId: string }
+  | { kind: 'result_text'; stepId: string }
   | { kind: 'result_field'; stepId: string; field: string }
   | { kind: 'session_frame'; index: number; part: 'base64' | 'sha256' | 'filename' };
 
@@ -191,7 +193,11 @@ function readSource(value: unknown): AuthoringValidation<AuthoringArgumentSource
     }
     return { ok: false, message: 'Literal values must be text, finite numbers, or booleans.' };
   }
-  if (value.kind === 'read_result' || value.kind === 'judge_reason') {
+  if (
+    value.kind === 'read_result' ||
+    value.kind === 'judge_reason' ||
+    value.kind === 'result_text'
+  ) {
     if (!hasOnlyKeys(value, ['kind', 'stepId'])) {
       return { ok: false, message: 'Invalid step source.' };
     }
@@ -650,6 +656,22 @@ export function validateAuthoringDraftTools(
           return { ok: false, message: 'A judge reason must reference a judge step.' };
         }
       }
+      if (binding.source.kind === 'result_text') {
+        const source = stepById.get(binding.source.stepId);
+        if (!source || (source.type !== 'agent' && source.type !== 'mcp')) {
+          return {
+            ok: false,
+            message: 'A result text source must reference an earlier read or agent step.',
+          };
+        }
+        const sourceDescriptor = descriptorByStep.get(binding.source.stepId);
+        if (source.type === 'mcp' && sourceDescriptor && sourceDescriptor.mode !== 'read') {
+          return {
+            ok: false,
+            message: 'A result text source must reference an earlier read or agent step.',
+          };
+        }
+      }
       if (binding.source.kind === 'result_field') {
         const source = stepById.get(binding.source.stepId);
         if (!source || source.type !== 'mcp') {
@@ -981,14 +1003,15 @@ export function authoringPayload(input: {
     'Every next/trueNext/falseNext id must be a later step. Every path must end at a stop. Every step must be reachable from start.',
     'A valid workflow must include at least one relevant MCP or agent step. Judgment-only and stop-only drafts cannot run.',
     'A completed stop means the requested outcome was achieved on that path; its reason briefly names what was achieved. Use a skipped stop when a condition prevents that outcome, and say what prevented it.',
-    'A source is {"kind":"input"}, {"kind":"literal","value":...}, {"kind":"read_result","stepId"}, {"kind":"judge_reason","stepId"}, {"kind":"result_field","stepId","field":"id"}, or {"kind":"session_frame","index":1,"part":"base64"|"sha256"|"filename"}.',
-    'read_result must reference an earlier read MCP step; judge_reason must reference an earlier judge step; result_field extracts a top-level string/number/boolean field from an earlier MCP result JSON. session_frame binds a selected recording frame part (base64, sha256, or filename) for tools that accept screenshot data. A referenced node must be guaranteed on every path to the node that uses it.',
+    'A source is {"kind":"input"}, {"kind":"literal","value":...}, {"kind":"read_result","stepId"}, {"kind":"judge_reason","stepId"}, {"kind":"result_text","stepId"}, {"kind":"result_field","stepId","field":"id"}, or {"kind":"session_frame","index":1,"part":"base64"|"sha256"|"filename"}.',
+    'read_result must reference an earlier read MCP step; judge_reason must reference an earlier judge step; result_text references the bounded text result of an earlier agent step (or an earlier read MCP step); result_field extracts a top-level string/number/boolean field from an earlier MCP result JSON. session_frame binds a selected recording frame part (base64, sha256, or filename) for tools that accept screenshot data. A referenced node must be guaranteed on every path to the node that uses it.',
     'When the prompt asks to attach a specific known frame to a created issue and the eligible tools include an attachment tool accepting base64 content plus a checksum, filename, and issue reference, create the issue first, then add a write step per selected frame using result_field for the created issue id, session_frame base64/sha256/filename arguments, and a literal content type. When the prompt requires choosing the relevant frame(s) at runtime, use an agent step with the attachment tool(s) and let the model inspect frames and build the attachment arguments. Do not invent attachment tools or frame indexes that are not supported.',
     'Copy each connectionId and toolName from the same listing and bind required arguments using that tool’s inputSchema. Treat tool mode as a capability limit: a read cannot create or update anything.',
     'Argument bindings support scalar strings, numbers, and booleans, not objects or arrays. Omit unsupported optional fields if the remaining arguments still achieve the requested outcome.',
     'If the requested outcome cannot be achieved with the listed capabilities and available inputs, return a single skipped stop with a short reason. That draft will be rejected as not runnable. Do not invent tools, guess required values, add an unrelated MCP step, or claim success for a partial result.',
     'Include judge or agent nodes only when a runtime model is selected and genuinely needed. Every judge and agent step uses the same admin-selected runtime model.',
     'An agent step covers non-deterministic subtasks that fixed MCP steps cannot express, such as choosing which selected frame is relevant and posting it with an MCP attachment tool. Give the agent clear instructions and only the exact tools needed; its final text result can feed a later MCP step through {"kind":"result_text","stepId":"<agent id>"}. Keep deterministic reads and writes outside the agent as ordinary MCP steps so they run without model intervention.',
+    'If a draft or patch fails validation, the server may return a validation error and ask for a corrected response. Fix the exact error while keeping the same requested outcome and only eligible tools; return only one corrected JSON object.',
     'The judge’s session-context tool calls do not add plan steps or writes, and you cannot invoke those tools while authoring. Set contextStepId to JSON null when judging the recording and session context alone. Never set contextStepId to the start, an input guard, a judge, a write, or a later step. Only use a non-null contextStepId for an earlier read MCP step whose result the judge needs.',
     'For a request to create something only when the recording shows a condition, use a recording-only judge (contextStepId: null), then a condition on its decision, then a creation step on the true path and a skipped stop on the false path. The true path must end in a completed stop after creating it.',
     'The shared per-run budget is 20 MCP/judge/agent calls, at most 8 judges, at most 4 agent steps (each at most 6 model turns and 8 total tool calls), and at most 10 write steps including agent-granted write tools. Prefer the smallest useful graph.',

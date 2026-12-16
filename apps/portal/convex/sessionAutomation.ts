@@ -950,8 +950,100 @@ export const generate = action({
     const discovered = new Set<AuthoringToolDescriptor>(shortlist.matches);
     for (const tool of requiredPatchTools) discovered.add(tool);
     let searchCount = 0;
-    let text: string | null;
-    for (let round = 0; ; round += 1) {
+    let repairCount = 0;
+    let modelRounds = 0;
+    const maxModelRounds =
+      1 + WORKFLOW_AUTHORING_LIMITS.searchRounds + WORKFLOW_AUTHORING_LIMITS.repairRounds;
+
+    function rejectionDiagnostics() {
+      const offered = [...discovered];
+      return {
+        ...diagnostics,
+        ...catalogDiagnostics,
+        shortlistedTools: shortlist.matches.length,
+        searchCount,
+        offeredReads: offered.filter((tool) => tool.mode === 'read').length,
+        offeredWrites: offered.filter((tool) => tool.mode === 'write').length,
+        officialLinearSaveIssueShortlisted,
+        officialLinearSaveIssueOffered: hasOfficialLinearSaveIssue(
+          offered,
+          officialLinearConnectionIds,
+        ),
+      };
+    }
+
+    type CandidateResult =
+      | { ok: true; plan: WorkflowPlan; steps: WorkflowPlanFlowStep[] }
+      | {
+          ok: false;
+          stage: string;
+          message: string;
+          code?: 'invalid_workflow' | 'workflow_connections_required' | 'workflow_not_configured';
+        };
+
+    async function validateCandidate(text: string): Promise<CandidateResult> {
+      const offered = [...discovered];
+      let draftValue: AuthoringDraft;
+      if (patchBase) {
+        const parsedPatch = parseAuthoringPatch(text);
+        if (!parsedPatch.ok) {
+          return { ok: false, stage: 'patch', message: parsedPatch.message };
+        }
+        const applied = applyAuthoringPatch(patchBase.draft, parsedPatch.value);
+        if (!applied.ok) {
+          return { ok: false, stage: 'apply', message: applied.message };
+        }
+        draftValue = applied.value;
+      } else {
+        const draft = parseAuthoringDraft(text, { judgeAvailable: judgeModelId !== null });
+        if (!draft.ok) {
+          return { ok: false, stage: 'parse', message: draft.message };
+        }
+        draftValue = draft.value;
+      }
+      const checked = validateAuthoringDraftTools(draftValue, offered);
+      if (!checked.ok) {
+        return { ok: false, stage: 'tools', message: checked.message };
+      }
+      const built = buildWorkflowPlanFromDraft(checked.value, offered, judgeModelId);
+      if (!built.ok) {
+        return { ok: false, stage: 'plan', message: built.message };
+      }
+      const validated = await ctx.runQuery(internal.sessionAutomation.validatePlan, {
+        expectedOrgId: args.expectedOrgId,
+        plan: built.value,
+      });
+      if (!validated.ok) {
+        return {
+          ok: false,
+          stage: 'gate',
+          message: validated.message,
+          code: validated.code,
+        };
+      }
+      return { ok: true, plan: validated.plan, steps: validated.steps };
+    }
+
+    function repairMessage(message: string): string {
+      return [
+        patchBase
+          ? 'Your patch failed server validation.'
+          : 'Your workflow draft failed server validation.',
+        `Validation error: ${message}`,
+        patchBase
+          ? 'Return ONLY one corrected JSON patch object with operations and reason that fixes this error and preserves every unchanged step. Do not repeat invalid operations or add prose or markdown.'
+          : 'Return ONLY one corrected JSON workflow object with version, start, steps, and reason that fixes this error. Use only eligible tools from the provided metadata. Do not add prose or markdown.',
+      ].join('\n');
+    }
+
+    for (;;) {
+      if (modelRounds >= maxModelRounds) {
+        return appError(
+          'workflow_authoring_failed',
+          'The authoring model exceeded its response limit.',
+        );
+      }
+      modelRounds += 1;
       let response: Response;
       try {
         response = await fetch(
@@ -983,97 +1075,70 @@ export const generate = action({
         return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
       }
       const upstream = await automationJson(response, 64 * 1_024);
-      text = parseAuthoringProviderResponse(authoring.providerId, upstream);
+      const text = parseAuthoringProviderResponse(authoring.providerId, upstream);
       if (!text)
         return appError('workflow_authoring_failed', 'The authoring model returned no plan.');
+
+      let failure: Extract<CandidateResult, { ok: false }> | null = null;
       const search = readAuthoringSearch(text);
-      if (search === undefined) break;
-      if (!search || round >= WORKFLOW_AUTHORING_LIMITS.searchRounds) {
-        return appError(
-          'workflow_authoring_failed',
-          'Tool catalog search was invalid or exceeded its limit.',
+      if (search === null) {
+        failure = {
+          ok: false,
+          stage: 'search',
+          message:
+            'The tool catalog search was invalid. Return either a valid search_tools object or a complete workflow JSON object.',
+        };
+      } else if (search !== undefined) {
+        if (searchCount >= WORKFLOW_AUTHORING_LIMITS.searchRounds) {
+          return appError(
+            'workflow_authoring_failed',
+            'Tool catalog search was invalid or exceeded its limit.',
+          );
+        }
+        searchCount += 1;
+        const results = searchAuthoringTools(descriptors, search);
+        for (const tool of results.matches) discovered.add(tool);
+        payload.messages.push(
+          { role: 'assistant', content: JSON.stringify({ action: 'search_tools', ...search }) },
+          { role: 'user', content: JSON.stringify({ searchResults: results }) },
         );
+        continue;
+      } else {
+        const candidate = await validateCandidate(text);
+        if (candidate.ok) {
+          return {
+            plan: candidate.plan,
+            steps: candidate.steps,
+            judgeIncluded: candidate.plan.steps.some(
+              (step) => step.type === 'judge' || step.type === 'agent',
+            ),
+          };
+        }
+        failure = candidate;
       }
-      searchCount += 1;
-      const results = searchAuthoringTools(descriptors, search);
-      for (const tool of results.matches) discovered.add(tool);
+
+      console.warn(
+        patchBase
+          ? 'Workflow authoring rejected the model patch'
+          : 'Workflow authoring rejected the model draft',
+        {
+          ...rejectionDiagnostics(),
+          stage: failure.stage,
+          repairAttempt: repairCount,
+        },
+      );
+      if (failure.code && failure.code !== 'invalid_workflow') {
+        return appError(failure.code, failure.message);
+      }
+      if (repairCount >= WORKFLOW_AUTHORING_LIMITS.repairRounds) {
+        return appError('invalid_workflow', failure.message);
+      }
+      repairCount += 1;
       payload.messages.push(
-        { role: 'assistant', content: JSON.stringify({ action: 'search_tools', ...search }) },
-        { role: 'user', content: JSON.stringify({ searchResults: results }) },
+        { role: 'assistant', content: text },
+        { role: 'user', content: repairMessage(failure.message) },
       );
     }
-    const offered = [...discovered];
-    const rejectionDiagnostics = {
-      ...diagnostics,
-      ...catalogDiagnostics,
-      shortlistedTools: shortlist.matches.length,
-      searchCount,
-      offeredReads: offered.filter((tool) => tool.mode === 'read').length,
-      offeredWrites: offered.filter((tool) => tool.mode === 'write').length,
-      officialLinearSaveIssueShortlisted,
-      officialLinearSaveIssueOffered: hasOfficialLinearSaveIssue(
-        offered,
-        officialLinearConnectionIds,
-      ),
-    };
-    let draftValue: AuthoringDraft;
-    if (patchBase) {
-      const parsedPatch = parseAuthoringPatch(text);
-      if (!parsedPatch.ok) {
-        console.warn('Workflow authoring rejected the model patch', {
-          ...diagnostics,
-          stage: 'patch',
-        });
-        return appError('invalid_workflow', parsedPatch.message);
-      }
-      const applied = applyAuthoringPatch(patchBase.draft, parsedPatch.value);
-      if (!applied.ok) {
-        console.warn('Workflow authoring rejected the model patch', {
-          ...diagnostics,
-          stage: 'apply',
-        });
-        return appError('invalid_workflow', applied.message);
-      }
-      draftValue = applied.value;
-    } else {
-      const draft = parseAuthoringDraft(text, { judgeAvailable: judgeModelId !== null });
-      if (!draft.ok) {
-        console.warn('Workflow authoring rejected the model draft', {
-          ...rejectionDiagnostics,
-          stage: 'parse',
-        });
-        return appError('invalid_workflow', draft.message);
-      }
-      draftValue = draft.value;
-    }
-    const checked = validateAuthoringDraftTools(draftValue, offered);
-    if (!checked.ok) {
-      console.warn('Workflow authoring rejected the model draft', {
-        ...rejectionDiagnostics,
-        stage: 'tools',
-      });
-      return appError('invalid_workflow', checked.message);
-    }
-    const built = buildWorkflowPlanFromDraft(checked.value, offered, judgeModelId);
-    if (!built.ok) {
-      console.warn('Workflow authoring rejected the model draft', {
-        ...rejectionDiagnostics,
-        stage: 'plan',
-      });
-      return appError('invalid_workflow', built.message);
-    }
-
-    const validated = await ctx.runQuery(internal.sessionAutomation.validatePlan, {
-      expectedOrgId: args.expectedOrgId,
-      plan: built.value,
-    });
-    return {
-      plan: validated.plan,
-      steps: validated.steps,
-      judgeIncluded: built.value.steps.some(
-        (step) => step.type === 'judge' || step.type === 'agent',
-      ),
-    };
   },
 });
 
@@ -1103,20 +1168,55 @@ export const savedPlanForAction = internalQuery({
 /** Revalidate a generated plan against live connections for the action. */
 export const validatePlan = internalQuery({
   args: { expectedOrgId: v.string(), plan: workflowPlanValidator },
-  returns: v.object({
-    plan: workflowPlanValidator,
-    steps: v.array(workflowPlanFlowStepValidator),
-  }),
-  handler: async (ctx, args): Promise<{ plan: WorkflowPlan; steps: WorkflowPlanFlowStep[] }> => {
+  returns: v.union(
+    v.object({
+      ok: v.literal(true),
+      plan: workflowPlanValidator,
+      steps: v.array(workflowPlanFlowStepValidator),
+    }),
+    v.object({
+      ok: v.literal(false),
+      code: v.union(
+        v.literal('invalid_workflow'),
+        v.literal('workflow_connections_required'),
+        v.literal('workflow_not_configured'),
+      ),
+      message: v.string(),
+    }),
+  ),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<
+    | { ok: true; plan: WorkflowPlan; steps: WorkflowPlanFlowStep[] }
+    | {
+        ok: false;
+        code: 'invalid_workflow' | 'workflow_connections_required' | 'workflow_not_configured';
+        message: string;
+      }
+  > => {
     const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
     const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
-    if (!workspace) return appError('workflow_not_configured', 'Workspace setup is incomplete.');
+    if (!workspace) {
+      return {
+        ok: false,
+        code: 'workflow_not_configured',
+        message: 'Workspace setup is incomplete.',
+      };
+    }
     const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
-    const gated = requireGatedPlan(
-      gate,
-      'The generated plan used a connection or tool that is no longer eligible.',
-    );
-    return { plan: gated.plan, steps: gated.steps };
+    if (!gate.ok) return { ok: false, code: 'invalid_workflow', message: gate.message };
+    if (gate.value.writeIssue) {
+      return { ok: false, code: 'invalid_workflow', message: gate.value.writeIssue };
+    }
+    if (!gate.value.connections) {
+      return {
+        ok: false,
+        code: 'workflow_connections_required',
+        message: 'The generated plan used a connection or tool that is no longer eligible.',
+      };
+    }
+    return { ok: true, plan: gate.value.plan, steps: gate.value.steps };
   },
 });
 
@@ -1466,6 +1566,68 @@ export const pause = mutation({
       updatedAt: Date.now(),
     });
     return null;
+  },
+});
+
+/**
+ * Permanently remove one automation, its active activation, and its run
+ * history. Deleting the activation makes any queued or running execution
+ * inactive, so the broker refuses further model or tool calls.
+ */
+export const remove = mutation({
+  args: {
+    expectedOrgId: v.string(),
+    automationId: v.id('sessionAutomations'),
+  },
+  returns: v.object({ removed: v.boolean() }),
+  handler: async (ctx, args) => {
+    const tenant = await requireAdminForExpectedOrg(ctx, args.expectedOrgId);
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (!workspace) {
+      return appError('automation_not_found', 'That automation no longer exists.');
+    }
+    const row = await automationRowFor(ctx, workspace._id, args.automationId);
+    if (!row) {
+      return appError('automation_not_found', 'That automation no longer exists.');
+    }
+
+    const activations = await ctx.db
+      .query('sessionAutomationActivations')
+      .withIndex('by_automation', (q) => q.eq('automationId', row._id))
+      .collect();
+    if (row.name === undefined) {
+      const legacy = await activationForAutomation(ctx, row);
+      if (legacy && !activations.some((activation) => activation._id === legacy._id)) {
+        activations.push(legacy);
+      }
+    }
+    const activationIds = new Set(activations.map((activation) => activation._id as string));
+
+    const runs = await ctx.db
+      .query('sessionAutomationRuns')
+      .withIndex('by_automation_created', (q) => q.eq('automationId', row._id))
+      .collect();
+    if (activationIds.size > 0 && row.name === undefined) {
+      const workspaceRuns = await ctx.db
+        .query('sessionAutomationRuns')
+        .withIndex('by_workspace_created', (q) => q.eq('workspaceId', workspace._id))
+        .collect();
+      for (const run of workspaceRuns) {
+        if (
+          activationIds.has(run.activationId as string) &&
+          !runs.some((candidate) => candidate._id === run._id)
+        ) {
+          runs.push(run);
+        }
+      }
+    }
+
+    for (const run of runs) await ctx.db.delete('sessionAutomationRuns', run._id);
+    for (const activation of activations) {
+      await ctx.db.delete('sessionAutomationActivations', activation._id);
+    }
+    await ctx.db.delete('sessionAutomations', row._id);
+    return { removed: true };
   },
 });
 

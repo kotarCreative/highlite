@@ -553,6 +553,69 @@ describe('workflow authoring draft graph', () => {
     }
   });
 
+  it('passes an agent step text result to a later MCP step', () => {
+    const agentResultDraft = {
+      version: 1,
+      start: 's0',
+      reason: 'Choose a frame, then read the selected frame name.',
+      steps: [
+        {
+          id: 's0',
+          type: 'agent',
+          instruction: 'Inspect the frames and identify the relevant one.',
+          contextStepId: null,
+          tools: [{ connectionId: 'write-conn', toolName: 'append_note', mode: 'write' }],
+          next: 's1',
+        },
+        {
+          id: 's1',
+          type: 'mcp',
+          connectionId: 'docs-conn',
+          toolName: 'read_doc',
+          arguments: [{ name: 'id', source: { kind: 'result_text', stepId: 's0' } }],
+          next: 's2',
+        },
+        { id: 's2', type: 'stop', outcome: 'completed', reason: 'Read the agent result.' },
+      ],
+    };
+    const parsed = parseAuthoringDraft(JSON.stringify(agentResultDraft), {
+      judgeAvailable: true,
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const checked = validateAuthoringDraftTools(parsed.value, descriptors);
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const built = buildWorkflowPlanFromDraft(checked.value, descriptors, 'judge-model');
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.value.steps[1]).toMatchObject({
+      type: 'mcp',
+      arguments: [{ name: 'id', source: { kind: 'result_text', stepId: 's0' } }],
+    });
+
+    const invalidSource = {
+      ...agentResultDraft,
+      steps: agentResultDraft.steps.map((step) =>
+        step.id === 's1'
+          ? {
+              ...step,
+              arguments: [{ name: 'id', source: { kind: 'result_text', stepId: 's2' } }],
+            }
+          : step,
+      ),
+    };
+    const parsedInvalid = parseAuthoringDraft(JSON.stringify(invalidSource), {
+      judgeAvailable: true,
+    });
+    expect(parsedInvalid.ok).toBe(true);
+    if (!parsedInvalid.ok) return;
+    expect(validateAuthoringDraftTools(parsedInvalid.value, descriptors)).toEqual({
+      ok: false,
+      message: 'A result text source must reference an earlier read or agent step.',
+    });
+  });
+
   it('supports a deterministic graph with no runtime judgment', () => {
     const draft = {
       version: 1,

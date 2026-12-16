@@ -625,7 +625,9 @@ In the workspace navigation, open **Automations**. The list shows the workspace'
 automations with `Enabled`, `Paused`, or `Draft` status; an in-progress run is shown separately.
 Each row opens a dedicated detail page with that automation's active exact workflow canvas and
 only its own recent runs. **Edit** reopens the same guided editor with the saved name, prompt,
-models, connections, and latest plan.
+models, connections, and latest plan. **Delete** confirms before permanently removing the
+automation, its saved and enabled revisions, and its run history; any active or queued runs stop
+and its activation can no longer dispatch captures.
 
 Choose **New automation** to start the three-step walkthrough: **Name & prompt**, **Models &
 tools**, then **Generate, review & save**. The step title and description sit beside one form card
@@ -642,8 +644,10 @@ recording. Tool metadata is eligible up to the 32 KiB MCP transport bound. The e
 validates the plan; runtime grants conservatively remove only JSON Schema annotations when
 needed to stay within the executor's 8 KiB protocol bound and fail closed if still too large.
 It proposes a bounded plan; the server validates the exact tools, argument mappings,
-and live connection pins, then shows the executable flowchart. Regenerate after edits, save an
-inactive draft, or explicitly approve the exact saved revision and choose **Approve & enable**.
+and live connection pins. Validation failures are returned to the authoring model for a bounded
+number of repair attempts before an error is shown, then the executable flowchart appears.
+Regenerate after edits, save an inactive draft, or explicitly approve the exact saved revision
+and choose **Approve & enable**.
 Saving never enables implicitly, and enabling a new revision never silently replaces the active
 one without the explicit approval.
 
@@ -651,7 +655,7 @@ To change a saved plan without regenerating it, open **Edit → Patch plan**. De
 change you want, such as “Use a concise Linear title based on what failed in the recording.
 Keep the issue description and destination unchanged.” The authoring model uses your request
 and the saved plan, not a recording. **Preview patch** lists the affected steps beside the updated
-flow. Save the revision if it looks right. The original prompt and any enabled revision stay
+flow; rejected patches get the same bounded validation repair turns. Save the revision if it looks right. The original prompt and any enabled revision stay
 unchanged, and enabling the new revision requires approval again.
 
 For example: “When a recording shows a bug, create a Linear issue for the Engineering team.”

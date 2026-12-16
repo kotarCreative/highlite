@@ -431,7 +431,9 @@ replay legacy graph or automation drafts.
 - The authoring model is one-time and distinct from runtime steps. For generation it receives the
   prompt and eligible tool names/descriptions/schemas (`tools/list` metadata, never `tools/call`
   results or recordings), and returns a strict bounded JSON draft. The server revalidates the
-  draft against live connections and the exact schemas before building the canonical plan.
+  draft against live connections, the exact schemas, and the canonical plan gate before building
+  the canonical plan. Validation failures are sent back to the authoring model as bounded repair
+  turns (at most three), so it can correct its own draft or patch without forcing a user retry.
 - Patch authoring uses the current saved revision as its base, applies bounded step edits, and
   revalidates the full resulting plan. Preview neither saves nor enables the plan, and the
   existing revision and approval checks still govern saving and enabling it.
