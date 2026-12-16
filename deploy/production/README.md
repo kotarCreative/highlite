@@ -75,6 +75,29 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Automation save auto-enable — 2026-12-16
+
+- **Commit:** `ce69edf`. The automation editor now places **Preview patch** inline with
+  **Generate/Regenerate full plan**, removes the separate approval checkbox from the editor and
+  detail page, and makes **Save & enable** save and immediately enable the new exact revision with
+  the fresh server preview token. A failed enable preserves the saved revision and previous active
+  revision with a visible error.
+- **Convex:** production `useful-salamander-394` deployed from clean `ce69edf` with message
+  `portal ce69edf auto-enable on save`. Schema validation passed with no indexes deleted. Since
+  `3ac84a1`, the only Convex changes are updated error copy and a comment in
+  `convex/sessionAutomation.ts`; no schema, index, cron, environment, secret, or executor change.
+- **Portal Worker:** version `3d1fdd9f-9125-4f00-9bab-272df4dc960f` at 100%, deployment
+  `9caa0a09-4a28-4460-b5f5-7cf8870fa8b8`, message `portal ce69edfcfd2a`. Previous rollback
+  version: `18dd9715-d54f-42e5-8cf0-f83f52a9171f` (`portal dfa93622289d`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`.
+- **No other deployment change:** The automation executor remains at `1a6004c`, and the capture
+  processor and landing trial were not changed or restarted.
+- **Verification:** Root `pnpm check` and the production dry run passed. Live `/` returned 307;
+  `/workflows`, `/workflows/new`, `/sign-in`, `/sessions`, and `/embed/v2.js` returned 200.
+- **Rollback:** roll the Worker back to `18dd9715-d54f-42e5-8cf0-f83f52a9171f`; redeploy Convex
+  from `3ac84a1` if the old error copy must be restored. No executor, processor, or trial rollback
+  is needed.
+
 ## Portal navigation and automation layout cleanup — 2026-12-16
 
 - **Commit:** `dfa9362`. Removed duplicate back, new, and edit controls across automation,
