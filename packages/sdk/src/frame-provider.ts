@@ -37,14 +37,10 @@ export interface ContinuousVideoProvider {
   getVideoCaptureStatus?(): VideoCaptureStatus | null;
 }
 
-/** Raised when the browser did not confirm that the shared surface is a tab. */
+/** Raised when the browser reports a window or screen selection instead of a tab. */
 export class DisplaySurfaceSelectionError extends Error {
-  constructor(unverified = false) {
-    super(
-      unverified
-        ? 'Highlite could not verify tab sharing. Use a browser that supports sharing this tab.'
-        : "Choose this tab in the share picker. Window and screen sharing aren't supported.",
-    );
+  constructor() {
+    super("Choose this tab in the share picker. Window and screen sharing aren't supported.");
     this.name = 'DisplaySurfaceSelectionError';
   }
 }
@@ -67,7 +63,9 @@ function waitForFreshFrame(video: HTMLVideoElement): Promise<boolean> {
     let frame: number | undefined;
     const timeout = setTimeout(() => {
       if (paint !== undefined) cancelAnimationFrame(paint);
-      if (frame !== undefined) video.cancelVideoFrameCallback(frame);
+      if (frame !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
+        video.cancelVideoFrameCallback(frame);
+      }
       resolve(false);
     }, FRAME_WAIT_MS);
     // Let the page paint with the capture overlay hidden, then wait for the
@@ -126,10 +124,12 @@ export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideo
       videoTrack && typeof videoTrack.getSettings === 'function'
         ? (videoTrack.getSettings() as MediaTrackSettings & { displaySurface?: string })
         : undefined;
-    if (settings?.displaySurface !== 'browser') {
+    // Firefox does not populate displaySurface. Accept an unreported surface so
+    // its picker can supply the tab, while rejecting every reported non-tab choice.
+    if (settings?.displaySurface !== undefined && settings.displaySurface !== 'browser') {
       for (const track of this.#stream.getTracks()) track.stop();
       this.#stream = undefined;
-      throw new DisplaySurfaceSelectionError(settings?.displaySurface === undefined);
+      throw new DisplaySurfaceSelectionError();
     }
     for (const track of this.#stream.getVideoTracks()) {
       track.addEventListener(

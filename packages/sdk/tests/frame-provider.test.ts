@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DisplayMediaFrameProvider, DisplaySurfaceSelectionError } from '../src/frame-provider';
 
-describe('DisplayMediaFrameProvider tab-only capture', () => {
+describe('DisplayMediaFrameProvider browser-tab capture', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  it.each(['window', 'monitor', undefined] as const)(
+  it.each(['window', 'monitor'] as const)(
     'requests a browser surface and rejects displaySurface=%s',
     async (displaySurface) => {
       const stop = vi.fn();
@@ -43,10 +43,11 @@ describe('DisplayMediaFrameProvider tab-only capture', () => {
     },
   );
 
-  function stubTabStream() {
+  function stubTabStream(displaySurface: string | undefined = 'browser') {
     const paints: FrameRequestCallback[] = [];
     const video = {
       play: vi.fn(),
+      pause: vi.fn(),
       readyState: 2,
       videoWidth: 1280,
       videoHeight: 800,
@@ -59,8 +60,12 @@ describe('DisplayMediaFrameProvider tab-only capture', () => {
       getContext: () => ({ drawImage }),
       toBlob: (resolve: BlobCallback) => resolve(image),
     };
-    const track = { getSettings: () => ({ displaySurface: 'browser' }), addEventListener: vi.fn() };
-    const stream = { getVideoTracks: () => [track] };
+    const track = {
+      getSettings: () => (displaySurface === undefined ? {} : { displaySurface }),
+      addEventListener: vi.fn(),
+      stop: vi.fn(),
+    };
+    const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
     vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia: async () => stream } });
     vi.stubGlobal('document', {
       createElement: (tag: string) => (tag === 'video' ? video : canvas),
@@ -72,6 +77,13 @@ describe('DisplayMediaFrameProvider tab-only capture', () => {
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     return { video, image, drawImage, flushPaint: () => paints.shift()!(0) };
   }
+
+  it('starts when the browser omits displaySurface, as Firefox does', async () => {
+    stubTabStream(undefined);
+    const provider = new DisplayMediaFrameProvider();
+    await expect(provider.start()).resolves.toBeUndefined();
+    await provider.stop();
+  });
 
   it('samples only after the overlay has had a paint and a new video frame arrives', async () => {
     const { video, image, drawImage, flushPaint } = stubTabStream();
