@@ -392,7 +392,9 @@ class Highlite implements HighliteController {
     this.#privacyOptions = options.privacy ?? {};
     this.#frameProvider =
       options.frameProvider ??
-      (this.#captureOptions.frames === 'none' ? undefined : new DisplayMediaFrameProvider());
+      (this.#captureOptions.frames === 'none'
+        ? undefined
+        : new DisplayMediaFrameProvider(options.ui !== 'headless'));
     this.#frameEndUnsubscribe = this.#frameProvider?.onEnded?.(() => {
       this.#frameAvailable = false;
       this.#addWarning(
@@ -1422,18 +1424,16 @@ class Highlite implements HighliteController {
     );
     this.#toolbar?.addAnnotation(annotation);
     this.#emit('annotation-added', { annotation });
-    const capture = (async (): Promise<void> => {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      await this.#captureKeyframe(
+    await this.#trackCapture(
+      this.#captureKeyframe(
         'annotation',
         target?.id,
         annotation.id,
         true,
         annotationEvent.id,
         annotationEvent.atMs,
-      );
-    })();
-    await this.#trackCapture(capture);
+      ),
+    );
   }
 
   async #captureKeyframe(
@@ -1453,13 +1453,18 @@ class Highlite implements HighliteController {
       return;
     }
 
-    // An annotation frame is captured on the next animation frame so the stroke is
-    // painted. Its moment stays tied to the annotation event, not the callback: a
-    // stop() between the two must not push the keyframe past the duration snapshot.
+    // Keep the keyframe tied to the triggering event, not when its pixels arrive.
     const atMs = atMsOverride ?? this.#timeline?.now() ?? 0;
     const order = this.#nextKeyframeOrder++;
     try {
-      const image = await this.#frameProvider.capture(atMs);
+      // Capture clean pixels; the compiler paints the annotations from metadata.
+      const restore = this.#toolbar?.hideForFrameCapture();
+      let image: Blob | null;
+      try {
+        image = await this.#frameProvider.capture(atMs);
+      } finally {
+        restore?.();
+      }
       if (token !== this.#lifecycle.token) return;
       if (this.#lifecycle.state !== 'recording' && this.#lifecycle.state !== 'processing') return;
       if (!image) {

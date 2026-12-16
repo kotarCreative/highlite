@@ -342,6 +342,9 @@ try {
     window.requestAnimationFrame(draw);
 
     const stream = canvas.captureStream(8);
+    const track = stream.getVideoTracks()[0];
+    const getSettings = track.getSettings.bind(track);
+    track.getSettings = () => ({ ...getSettings(), displaySurface: 'browser' });
     const mediaDevices = navigator.mediaDevices;
     const getDisplayMedia = async () => {
       mediaState.displayCalls += 1;

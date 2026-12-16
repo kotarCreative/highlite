@@ -37,15 +37,19 @@ export interface ContinuousVideoProvider {
   getVideoCaptureStatus?(): VideoCaptureStatus | null;
 }
 
-/** Raised when the user picked a window or full-screen surface instead of a tab. */
+/** Raised when the browser did not confirm that the shared surface is a tab. */
 export class DisplaySurfaceSelectionError extends Error {
-  constructor() {
-    super("Choose this tab in the share picker. Window and screen sharing aren't supported.");
+  constructor(unverified = false) {
+    super(
+      unverified
+        ? 'Highlite could not verify tab sharing. Use a browser that supports sharing this tab.'
+        : "Choose this tab in the share picker. Window and screen sharing aren't supported.",
+    );
     this.name = 'DisplaySurfaceSelectionError';
   }
 }
 
-/** Modest encoder bounds keep a first-pilot upload near the 12 MiB request cap. */
+/** Modest encoder bounds keep a first-pilot upload near the 50 MiB request cap. */
 const VIDEO_MIME_CANDIDATES = [
   'video/webm;codecs=vp9',
   'video/webm;codecs=vp8',
@@ -54,8 +58,34 @@ const VIDEO_MIME_CANDIDATES = [
 ] as const;
 const VIDEO_BITS_PER_SECOND = 500_000;
 const VIDEO_CHUNK_INTERVAL_MS = 1_000;
+const FRAME_WAIT_MS = 1_000;
+
+function waitForFreshFrame(video: HTMLVideoElement): Promise<boolean> {
+  if (typeof video.requestVideoFrameCallback !== 'function') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let paint: number | undefined;
+    let frame: number | undefined;
+    const timeout = setTimeout(() => {
+      if (paint !== undefined) cancelAnimationFrame(paint);
+      if (frame !== undefined) video.cancelVideoFrameCallback(frame);
+      resolve(false);
+    }, FRAME_WAIT_MS);
+    // Let the page paint with the capture overlay hidden, then wait for the
+    // display stream to present a new frame instead of sampling its old pixels.
+    paint = requestAnimationFrame(() => {
+      paint = requestAnimationFrame(() => {
+        paint = undefined;
+        frame = video.requestVideoFrameCallback(() => {
+          clearTimeout(timeout);
+          resolve(true);
+        });
+      });
+    });
+  });
+}
 
 export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideoProvider {
+  readonly #waitForPagePaint: boolean;
   #stream: MediaStream | undefined;
   #video: HTMLVideoElement | undefined;
   #endedHandler: (() => void) | undefined;
@@ -68,6 +98,10 @@ export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideo
   #videoLastStatus: VideoCaptureStatus | null = null;
   #videoTimer: ReturnType<typeof setTimeout> | undefined;
   #videoStopPromise: Promise<void> | undefined;
+
+  constructor(waitForPagePaint = true) {
+    this.#waitForPagePaint = waitForPagePaint;
+  }
 
   async start(): Promise<void> {
     const getDisplayMedia = navigator.mediaDevices?.getDisplayMedia?.bind(navigator.mediaDevices);
@@ -92,10 +126,10 @@ export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideo
       videoTrack && typeof videoTrack.getSettings === 'function'
         ? (videoTrack.getSettings() as MediaTrackSettings & { displaySurface?: string })
         : undefined;
-    if (settings?.displaySurface !== undefined && settings.displaySurface !== 'browser') {
+    if (settings?.displaySurface !== 'browser') {
       for (const track of this.#stream.getTracks()) track.stop();
       this.#stream = undefined;
-      throw new DisplaySurfaceSelectionError();
+      throw new DisplaySurfaceSelectionError(settings?.displaySurface === undefined);
     }
     for (const track of this.#stream.getVideoTracks()) {
       track.addEventListener(
@@ -117,7 +151,9 @@ export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideo
 
   async capture(_atMs: number): Promise<Blob | null> {
     const video = this.#video;
-    if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return null;
+    if (!video) return null;
+    if (this.#waitForPagePaint && !(await waitForFreshFrame(video))) return null;
+    if (video !== this.#video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return null;
 
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;

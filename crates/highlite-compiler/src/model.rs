@@ -149,6 +149,9 @@ pub struct Annotation {
 impl Annotation {
     /// Opacity of this annotation at `at_ms`, including its fade-out window.
     pub fn opacity_at(&self, at_ms: u64) -> f64 {
+        if at_ms < self.at_ms {
+            return 0.0;
+        }
         let Some(fade_after_ms) = self.fade_after_ms else {
             return 1.0;
         };

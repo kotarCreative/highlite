@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const toolbarHarness = vi.hoisted(() => ({
+  hide: vi.fn(),
+  restore: vi.fn(),
   options: undefined as
     | {
         onAnnotation: (
@@ -21,6 +23,10 @@ vi.mock('../src/toolbar', () => ({
     }
     addAnnotation(): void {}
     clearAnnotations(): void {}
+    hideForFrameCapture(): () => void {
+      toolbarHarness.hide();
+      return toolbarHarness.restore;
+    }
     destroy(): void {}
     dismissPermission(): void {}
     setCancelled(): void {}
@@ -54,36 +60,32 @@ function stubSdkBrowser(): void {
   vi.stubGlobal('navigator', { userAgent: 'HighliteTest/1.0' });
 }
 
-/** Hold animation-frame callbacks so a test can run them after stop() snapshots time. */
-function stubAnimationFrames(): () => void {
-  const callbacks: FrameRequestCallback[] = [];
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-    callbacks.push(callback);
-    return callbacks.length;
-  });
-  vi.stubGlobal('cancelAnimationFrame', () => {});
-  return () => {
-    for (const callback of callbacks.splice(0)) callback(performance.now());
-  };
-}
-
 describe('SDK annotation keyframe timing', () => {
   afterEach(() => {
     toolbarHarness.options = undefined;
+    toolbarHarness.hide.mockClear();
+    toolbarHarness.restore.mockClear();
     vi.unstubAllGlobals();
   });
 
-  it('keeps an annotation keyframe at its event time when stop precedes the animation frame', async () => {
+  it('hides the overlay until the pixels arrive and keeps the annotation event time', async () => {
     stubSdkBrowser();
-    const flushAnimationFrames = stubAnimationFrames();
     let nowMs = 1_000;
+    const image = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+    let finishAnnotationFrame!: () => void;
+    const annotationFrame = new Promise<Blob>((resolve) => {
+      finishAnnotationFrame = () => resolve(image);
+    });
     const controller = createHighlite({
       ui: 'floating',
       capture: { microphone: false, frames: 'prompt', interactions: false },
       frameProvider: {
         async start() {},
-        async capture() {
-          return new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+        async capture(atMs) {
+          if (atMs !== 30) return image;
+          expect(toolbarHarness.hide).toHaveBeenCalledTimes(1);
+          expect(toolbarHarness.restore).not.toHaveBeenCalled();
+          return annotationFrame;
         },
         async stop() {},
       },
@@ -92,6 +94,8 @@ describe('SDK annotation keyframe timing', () => {
 
     try {
       await controller.start();
+      toolbarHarness.hide.mockClear();
+      toolbarHarness.restore.mockClear();
       const toolbar = toolbarHarness.options;
       expect(toolbar).toBeDefined();
 
@@ -107,12 +111,13 @@ describe('SDK annotation keyframe timing', () => {
         null,
       );
 
-      // stop() snapshots the duration before the pending animation frame runs.
+      // stop() snapshots the duration before the pending screenshot arrives.
       nowMs = 1_075;
       const stopping = controller.stop();
       nowMs = 1_100;
-      flushAnimationFrames();
+      finishAnnotationFrame();
       const bundle = await stopping;
+      expect(toolbarHarness.restore).toHaveBeenCalledTimes(toolbarHarness.hide.mock.calls.length);
       const { manifest } = bundle;
 
       const annotation = manifest.annotations[0];
@@ -133,6 +138,30 @@ describe('SDK annotation keyframe timing', () => {
       );
       expect(manifest.keyframes.every((frame) => frame.imagePath.startsWith('frames/'))).toBe(true);
       expect(bundle.files[keyframe!.imagePath]).toBeInstanceOf(Blob);
+    } finally {
+      finishAnnotationFrame();
+      await controller.destroy();
+    }
+  });
+
+  it('restores the overlay if a provider throws during capture', async () => {
+    stubSdkBrowser();
+    const controller = createHighlite({
+      ui: 'floating',
+      capture: { microphone: false, frames: 'prompt', interactions: false },
+      frameProvider: {
+        async start() {},
+        capture() {
+          throw new Error('Capture failed');
+        },
+        async stop() {},
+      },
+    });
+    try {
+      await controller.start();
+      await controller.mark();
+      expect(toolbarHarness.hide).toHaveBeenCalled();
+      expect(toolbarHarness.restore).toHaveBeenCalledTimes(toolbarHarness.hide.mock.calls.length);
     } finally {
       await controller.destroy();
     }

@@ -45,6 +45,7 @@ struct Candidate {
     reason: KeyframeReason,
     target_id: Option<String>,
     annotation_id: Option<String>,
+    is_annotation_event: bool,
     anchor_ms: u64,
     score: i32,
     score_reasons: Vec<String>,
@@ -200,6 +201,14 @@ fn clears_annotations(event: &TimelineEvent) -> bool {
     matches!(event.kind, TimelineKind::Scroll | TimelineKind::Navigate)
 }
 
+fn annotation_started_by(manifest: &HighliteManifest, annotation_id: &str, at_ms: u64) -> bool {
+    manifest
+        .annotations
+        .iter()
+        .find(|annotation| annotation.id == annotation_id)
+        .is_none_or(|annotation| annotation.at_ms <= at_ms)
+}
+
 /// Annotations that are on screen at `at_ms`, in manifest order.
 fn visible_annotation_ids(manifest: &HighliteManifest, at_ms: u64) -> Vec<String> {
     let cleared_at = manifest
@@ -292,20 +301,30 @@ fn build_candidates(
                     .cloned()
             });
             let exact_link = linked_event.is_some();
+            let reason = frame.keyframe.reason;
+            let is_annotation_event = reason == KeyframeReason::Annotation
+                || linked_event
+                    .as_ref()
+                    .is_some_and(|event| event.kind == TimelineKind::Annotation);
             let event = linked_event.or_else(|| {
                 nearest_event(&manifest.timeline, frame.keyframe.at_ms, EVENT_MATCH_MS).cloned()
             });
-            let reason = frame.keyframe.reason;
             let target_id = frame
                 .keyframe
                 .target_ids
                 .first()
                 .cloned()
                 .or_else(|| event.as_ref().and_then(|event| event.target_id.clone()));
-            let visible = visible_annotation_ids(manifest, frame.keyframe.at_ms);
-            let annotation_id = frame
+            let frame_at_ms = frame.keyframe.at_ms;
+            let visible = visible_annotation_ids(manifest, frame_at_ms);
+            let explicit_annotations: Vec<String> = frame
                 .keyframe
                 .annotation_ids
+                .iter()
+                .filter(|id| annotation_started_by(manifest, id, frame_at_ms))
+                .cloned()
+                .collect();
+            let annotation_id = explicit_annotations
                 .first()
                 .cloned()
                 .or_else(|| annotation_id_from_event(event.as_ref()))
@@ -313,11 +332,8 @@ fn build_candidates(
             // A frame shows every annotation still on screen when it was captured, not
             // only the stroke that triggered it. Without this, a second annotation makes
             // the first one disappear from its keyframe.
-            frame.keyframe.annotation_ids = unique_strings(
-                visible
-                    .into_iter()
-                    .chain(frame.keyframe.annotation_ids.iter().cloned()),
-            );
+            frame.keyframe.annotation_ids =
+                unique_strings(visible.into_iter().chain(explicit_annotations));
             let mut score = base_score(reason);
             let mut score_reasons = vec![format!("reason:{}", reason.as_str())];
             if exact_link {
@@ -381,6 +397,7 @@ fn build_candidates(
                 reason,
                 target_id,
                 annotation_id,
+                is_annotation_event,
                 anchor_ms: event
                     .as_ref()
                     .map_or(frame.keyframe.at_ms, |event| event.at_ms),
@@ -395,7 +412,32 @@ fn build_candidates(
         .collect()
 }
 
+fn distinct_pinned_annotations(left: &Candidate, right: &Candidate) -> bool {
+    if !left.pinned || !right.pinned {
+        return false;
+    }
+    if !left.is_annotation_event && !right.is_annotation_event {
+        return false;
+    }
+
+    let left_events = &left.frame.keyframe.event_ids;
+    let right_events = &right.frame.keyframe.event_ids;
+    if !left_events.is_empty() && !right_events.is_empty() {
+        return !left_events.iter().any(|id| right_events.contains(id));
+    }
+    if left.is_annotation_event
+        && right.is_annotation_event
+        && let (Some(left_id), Some(right_id)) = (&left.annotation_id, &right.annotation_id)
+    {
+        return left_id != right_id;
+    }
+    left.reason != right.reason || left.is_annotation_event != right.is_annotation_event
+}
+
 fn is_duplicate(left: &Candidate, right: &Candidate, min_gap_ms: u64) -> bool {
+    if distinct_pinned_annotations(left, right) {
+        return false;
+    }
     if left.frame.keyframe.image_path == right.frame.keyframe.image_path {
         return true;
     }
@@ -603,6 +645,7 @@ fn select_candidates(
                     < options.min_gap_ms
                 && chosen.reason == candidate.reason
                 && chosen.target_id == candidate.target_id
+                && !distinct_pinned_annotations(chosen, &candidate)
         });
         if let Some(index) = near {
             let existing = selected.remove(index);
@@ -731,6 +774,7 @@ fn crop_for(
                 .iter()
                 .find(|annotation| &annotation.id == id)
         })
+        .filter(|annotation| annotation.at_ms <= candidate.frame.keyframe.at_ms)
         .filter_map(|annotation| annotation_bounds(annotation, viewport))
         .reduce(union_rect);
     let target = candidate
@@ -1013,7 +1057,15 @@ pub fn compile_capture_with(
         build_candidates(manifest, &frames, &cues, &options),
         options.min_gap_ms,
     );
-    let selected = select_candidates(candidates, &options, manifest.duration_ms, &mut warnings);
+    let mut selected = select_candidates(candidates, &options, manifest.duration_ms, &mut warnings);
+    for candidate in &mut selected {
+        let at_ms = candidate.frame.keyframe.at_ms;
+        candidate
+            .frame
+            .keyframe
+            .annotation_ids
+            .retain(|id| annotation_started_by(manifest, id, at_ms));
+    }
     let alignment_targets: Vec<AlignmentTarget> = selected
         .iter()
         .map(|candidate| AlignmentTarget {

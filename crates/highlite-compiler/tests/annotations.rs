@@ -6,7 +6,7 @@ use std::fs;
 use common::{make_manifest, viewport};
 use highlite_compiler::{
     Annotation, AnnotationKind, BundleOptions, CompileInput, CompileOptions, CoordinateSpace,
-    HighliteManifest, Keyframe, KeyframeReason, Point, TimelineEvent, TimelineKind,
+    FrameCandidate, HighliteManifest, Keyframe, KeyframeReason, Point, TimelineEvent, TimelineKind,
     compile_capture, write_bundle,
 };
 use image::{Rgba, RgbaImage};
@@ -103,6 +103,7 @@ fn opacity_holds_for_four_seconds_then_fades_out() {
         500,
     );
 
+    assert_eq!(annotation.opacity_at(9_999), 0.0);
     assert_eq!(annotation.opacity_at(10_000), 1.0);
     assert_eq!(annotation.opacity_at(14_000), 1.0);
     assert!((annotation.opacity_at(14_250) - 0.5).abs() < f64::EPSILON);
@@ -338,5 +339,226 @@ fn the_bundle_burns_all_annotations_visible_on_a_keyframe() {
     assert!(
         has_ink_near(&image, 700, 360, 6),
         "the arrow drawn second must be in the frame"
+    );
+}
+
+#[test]
+fn separate_pinned_annotation_events_stay_separate_with_the_same_clean_frame() {
+    let mut manifest = annotations_manifest();
+    let mut first = keyframe("f1", 10_100, KeyframeReason::Annotation, &["a1"]);
+    first.image_path = "frames/clean.png".to_owned();
+    first.event_ids = vec!["event-annotation-1".to_owned()];
+    let mut second = keyframe("f2", 12_100, KeyframeReason::Annotation, &["a2"]);
+    second.image_path = "frames/clean.png".to_owned();
+    second.event_ids = vec!["event-annotation-2".to_owned()];
+    manifest.keyframes = vec![first, second];
+    let frames = manifest
+        .keyframes
+        .iter()
+        .cloned()
+        .map(|keyframe| FrameCandidate {
+            keyframe,
+            width: Some(1_000.0),
+            height: Some(800.0),
+            signature: Some("clean-screen".to_owned()),
+        })
+        .collect();
+
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: Some(frames),
+        viewport: Some(viewport()),
+        options: None,
+    });
+
+    let ids: Vec<(&str, Vec<String>, Vec<String>)> = compiled
+        .keyframes
+        .iter()
+        .map(|keyframe| {
+            (
+                keyframe.id.as_str(),
+                keyframe.annotation_ids.clone(),
+                keyframe.event_ids.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (
+                "f1",
+                vec!["a1".to_owned()],
+                vec!["event-annotation-1".to_owned()],
+            ),
+            (
+                "f2",
+                vec!["a1".to_owned(), "a2".to_owned()],
+                vec!["event-annotation-2".to_owned()],
+            ),
+        ]
+    );
+    let first_crop = compiled.keyframes[0].crop.expect("first crop");
+    assert!(
+        first_crop.x + first_crop.width < 0.6,
+        "the earlier frame's crop {first_crop:?} must not include the later arrow"
+    );
+    assert!(compiled.summary.contains("[annotated circle]"));
+    assert!(compiled.summary.contains("[annotated arrow]"));
+}
+
+#[test]
+fn close_pinned_annotation_events_do_not_merge_by_signature() {
+    let mut manifest = make_manifest();
+    manifest.transcript.clear();
+    manifest.targets.clear();
+    manifest.annotations = vec![
+        annotation(
+            "a1",
+            10_000,
+            AnnotationKind::Circle,
+            vec![(0.1, 0.4), (0.2, 0.5)],
+        ),
+        annotation(
+            "a2",
+            10_200,
+            AnnotationKind::Arrow,
+            vec![(0.6, 0.4), (0.8, 0.5)],
+        ),
+    ];
+    manifest.timeline = vec![
+        annotation_event("event-annotation-1", 10_000, "a1"),
+        annotation_event("event-annotation-2", 10_200, "a2"),
+    ];
+    let mut first = keyframe("f1", 10_100, KeyframeReason::Annotation, &["a1"]);
+    first.event_ids = vec!["event-annotation-1".to_owned()];
+    let mut second = keyframe("f2", 10_300, KeyframeReason::Annotation, &["a2"]);
+    second.event_ids = vec!["event-annotation-2".to_owned()];
+    let frames = [first, second]
+        .into_iter()
+        .map(|keyframe| FrameCandidate {
+            keyframe,
+            width: None,
+            height: None,
+            signature: Some("clean-screen".to_owned()),
+        })
+        .collect();
+
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: Some(frames),
+        viewport: Some(viewport()),
+        options: None,
+    });
+
+    assert_eq!(
+        compiled
+            .keyframes
+            .iter()
+            .map(|keyframe| (keyframe.id.as_str(), keyframe.annotation_ids.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("f1", vec!["a1".to_owned()]),
+            ("f2", vec!["a1".to_owned(), "a2".to_owned()]),
+        ]
+    );
+}
+
+#[test]
+fn annotations_are_not_attached_or_cropped_before_their_at_ms() {
+    let mut manifest = annotations_manifest();
+    let mut frame = keyframe("f1", 10_100, KeyframeReason::Annotation, &["a1", "a2"]);
+    frame.event_ids = vec!["event-annotation-1".to_owned()];
+    manifest.keyframes = vec![frame];
+
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: None,
+        viewport: Some(viewport()),
+        options: None,
+    });
+
+    let frame = &compiled.keyframes[0];
+    assert_eq!(frame.annotation_ids, vec!["a1".to_owned()]);
+    assert_eq!(
+        compiled.manifest.keyframes[0].annotation_ids,
+        vec!["a1".to_owned()]
+    );
+    assert_eq!(
+        compiled.analysis.keyframes[0].annotation_ids,
+        vec!["a1".to_owned()]
+    );
+    let crop = frame.crop.expect("crop");
+    assert!(
+        crop.x + crop.width < 0.6,
+        "crop {crop:?} must not include the arrow that has not started yet"
+    );
+    assert!(compiled.summary.contains("[annotated circle]"));
+    assert!(!compiled.summary.contains("[annotated arrow]"));
+}
+
+#[test]
+fn merged_frames_drop_annotations_that_start_after_the_kept_frame() {
+    let mut manifest = make_manifest();
+    manifest.transcript.clear();
+    manifest.targets.clear();
+    manifest.annotations = vec![
+        annotation(
+            "a1",
+            9_000,
+            AnnotationKind::Circle,
+            vec![(0.1, 0.4), (0.2, 0.5)],
+        ),
+        annotation(
+            "a2",
+            12_000,
+            AnnotationKind::Arrow,
+            vec![(0.6, 0.4), (0.8, 0.5)],
+        ),
+    ];
+    manifest.timeline = vec![TimelineEvent {
+        id: "event-mark".to_owned(),
+        seq: 10,
+        at_ms: 10_000,
+        kind: TimelineKind::Mark,
+        target_id: None,
+        payload: BTreeMap::new(),
+    }];
+    let mut earlier = keyframe("f1", 10_000, KeyframeReason::Mark, &[]);
+    earlier.event_ids = vec!["event-mark".to_owned()];
+    let later = keyframe("f2", 12_100, KeyframeReason::Interaction, &[]);
+    let frames = [earlier, later]
+        .into_iter()
+        .map(|keyframe| FrameCandidate {
+            keyframe,
+            width: None,
+            height: None,
+            signature: Some("clean-screen".to_owned()),
+        })
+        .collect();
+
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: Some(frames),
+        viewport: Some(viewport()),
+        options: None,
+    });
+
+    assert_eq!(compiled.keyframes.len(), 1);
+    let frame = &compiled.keyframes[0];
+    assert_eq!(frame.id, "f1");
+    assert_eq!(frame.at_ms, 10_000);
+    assert_eq!(frame.annotation_ids, vec!["a1".to_owned()]);
+    assert_eq!(
+        compiled.manifest.keyframes[0].annotation_ids,
+        vec!["a1".to_owned()]
+    );
+    assert_eq!(
+        compiled.analysis.keyframes[0].annotation_ids,
+        vec!["a1".to_owned()]
+    );
+    let crop = frame.crop.expect("crop");
+    assert!(
+        crop.x + crop.width < 0.6,
+        "merged frame crop {crop:?} must not include the later arrow"
     );
 }

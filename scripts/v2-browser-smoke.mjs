@@ -566,6 +566,17 @@ async function captureUntilStop(page, state, postsBefore = 0) {
   await mark.click();
   await page.waitForTimeout(500);
 
+  const overlayOpacities = await page.evaluate(() => window.__v2Smoke.screenshotOverlayOpacities);
+  assert.ok(overlayOpacities.length > 0, 'The tab stream should supply still frames.');
+  assert.ok(
+    overlayOpacities.every((opacity) => opacity === '0'),
+    'Every still frame must sample the stream while the SDK overlay is hidden.',
+  );
+  await page.waitForFunction(() => {
+    const host = document.querySelector('[data-highlite-root]');
+    return host && getComputedStyle(host).opacity === '1';
+  });
+
   assert.equal(
     state.wasmRequests.length,
     0,
@@ -704,7 +715,18 @@ try {
     window.requestAnimationFrame(draw);
 
     const stream = canvas.captureStream(5);
-    window.__v2Smoke = { displayCalls: 0, microphoneCalls: 0 };
+    const track = stream.getVideoTracks()[0];
+    const getSettings = track.getSettings.bind(track);
+    track.getSettings = () => ({ ...getSettings(), displaySurface: 'browser' });
+    window.__v2Smoke = { displayCalls: 0, microphoneCalls: 0, screenshotOverlayOpacities: [] };
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+      if (source instanceof HTMLVideoElement && source.srcObject === stream) {
+        const host = document.querySelector('[data-highlite-root]');
+        window.__v2Smoke.screenshotOverlayOpacities.push(host && getComputedStyle(host).opacity);
+      }
+      return drawImage.call(this, source, ...args);
+    };
     const mediaDevices = navigator.mediaDevices;
     const getUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
     mediaDevices.getUserMedia = (constraints) => {
@@ -829,7 +851,7 @@ try {
 
   const uploaded = uploadState.posts[0];
   assert.equal(uploaded.authorization, `Bearer ${uploadToken}`);
-  assert.equal(uploaded.workflowDisclosure, '2');
+  assert.equal(uploaded.workflowDisclosure, '4');
   assert.equal(uploaded.cookie, undefined, 'The browser upload must not carry cookies.');
   assert.equal(uploaded.origin, portalBase);
   assert.match(uploaded.contentType, /application\/zip/i);

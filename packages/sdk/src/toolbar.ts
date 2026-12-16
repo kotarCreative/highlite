@@ -298,6 +298,7 @@ export class CaptureToolbar {
   #drawing = false;
   #annotating = false;
   #recording = false;
+  #capturesInProgress = 0;
   #draft: NormalizedPoint[] = [];
   #annotationKind: AnnotationKind = 'freehand';
   #pixelRatio = 1;
@@ -732,6 +733,16 @@ export class CaptureToolbar {
     this.#annotationAddedAt.clear();
     this.#cancelFade();
     this.#draw();
+  }
+
+  hideForFrameCapture(): () => void {
+    // Concurrent captures must all finish before any overlay pixels reappear.
+    if (this.#capturesInProgress++ === 0) {
+      this.#host.style.setProperty('opacity', '0', 'important');
+    }
+    return () => {
+      if (--this.#capturesInProgress === 0) this.#host.style.removeProperty('opacity');
+    };
   }
 
   destroy(): void {

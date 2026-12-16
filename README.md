@@ -296,7 +296,7 @@ While a Highlite session is recording, hold **Ctrl** (Control on macOS) and pres
 ## Capture limitations
 
 - Screenshots only exist when a user-approved frame provider supplies actual pixels. Ordinary page DOM APIs are not treated as screenshots.
-- Browsers cannot skip their own screen-share picker. Highlite preselects the current tab and hides monitor options where Chromium supports it; if the browser reports a window or full-screen selection, Highlite rejects it and asks for a tab so browser chrome is not captured. The user still confirms the share in the browser prompt.
+- The built-in provider requires the current browser tab. It rejects window, screen, and unverified shares because annotation positions are relative to the page viewport. Where Chromium supports it, Highlite preselects the current tab and hides monitor options. The user still confirms the share in the browser prompt.
 - Captured pixels are **not automatically redacted**. Review the shared surface and avoid capturing sensitive content.
 - Highlite does not record raw keystrokes or implicit form serialization. It records coalesced field activity; field values are omitted unless `capture.formValues` explicitly opts in, and sensitive fields are always excluded. Query strings are omitted from URLs unless explicitly enabled.
 - Cross-origin iframes, closed shadow roots, and browser chrome are outside ordinary DOM inspection.
