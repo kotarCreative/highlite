@@ -33,7 +33,7 @@ export function EmbedList({
   }
 
   return (
-    <div className="grid gap-4 2xl:grid-cols-2">
+    <ul className="divide-y divide-border rounded-xl border border-border bg-card">
       {embeds.map((embed) => (
         <EmbedCard
           key={embed._id}
@@ -45,6 +45,6 @@ export function EmbedList({
           onRemove={onRemove}
         />
       ))}
-    </div>
+    </ul>
   );
 }

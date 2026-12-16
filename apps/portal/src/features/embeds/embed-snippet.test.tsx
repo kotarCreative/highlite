@@ -2,12 +2,13 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { EmbedSnippet } from '@/features/embeds/embed-snippet';
+import { EmbedSnippet, createSiteInstallSnippet } from '@/features/embeds/embed-snippet';
 
 const KEY = `pk_${'a'.repeat(24)}`;
 const TOKEN = `s1_${KEY}_${'A'.repeat(43)}`;
 const PORTAL = 'https://portal.example.com';
 const CONVEX_SITE = 'https://project.convex.site';
+const UPLOAD_ENDPOINT = 'https://project.convex.site/api/capture-upload';
 
 interface RenderOverrides {
   portalOrigin?: string | null;
@@ -29,25 +30,32 @@ function render(overrides: RenderOverrides = {}): string {
 }
 
 describe('EmbedSnippet', () => {
-  it('shows the install snippet with this site capability and no success banner', () => {
+  it('shows only the copy snippet action when the snippet is ready', () => {
     const markup = render();
 
-    expect(markup).toContain(
-      'data-highlite-upload-endpoint=&quot;https://project.convex.site/api/capture-upload&quot;',
-    );
-    expect(markup).toContain(`data-highlite-upload-token=&quot;${TOKEN}&quot;`);
     expect(markup).toContain('Copy snippet');
-    expect(markup).toContain('Ask visitors for microphone access when they start recording');
-    expect(markup).not.toContain('data-highlite-microphone');
+    expect(markup).not.toContain('Show snippet');
+    expect(markup).not.toContain('Hide snippet');
+    expect(markup).not.toContain('Ask visitors for microphone access when they start recording');
     expect(markup).not.toContain('Ready to paste');
-    expect(markup).not.toContain('already carries this site’s upload capability');
-    expect(markup).not.toContain('Copy it as-is');
     expect(markup).not.toContain('REPLACE_WITH_YOUR_INGEST_TOKEN');
     expect(markup).not.toContain('Replace the ingest token');
     expect(markup).not.toContain('HIGHLITE_CAPTURE_INGEST_TOKEN');
     expect(markup).not.toContain('Send capture');
     expect(markup).not.toContain('data-highlite-relay-endpoint');
     expect(markup).not.toContain('data-highlite-relay-token');
+  });
+
+  it('issues the install snippet with this site capability and microphone access', () => {
+    const snippet = createSiteInstallSnippet(PORTAL, KEY, UPLOAD_ENDPOINT, TOKEN);
+
+    expect(snippet).toContain(
+      'data-highlite-upload-endpoint="https://project.convex.site/api/capture-upload"',
+    );
+    expect(snippet).toContain(`data-highlite-upload-token="${TOKEN}"`);
+    expect(snippet).toContain('data-highlite-microphone="true"');
+    expect(snippet).not.toContain('data-highlite-relay-endpoint');
+    expect(snippet).not.toContain('data-highlite-relay-token');
   });
 
   it('hides the copy action when this deployment cannot issue a capability', () => {

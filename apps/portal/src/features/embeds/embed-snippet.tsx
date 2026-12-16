@@ -1,9 +1,5 @@
-import { TriangleAlert } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Label } from '@/components/ui/label';
-import { Skeleton } from '@/components/ui/skeleton';
 import { CopyButton } from '@/features/portal/copy-button';
 import {
   createEmbedSnippet,
@@ -29,7 +25,22 @@ type SnippetResult =
   | { status: 'ready'; snippet: string };
 
 /**
- * Renders the versioned script tag for one registered site.
+ * Build the ready-to-paste snippet for one site. The microphone opt-in is part
+ * of the issued snippet so copied installs always allow narration.
+ */
+export function createSiteInstallSnippet(
+  portalOrigin: string,
+  publicKey: string,
+  uploadEndpoint: string,
+  installToken: string,
+): string {
+  return createEmbedSnippet(portalOrigin, publicKey, uploadEndpoint, installToken, {
+    microphone: true,
+  });
+}
+
+/**
+ * Renders the copy action for one registered site's install snippet.
  *
  * The shared helper is the single source of truth for snippet shape. The exact
  * raw-source upload endpoint is derived from the portal's public Convex site
@@ -44,7 +55,6 @@ export function EmbedSnippet({
   installToken,
   convexSiteUrl,
 }: EmbedSnippetProps) {
-  const [microphone, setMicrophone] = useState(false);
   const result = useMemo<SnippetResult>(() => {
     if (!portalOrigin) {
       return { status: 'loading' };
@@ -66,100 +76,68 @@ export function EmbedSnippet({
       const uploadEndpoint = createEmbedUploadEndpoint(convexSiteUrl);
       return {
         status: 'ready',
-        snippet: createEmbedSnippet(portalOrigin, publicKey, uploadEndpoint, installToken, {
-          microphone,
-        }),
+        snippet: createSiteInstallSnippet(portalOrigin, publicKey, uploadEndpoint, installToken),
       };
     } catch {
       return { status: 'invalid' };
     }
-  }, [convexSiteUrl, installToken, microphone, portalOrigin, publicKey]);
+  }, [convexSiteUrl, installToken, portalOrigin, publicKey]);
 
   if (result.status === 'loading') {
     return (
-      <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3" role="status">
-        <Skeleton className="h-3 w-28" />
-        <Skeleton className="h-10 w-full" />
-      </div>
+      <span
+        className="inline-flex h-8 items-center text-xs text-muted-foreground"
+        role="status"
+        aria-label="Loading install snippet"
+      >
+        …
+      </span>
     );
   }
 
   if (result.status === 'unsupported') {
     return (
-      <Alert variant="destructive">
-        <TriangleAlert aria-hidden="true" />
-        <AlertTitle>Embed unavailable from this address</AlertTitle>
-        <AlertDescription>
-          Highlite is open over plain HTTP on a network address, so browsers will block the script
-          on HTTPS sites. Open it over HTTPS or a localhost development origin, then copy the
-          snippet.
-        </AlertDescription>
-      </Alert>
+      <span role="alert" className="max-w-xs text-xs leading-5 text-destructive">
+        Embed unavailable from this address. Highlite must be opened over HTTPS or a localhost
+        origin before the snippet can be copied.
+      </span>
     );
   }
 
   if (result.status === 'missing-endpoint') {
     return (
-      <Alert variant="destructive">
-        <TriangleAlert aria-hidden="true" />
-        <AlertTitle>Upload endpoint unavailable</AlertTitle>
-        <AlertDescription>
-          This portal does not have its public Convex site URL yet, so its install snippet isn’t
-          available.
-        </AlertDescription>
-      </Alert>
+      <span role="alert" className="max-w-xs text-xs leading-5 text-destructive">
+        Upload endpoint unavailable. This portal does not have its public Convex site URL yet, so
+        its install snippet isn’t available.
+      </span>
     );
   }
 
   if (result.status === 'missing-token') {
     return (
-      <Alert variant="destructive">
-        <TriangleAlert aria-hidden="true" />
-        <AlertTitle>Upload capability unavailable</AlertTitle>
-        <AlertDescription>
-          Upload signing is not configured for this deployment, so this site’s snippet can’t be
-          issued yet.
-        </AlertDescription>
-      </Alert>
+      <span role="alert" className="max-w-xs text-xs leading-5 text-destructive">
+        Upload capability unavailable. Upload signing is not configured for this deployment, so this
+        site’s snippet can’t be issued yet.
+      </span>
     );
   }
 
   if (result.status === 'invalid') {
     return (
-      <Alert variant="destructive">
-        <TriangleAlert aria-hidden="true" />
-        <AlertTitle>Snippet unavailable</AlertTitle>
-        <AlertDescription>
-          The install snippet couldn’t be built for this site. Reload the portal and try again.
-        </AlertDescription>
-      </Alert>
+      <span role="alert" className="max-w-xs text-xs leading-5 text-destructive">
+        Snippet unavailable. The install snippet couldn’t be built for this site. Reload the portal
+        and try again.
+      </span>
     );
   }
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-medium text-foreground">Install snippet</p>
-        <CopyButton
-          value={result.snippet}
-          label="Copy snippet"
-          copiedLabel="Snippet copied"
-          size="xs"
-          variant="secondary"
-        />
-      </div>
-      <Label>
-        <input
-          type="checkbox"
-          className="size-4 accent-primary"
-          checked={microphone}
-          onChange={(event) => setMicrophone(event.currentTarget.checked)}
-        />
-        Ask visitors for microphone access when they start recording
-      </Label>
-      <pre className="overflow-x-auto rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs leading-5 text-foreground">
-        <code className="font-mono break-all whitespace-pre-wrap">{result.snippet}</code>
-      </pre>
-    </div>
+    <CopyButton
+      value={result.snippet}
+      label="Copy snippet"
+      copiedLabel="Snippet copied"
+      size="sm"
+      variant="secondary"
+    />
   );
 }

@@ -293,7 +293,8 @@ unchanged.
   legacy relay sessions through the authenticated HTTP read routes or the portal's separate
   legacy Sessions view; the embed never calls that gateway.
 - **Microphone is off unless the site opts in** with `data-highlite-microphone="true"`.
-  Never enable it silently or imply narration is available without that opt-in.
+  The portal's copied install snippet always includes that opt-in attribute; the runtime must
+  still keep microphone access off when the attribute is absent.
 - **No browser speech-to-text.** The portal embed uploads raw source; it does not transcribe
   and does not compile. If the manifest has no transcript, narration remains audio;
   transcription stays a separate processor/compiler/CLI step. Do not imply the browser

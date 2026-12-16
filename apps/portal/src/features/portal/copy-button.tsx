@@ -11,6 +11,8 @@ type CopyButtonProps = Omit<ComponentProps<typeof Button>, 'children' | 'onClick
   value: string;
   label?: string;
   copiedLabel?: string;
+  /** Render only the status icon, keeping the label for assistive tech. */
+  iconOnly?: boolean;
 };
 
 /**
@@ -20,6 +22,7 @@ export function CopyButton({
   value,
   label = 'Copy',
   copiedLabel = 'Copied',
+  iconOnly = false,
   disabled,
   ...buttonProps
 }: CopyButtonProps) {
@@ -53,12 +56,16 @@ export function CopyButton({
   }
 
   const feedback = state === 'copied' ? copiedLabel : state === 'failed' ? 'Copy failed' : label;
+  const ariaLabel = buttonProps['aria-label'] ?? (iconOnly ? label : undefined);
+  const title = buttonProps.title ?? (iconOnly ? label : undefined);
 
   return (
     <Button
       {...buttonProps}
       type="button"
       disabled={disabled}
+      aria-label={ariaLabel}
+      title={title}
       onClick={() => {
         void handleCopy();
       }}
@@ -71,7 +78,7 @@ export function CopyButton({
       ) : (
         <Copy aria-hidden="true" className="size-4" />
       )}
-      <span>{feedback}</span>
+      <span className={iconOnly ? 'sr-only' : undefined}>{feedback}</span>
     </Button>
   );
 }

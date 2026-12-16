@@ -4,7 +4,6 @@ import { useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Dialog, DialogTrigger } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api, type Id } from '@/features/backend/api';
@@ -17,18 +16,25 @@ import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
 
 function EmbedListSkeleton() {
   return (
-    <div className="grid gap-4 2xl:grid-cols-2" aria-hidden="true">
+    <div
+      className="divide-y divide-border rounded-xl border border-border bg-card"
+      aria-hidden="true"
+    >
       {[0, 1, 2].map((index) => (
-        <Card key={index} className="gap-4">
-          <CardHeader className="gap-2">
+        <div
+          key={index}
+          className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="space-y-2">
             <Skeleton className="h-5 w-40" />
             <Skeleton className="h-4 w-56" />
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <Skeleton className="h-16 w-full" />
+          </div>
+          <div className="flex items-center gap-2">
             <Skeleton className="h-8 w-32" />
-          </CardContent>
-        </Card>
+            <Skeleton className="h-8 w-28" />
+            <Skeleton className="h-8 w-20" />
+          </div>
+        </div>
       ))}
     </div>
   );
@@ -147,7 +153,7 @@ export function SiteConfiguration({ expectedOrgId, isAdmin }: SiteConfigurationP
           ) : null}
         </div>
         <p role="status" className="sr-only">
-          {highlightedId ? 'Site registered. Its install snippet is in the site list.' : ''}
+          {highlightedId ? 'Site registered. Its install snippet is ready to copy.' : ''}
         </p>
         <EmbedsData
           key={`${expectedOrgId}-${queryAttempt}`}

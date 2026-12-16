@@ -1162,12 +1162,13 @@ procedures; neither document authorizes a deployment.
 
 The current portal embed defaults to floating UI, explicit user-started capture,
 permission-prompted frames, interactions on, form values off, an exact required upload
-endpoint/token, microphone off, and no relay. To opt in to microphone narration, select
-**Ask visitors for microphone access when they start recording** before copying the install
-snippet. This adds the microphone attribute shown below; replace the site's existing snippet
-to apply the change. Highlite reuses a remembered grant and asks for access when permission
-has not been granted. Visitors can skip audio; if the browser has blocked the mic, they can
-change the microphone permission in the site's browser settings before trying again.
+endpoint/token, and no relay. The portal's **Copy snippet** action always issues the install
+snippet with the microphone attribute shown below, so copied installs allow narration; the
+runtime itself still keeps microphone access off unless the attribute is present. Replace a
+site's existing snippet to apply a change. Highlite reuses a remembered grant and asks for
+access when permission has not been granted. Visitors can skip audio; if the browser has
+blocked the mic, they can change the microphone permission in the site's browser settings
+before trying again.
 
 ```html
 <script
