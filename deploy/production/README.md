@@ -75,6 +75,23 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Portal navigation and automation layout cleanup — 2026-12-16
+
+- **Commit:** `dfa9362`. Removed duplicate back, new, and edit controls across automation,
+  session, recording, and integration views; simplified the three-step automation editor to one
+  card with shared footer actions; and unified page-heading spacing, action alignment, canvas
+  framing, empty states, and responsive model selection.
+- **Portal Worker:** version `18dd9715-d54f-42e5-8cf0-f83f52a9171f` at 100%, deployment
+  `d48384b4-2e41-4552-9fb5-6dd6235d047c`, message `portal dfa93622289d`. Previous rollback
+  version: `9cf7bdbc-e9cf-453e-8d63-ec602f3f7879` (`portal 3ac84a118920`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`.
+- **No other deployment change:** Convex remains at `3ac84a1`, the automation executor remains
+  at `1a6004c`, and the capture processor and landing trial were not changed or restarted.
+- **Verification:** Root `pnpm check` and the production dry run passed. Live `/` returned 307;
+  `/workflows`, `/workflows/new`, `/sign-in`, `/sessions`, and `/embed/v2.js` returned 200.
+- **Rollback:** roll the Worker back to `9cf7bdbc-e9cf-453e-8d63-ec602f3f7879`; no Convex,
+  executor, processor, or trial rollback is needed.
+
 ## Agent-only executor grant fix — 2026-12-16
 
 - **Cause:** The latest `Ticket Creation` run failed with `executor_unavailable` before any model
