@@ -79,6 +79,16 @@ try {
   await page
     .getByRole('button', { name: 'Mark a moment in Highlite' })
     .waitFor({ state: 'visible' });
+  assert.equal(
+    await page.getByRole('button', { name: 'Freehand annotation' }).getAttribute('aria-pressed'),
+    'true',
+    'Recording must start in annotation mode.',
+  );
+  assert.equal(
+    await page.getByRole('button', { name: 'Interact with page' }).getAttribute('aria-pressed'),
+    'false',
+    'Interact mode must be off when annotation mode starts.',
+  );
   const dock = page.getByRole('toolbar', { name: 'Highlite session actions' });
   const dockBox = await dock.boundingBox();
   const viewport = page.viewportSize();

@@ -53,7 +53,7 @@ export function LandingTrial({ trialEndpoint }: { trialEndpoint?: string | undef
         uiCopy: {
           stopLabel: 'Stop & process',
           disclosure:
-            'Stop & process sends your recording, including any microphone narration, to the trial compiler. Selected frames and a transcript are returned for review in this page only. Share only this tab and avoid sensitive content.',
+            'Stop & process sends your recording to the trial service, which returns selected frames and a transcript on this page only. Share this tab and avoid sensitive information.',
         },
       });
 

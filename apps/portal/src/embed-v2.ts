@@ -24,7 +24,7 @@ const RELAY_NOT_SUPPORTED_MESSAGE =
 
 const FINISH_LABEL = 'Stop & upload';
 const UPLOAD_DISCLOSURE =
-  "Stop & upload ends the recording and sends it to this site's private storage. If processing is enabled, workspace members can view selected frames and a transcript from any recorded narration. If automation is enabled, bounded captions and narration text may be sent to this site's configured model provider or integrations. An approved automation can automatically create an issue containing that text in an external issue tracker, where it may be retained. Screenshots, audio, and the raw ZIP are not sent to those services. Discard sends nothing.";
+  "Stop & upload sends the recording to this site's private storage, where your team can review it. If automation is on, what you did and selected screenshots may be shared with AI and connected tools, which can create issues and keep that content. Raw audio and video aren't shared with them. Discard sends nothing.";
 
 function failSetup(message: string): void {
   warnEmbed(message);
@@ -88,11 +88,9 @@ function start(): void {
           startOnLaunch: true,
           uiCopy: {
             stopLabel: FINISH_LABEL,
-            disclosure: `Highlite records screen video, still frames, and interaction timing${
-              options.capture?.microphone
-                ? ', plus microphone audio if you allow it.'
-                : '. Microphone is off for this site.'
-            } ${UPLOAD_DISCLOSURE}`,
+            disclosure: `Highlite records this tab${
+              options.capture?.microphone ? ' and microphone audio' : ''
+            }. ${UPLOAD_DISCLOSURE}`,
           },
         }),
       warn: warnEmbed,

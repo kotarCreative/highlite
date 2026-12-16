@@ -1162,9 +1162,9 @@ change the microphone permission in the site's browser settings before trying ag
 - **Screenshot stills are not pixel-redacted.** `formValues: false` only prevents
   form-value collection; it does not blur, mask, or redact captured pixels. Review the
   chosen surface before sharing.
-- **The browser chooses the captured tab, window, or screen.** The portal and snippet
-  cannot silently select or switch the browser's share target; that choice remains with
-  the person in the browser picker.
+- **The browser chooses the captured tab.** The portal and snippet cannot silently select
+  or switch the browser's share target; the person confirms a tab in the browser picker, and
+  the SDK rejects window or full-screen selections.
 - **Microphone is off by default.** The embed requests it only when the site opts in with
   `data-highlite-microphone="true"`; omit that attribute to avoid an audio prompt.
 - **Captures stay in browser memory until the deliberate Stop & upload.** Nothing is persisted

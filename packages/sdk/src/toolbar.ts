@@ -340,7 +340,7 @@ export class CaptureToolbar {
     disclosure.textContent = options.startOnLaunch
       ? ''
       : (options.uiCopy?.disclosure ??
-        'Microphone and screen access are requested one at a time after you press Record. Shared screen pixels are not automatically redacted.');
+        'Microphone and screen access are requested one at a time. Screen content is not automatically hidden.');
 
     const primaryRow = document.createElement('div');
     primaryRow.className = 'row';
@@ -687,6 +687,7 @@ export class CaptureToolbar {
     this.#stopButton.hidden = false;
     this.#cancelButton.hidden = false;
     this.#setDockStatus('');
+    this.#setAnnotating(true);
   }
 
   setProcessing(): void {

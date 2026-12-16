@@ -37,6 +37,14 @@ export interface ContinuousVideoProvider {
   getVideoCaptureStatus?(): VideoCaptureStatus | null;
 }
 
+/** Raised when the user picked a window or full-screen surface instead of a tab. */
+export class DisplaySurfaceSelectionError extends Error {
+  constructor() {
+    super("Choose this tab in the share picker. Window and screen sharing aren't supported.");
+    this.name = 'DisplaySurfaceSelectionError';
+  }
+}
+
 /** Modest encoder bounds keep a first-pilot upload near the 12 MiB request cap. */
 const VIDEO_MIME_CANDIDATES = [
   'video/webm;codecs=vp9',
@@ -79,6 +87,16 @@ export class DisplayMediaFrameProvider implements FrameProvider, ContinuousVideo
       systemAudio: 'exclude',
     };
     this.#stream = await getDisplayMedia(options);
+    const videoTrack = this.#stream.getVideoTracks()[0];
+    const settings =
+      videoTrack && typeof videoTrack.getSettings === 'function'
+        ? (videoTrack.getSettings() as MediaTrackSettings & { displaySurface?: string })
+        : undefined;
+    if (settings?.displaySurface !== undefined && settings.displaySurface !== 'browser') {
+      for (const track of this.#stream.getTracks()) track.stop();
+      this.#stream = undefined;
+      throw new DisplaySurfaceSelectionError();
+    }
     for (const track of this.#stream.getVideoTracks()) {
       track.addEventListener(
         'ended',

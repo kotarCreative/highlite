@@ -574,8 +574,14 @@ try {
     'Microphone narration is off by default and must not call getUserMedia.',
   );
 
+  const freehand = page.getByRole('button', { name: 'Freehand annotation' });
+  await freehand.and(page.locator(':enabled')).waitFor({ state: 'visible' });
+  assert.equal(
+    await freehand.getAttribute('aria-pressed'),
+    'true',
+    'Recording must start in annotation mode.',
+  );
   const circle = page.getByRole('button', { name: 'Circle annotation' });
-  await circle.and(page.locator(':enabled')).waitFor({ state: 'visible' });
   await circle.click();
   assert.equal(await circle.getAttribute('aria-pressed'), 'true');
 

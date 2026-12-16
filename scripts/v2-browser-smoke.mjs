@@ -517,18 +517,18 @@ async function readUploadPanel(page) {
 async function captureUntilStop(page, state, postsBefore = 0) {
   const launcher = page.getByRole('button', { name: 'Open Highlite tools' });
   await launcher.waitFor({ state: 'visible', timeout: 30_000 });
-  const notice = page.getByText(/sends it to this site's private storage/i);
+  const notice = page.getByText(/sends the recording to this site's private storage/i);
   assert.equal(await notice.isVisible(), false, 'No upload card should appear above the launcher.');
   await launcher.click();
   const dialog = page.getByRole('dialog', { name: 'Current tab', exact: true });
-  const disclosure = dialog.getByText(/Stop & upload ends the recording/);
+  const disclosure = dialog.getByText(/Stop & upload sends the recording/);
   assert.ok(
     await disclosure.isVisible(),
     'The first permission dialog must disclose the upload before capture.',
   );
   assert.match(
     await disclosure.textContent(),
-    /private storage.*workspace members can view selected frames and a transcript/i,
+    /private storage.*team can review.*shared with AI and connected tools.*Discard sends nothing/i,
   );
   const box = await dialog.boundingBox();
   const viewport = page.viewportSize();
@@ -545,6 +545,17 @@ async function captureUntilStop(page, state, postsBefore = 0) {
   assert.equal(await page.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
   const mark = page.getByRole('button', { name: 'Mark a moment in Highlite' });
   await mark.and(page.locator(':enabled')).waitFor({ state: 'visible', timeout: 30_000 });
+  assert.equal(
+    await page.getByRole('button', { name: 'Freehand annotation' }).getAttribute('aria-pressed'),
+    'true',
+    'Recording must start in annotation mode.',
+  );
+  await page.keyboard.press('Control+v');
+  assert.equal(
+    await page.getByRole('button', { name: 'Interact with page' }).getAttribute('aria-pressed'),
+    'true',
+    'Control+V must switch to page interaction before clicking the page.',
+  );
 
   await page.locator('#complete-purchase').click();
   await page.waitForTimeout(350);
@@ -1008,7 +1019,7 @@ try {
     const micDialog = micPage.getByRole('dialog', { name: 'Microphone', exact: true });
     const allowMicrophone = micDialog.getByRole('button', { name: 'Allow microphone' });
     await allowMicrophone.waitFor({ state: 'visible', timeout: 30_000 });
-    assert.ok(await micDialog.getByText(/Stop & upload ends the recording/).isVisible());
+    assert.ok(await micDialog.getByText(/Stop & upload sends the recording/).isVisible());
     assert.equal(await micPage.evaluate(() => window.__v2Smoke.microphoneCalls), 0);
     await allowMicrophone.click();
     const micShare = micPage.getByRole('button', { name: 'Share this tab' });

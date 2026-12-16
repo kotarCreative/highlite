@@ -39,7 +39,11 @@ import {
   textEditPayload,
   type FieldClassification,
 } from './form';
-import { DisplayMediaFrameProvider, type ContinuousVideoProvider } from './frame-provider';
+import {
+  DisplayMediaFrameProvider,
+  DisplaySurfaceSelectionError,
+  type ContinuousVideoProvider,
+} from './frame-provider';
 import { safeMessage } from './guards';
 import { createId } from './ids';
 import { InteractionRecorder, type CoalescedTextEdit } from './interaction-recorder';
@@ -244,11 +248,10 @@ interface PermissionStep extends Omit<PermissionRequest, 'step' | 'total'> {
 const MICROPHONE_PERMISSION: PermissionStep = {
   kind: 'microphone',
   title: 'Microphone',
-  description:
-    'Highlite records your spoken explanation so an agent can follow the reasoning behind each interaction, not just the clicks.',
+  description: 'Highlite records your voice while you explain what you are doing.',
   details: [
-    'Audio is recorded in this tab only while a Highlite session is running.',
-    'If microphone access is blocked, allow it in your browser’s site settings and start again.',
+    'Microphone is on only while you record.',
+    'If access is blocked, allow it in your browser settings and try again.',
   ],
   allowLabel: 'Allow microphone',
   skipLabel: 'Continue without audio',
@@ -258,12 +261,10 @@ const MICROPHONE_PERMISSION: PermissionStep = {
 const DISPLAY_PERMISSION: PermissionStep = {
   kind: 'display',
   title: 'Current tab',
-  description:
-    'Highlite saves a few still screenshots at the moments that matter so an agent can see the page you were describing.',
+  description: 'Highlite saves a few screenshots while you work.',
   details: [
-    'Only still frames at clicks, marks, and annotations — not continuous video.',
-    'The current tab is preselected in the browser share picker; confirm it to continue.',
-    'Shared screen pixels are not automatically redacted, so avoid sensitive content.',
+    'Choose this tab in the share picker.',
+    'Screen content is not automatically hidden — avoid sensitive information.',
   ],
   allowLabel: 'Share this tab',
   skipLabel: 'Continue without screenshots',
@@ -273,13 +274,10 @@ const DISPLAY_PERMISSION: PermissionStep = {
 const DISPLAY_VIDEO_PERMISSION: PermissionStep = {
   kind: 'display',
   title: 'Current tab',
-  description:
-    'Highlite records the surface you share so an agent can extract the source video, still screenshots, and the moments you interacted.',
+  description: 'Highlite records this tab and saves video and screenshots while you work.',
   details: [
-    'Continuous source video and still frames are recorded while the session runs.',
-    'System audio is off; microphone narration is included only when this site opted in.',
-    'The current tab is preselected in the browser share picker; confirm it to continue.',
-    'Shared screen pixels are not automatically redacted, so avoid sensitive content.',
+    'Choose this tab in the share picker.',
+    'Screen content is not automatically hidden — avoid sensitive information.',
   ],
   allowLabel: 'Share this tab',
   skipLabel: 'Continue without source video',
@@ -821,7 +819,14 @@ class Highlite implements HighliteController {
       if (step.kind === 'microphone') {
         if (!deferMicrophone || this.#frameAvailable) await this.#startMicrophone();
       } else {
-        await this.#startFrames();
+        try {
+          await this.#startFrames();
+        } catch (error) {
+          if (!(error instanceof DisplaySurfaceSelectionError)) throw error;
+          await this.cancel();
+          this.#reportError(error, error.message);
+          return;
+        }
       }
       this.#toolbar?.dismissPermission();
     }
@@ -979,6 +984,7 @@ class Highlite implements HighliteController {
       if (this.#captureOptions.video === true) await this.#startVideo();
     } catch (error) {
       if (this.#lifecycle.state !== 'starting') return;
+      if (error instanceof DisplaySurfaceSelectionError) throw error;
       this.#addWarning(`Visual evidence unavailable: ${safeMessage(error)}`);
       this.#emit('error', {
         error,

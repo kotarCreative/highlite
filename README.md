@@ -275,6 +275,8 @@ Run `pnpm dev` and open the demo to try the analytics walkthrough. Its local pre
 
 ## Keyboard shortcuts
 
+A session starts in annotation mode so you can draw immediately. Switch back to normal page interaction with **Interact with page** or `Ctrl+V`.
+
 While a Highlite session is recording, hold **Ctrl** (Control on macOS) and press one of these keys. Requiring Ctrl means ordinary typing never triggers a session action. Shortcuts are ignored inside inputs, textareas, selects, and contenteditable fields.
 
 | Key      | Action                                                  |
@@ -294,7 +296,7 @@ While a Highlite session is recording, hold **Ctrl** (Control on macOS) and pres
 ## Capture limitations
 
 - Screenshots only exist when a user-approved frame provider supplies actual pixels. Ordinary page DOM APIs are not treated as screenshots.
-- Browsers cannot skip their own screen-share picker. Highlite preselects the current tab and hides monitor/window options where Chromium supports it, but the user still confirms the share in the browser prompt.
+- Browsers cannot skip their own screen-share picker. Highlite preselects the current tab and hides monitor options where Chromium supports it; if the browser reports a window or full-screen selection, Highlite rejects it and asks for a tab so browser chrome is not captured. The user still confirms the share in the browser prompt.
 - Captured pixels are **not automatically redacted**. Review the shared surface and avoid capturing sensitive content.
 - Highlite does not record raw keystrokes or implicit form serialization. It records coalesced field activity; field values are omitted unless `capture.formValues` explicitly opts in, and sensitive fields are always excluded. Query strings are omitted from URLs unless explicitly enabled.
 - Cross-origin iframes, closed shadow roots, and browser chrome are outside ordinary DOM inspection.
