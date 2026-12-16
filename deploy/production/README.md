@@ -81,9 +81,11 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   before sampling a fresh tab frame, the compiler keeps distinct annotation events separate and
   omits strokes from earlier frames, and the portal adds the workflow, capture-context, and
   reader changes. `0d47fae` refreshes the landing-trial endpoint in `portal.env.example`.
-- **Convex:** production `useful-salamander-394` serves the updated function set, including
-  `embeds.siteOptions` and `sessionAutomation.recordTrace`. The upload-work and automation-broker
-  routes return `401` without credentials.
+- **Convex:** production `useful-salamander-394` deployed with message
+  `portal 188a7e9 backend updates`; schema validation passed with no indexes deleted. The deploy
+  includes the Responses API judge runner, 50 MiB raw-capture limit, workflow controls, and
+  capture-context functions. `7540d8d` records the regenerated `convex/_generated/api.d.ts`. The
+  upload-work and automation-broker routes return `401` without credentials.
 - **Portal Worker:** version `9d94a555-0a07-4e7f-a6cf-1b565956cc97` at 100%, deployment message
   `portal 0d47fae0bf4b`; previous version is `bc089a23-a288-4c49-bba8-532b4a7a6409`. Live
   `/embed/v2.js` SHA-256 is `56b832fb5caac1936635d485afc89317200cec0a83767881c6f7e6b5246898eb`
@@ -92,9 +94,10 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   `/sessions`, `/sign-in`, `/admin`, `/workflows`, `/workflows/new`, and both embed assets
   return `200`; `/embed/v1.js` and `/v1.js` return `404`.
 - **Homebox:** installed capture processor
-  `3bce0f626fb753c4d918c117fe8ec34366359b39306a3d93417502e508da52e9` and landing-trial renderer
-  `eee444e85cf5d3d8fca9510b8e67137bf13bd8357a00e027e388363e1be01191`, with the previous binaries
-  and private configuration backed up at
+  `3bce0f626fb753c4d918c117fe8ec34366359b39306a3d93417502e508da52e9`, processor compiler
+  `0db686133b3b787315c4eaac51237fd863106cdfce28b66e4077ee8dce626ddf`, and landing-trial
+  renderer `eee444e85cf5d3d8fca9510b8e67137bf13bd8357a00e027e388363e1be01191`, with the
+  previous binaries and private configuration backed up at
   `~/.local/share/highlite-capture-backups/rollout-20261215T204546/`. Restarted the capture
   processor and automation executor without restarting their tunnels. Started the previously
   inactive landing trial and its tunnel using `https://carry-greatly-middle-barriers.trycloudflare.com/compile`.
