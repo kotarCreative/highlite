@@ -16,6 +16,7 @@ import {
   parseAuthoringDraft,
   parseAuthoringProviderResponse,
   parseAuthoringText,
+  readAuthoringNoPlan,
   readAuthoringSearch,
   searchAuthoringTools,
   validateAuthoringDraftTools,
@@ -969,6 +970,7 @@ export const generate = action({
           offered,
           officialLinearConnectionIds,
         ),
+        judgeAvailable: judgeModelId !== null,
       };
     }
 
@@ -1117,16 +1119,24 @@ export const generate = action({
         failure = candidate;
       }
 
+      const noRunnablePlan =
+        !patchBase && failure.stage === 'parse' && readAuthoringNoPlan(text) !== null;
       console.warn(
         patchBase
           ? 'Workflow authoring rejected the model patch'
           : 'Workflow authoring rejected the model draft',
         {
           ...rejectionDiagnostics(),
-          stage: failure.stage,
+          stage: noRunnablePlan ? 'no_plan' : failure.stage,
           repairAttempt: repairCount,
         },
       );
+      if (noRunnablePlan) {
+        return appError(
+          'workflow_no_runnable_plan',
+          'The authoring model found no runnable plan with the selected tools and runtime model.',
+        );
+      }
       if (failure.code && failure.code !== 'invalid_workflow') {
         return appError(failure.code, failure.message);
       }

@@ -548,6 +548,43 @@ function parseAuthoringGraph(
   return { ok: true, value: { version: 1, start: start.value, steps, reason: reason.value } };
 }
 
+/**
+ * Recognize the authoring model's deliberate single skipped stop. The model is
+ * instructed to return this shape when the requested outcome cannot be achieved
+ * with the selected capabilities, for example a prompt that analyzes the
+ * recording when no runtime model was selected. Treat it as a terminal
+ * no-plan outcome rather than a repairable malformed graph.
+ */
+export function readAuthoringNoPlan(text: string): { reason: string } | null {
+  if (text.length > WORKFLOW_AUTHORING_LIMITS.responseChars) return null;
+  const parsed = authoringJson(text);
+  if (
+    !isRecord(parsed) ||
+    !hasOnlyKeys(parsed, ['version', 'start', 'steps', 'reason']) ||
+    parsed.version !== 1 ||
+    !Array.isArray(parsed.steps) ||
+    parsed.steps.length !== 1
+  ) {
+    return null;
+  }
+  const step = parsed.steps[0];
+  if (
+    !isRecord(step) ||
+    !hasOnlyKeys(step, ['id', 'type', 'outcome', 'reason']) ||
+    step.type !== 'stop' ||
+    step.outcome !== 'skipped'
+  ) {
+    return null;
+  }
+  const start = readStepId(parsed.start);
+  const id = readStepId(step.id);
+  if (!start.ok || !id.ok || start.value !== id.value) return null;
+  const reason = readText(step.reason, WORKFLOW_AUTHORING_LIMITS.reasonChars, true);
+  const topReason = readText(parsed.reason, WORKFLOW_AUTHORING_LIMITS.reasonChars, true);
+  if (!reason.ok || !topReason.ok) return null;
+  return { reason: reason.value };
+}
+
 function argumentType(source: AuthoringArgumentSource): 'string' | 'number' | 'boolean' {
   if (source.kind === 'literal') {
     if (typeof source.value === 'number') return 'number';

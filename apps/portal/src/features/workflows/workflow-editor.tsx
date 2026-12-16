@@ -85,6 +85,8 @@ function describeFailure(failure: unknown): string {
       return 'The saved revision or its approval changed. Reload and approve again.';
     case 'workflow_connections_required':
       return 'Choose connected MCP connections with eligible tools, then generate again.';
+    case 'workflow_no_runnable_plan':
+      return 'No runnable plan was generated. Choose a Runtime model to analyze recordings or include screenshots, or check the selected MCP connections, then try again.';
     case 'workflow_authoring_failed':
       return 'The authoring model could not produce a valid plan. Try a clearer prompt or another model.';
     case 'workflow_not_configured':

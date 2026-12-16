@@ -30,6 +30,19 @@ describe('toPortalError', () => {
     });
   });
 
+  it('explains how to recover when no runnable plan was generated', () => {
+    const error = new ConvexError({
+      code: 'workflow_no_runnable_plan',
+      message: 'backend detail',
+    });
+
+    expect(toPortalError(error)).toEqual({
+      code: 'workflow_no_runnable_plan',
+      message:
+        'No runnable plan was generated. Choose a Runtime model to analyze recordings or include screenshots, or check the selected MCP connections, then try again.',
+    });
+  });
+
   it('collapses unknown codes and unexpected errors', () => {
     const unknownCode = new ConvexError({ code: 'not_a_real_code' });
     const unexpected = new Error('secret-ish implementation detail');

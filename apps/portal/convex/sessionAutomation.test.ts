@@ -1744,6 +1744,62 @@ describe('generic workflow authoring', () => {
     }
   });
 
+  test('stops on a skipped no-plan draft with an actionable error instead of repairing', async () => {
+    const fixture = await setupConnections(newTest(), 'authoring-no-plan');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let providerCalls = 0;
+    const noPlan = {
+      version: 1,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'stop',
+          outcome: 'skipped',
+          reason: 'Analyzing the recording and selecting screenshots requires a runtime model.',
+        },
+      ],
+      reason: 'No runnable plan with runtime judgment disabled.',
+    };
+    const { fetchMock } = mockFetch({
+      frames: [],
+      provider: () => {
+        providerCalls += 1;
+        return Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(noPlan) },
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(
+        fixture.caller.action(api.sessionAutomation.generate, {
+          expectedOrgId: fixture.seed.orgId,
+          prompt: 'Analyze the session and create a Linear issue with relevant screenshots.',
+          modelId: fixture.modelId,
+          connectionIds: [fixture.toolId],
+          judgeModelId: null,
+        }),
+      ).rejects.toMatchObject({ data: { code: 'workflow_no_runnable_plan' } });
+      expect(providerCalls).toBe(1);
+      const rejection = warn.mock.calls.find(
+        ([message]) => message === 'Workflow authoring rejected the model draft',
+      );
+      expect(rejection?.[1]).toMatchObject({
+        stage: 'no_plan',
+        repairAttempt: 0,
+        judgeAvailable: false,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   test('rejects stale approval and tampered plans', async () => {
     const t = newTest();
     const fixture = await setupPlan(t);

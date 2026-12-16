@@ -5,6 +5,7 @@ import {
   authoringToolShortlist,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
+  readAuthoringNoPlan,
   readAuthoringSearch,
   searchAuthoringTools,
   validateAuthoringDraftTools,
@@ -614,6 +615,49 @@ describe('workflow authoring draft graph', () => {
       ok: false,
       message: 'A result text source must reference an earlier read or agent step.',
     });
+  });
+
+  it('recognizes a deliberate single skipped no-plan stop', () => {
+    const noPlan = {
+      version: 1,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'stop',
+          outcome: 'skipped',
+          reason: 'Analyzing the recording and selecting screenshots requires a runtime model.',
+        },
+      ],
+      reason: 'No runnable plan with the current selections.',
+    };
+    expect(readAuthoringNoPlan(JSON.stringify(noPlan))).toEqual({
+      reason: 'Analyzing the recording and selecting screenshots requires a runtime model.',
+    });
+    expect(
+      readAuthoringNoPlan(
+        JSON.stringify({
+          ...noPlan,
+          steps: [{ ...noPlan.steps[0], outcome: 'completed' }],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      readAuthoringNoPlan(
+        JSON.stringify({
+          ...noPlan,
+          steps: [...noPlan.steps, { ...noPlan.steps[0], id: 's1' }],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      readAuthoringNoPlan(
+        JSON.stringify({
+          ...noPlan,
+          steps: [{ ...noPlan.steps[0], extra: true }],
+        }),
+      ),
+    ).toBeNull();
   });
 
   it('supports a deterministic graph with no runtime judgment', () => {

@@ -21,6 +21,7 @@ export type AppErrorCode =
   | 'workflow_conflict'
   | 'workflow_not_configured'
   | 'workflow_connections_required'
+  | 'workflow_no_runnable_plan'
   | 'workflow_authoring_failed'
   | 'automation_not_found'
   | 'automation_limit_reached'

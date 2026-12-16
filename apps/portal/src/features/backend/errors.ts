@@ -21,6 +21,7 @@ export type PortalErrorCode =
   | 'workflow_conflict'
   | 'workflow_not_configured'
   | 'workflow_connections_required'
+  | 'workflow_no_runnable_plan'
   | 'workflow_authoring_failed'
   | 'automation_not_found'
   | 'automation_limit_reached'
@@ -56,6 +57,8 @@ const COPY: Record<PortalErrorCode, string> = {
     'Another editor saved this workflow first. Reload the saved draft to continue.',
   workflow_not_configured: 'An operator must configure live workflows for this workspace.',
   workflow_connections_required: 'Test both selected connections before enabling this workflow.',
+  workflow_no_runnable_plan:
+    'No runnable plan was generated. Choose a Runtime model to analyze recordings or include screenshots, or check the selected MCP connections, then try again.',
   workflow_authoring_failed:
     'The authoring model could not produce a valid plan. Try a clearer prompt or another model.',
   automation_not_found: 'That automation no longer exists.',

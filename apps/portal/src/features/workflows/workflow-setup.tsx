@@ -162,7 +162,7 @@ export function ModelsAndToolsFields({
           <ModelSelect
             id={runtimeId}
             label="Runtime model"
-            description="Off keeps the plan deterministic. A chosen model may be used by generated judgment or agent steps."
+            description="Off keeps the plan deterministic. Choose a model when the prompt should analyze the recording or include screenshots; judgment and agent steps use it."
             choices={modelChoices}
             value={judgeModelId}
             optional
