@@ -17,6 +17,7 @@ import type { AutomationRunOutcome } from './automations/runOutcome';
 import {
   WORKFLOW_PLAN_ACTION,
   signWorkflowPlanGrant,
+  workflowAgentToolName,
   workflowPlanToolName,
 } from './automations/workflowPlan';
 
@@ -167,11 +168,42 @@ export const run = internalAction({
         modes[logical] = step.mode === 'read' ? 'read' : 'write';
       }
 
+      for (const step of work.plan.steps) {
+        if (step.type !== 'agent') continue;
+        for (const [index, binding] of step.tools.entries()) {
+          const entry = discovered.find(
+            (candidate) => candidate?.connectionId === binding.connectionId,
+          );
+          if (!entry) {
+            outcome = { code: 'connection_unavailable' };
+            return null;
+          }
+          const tool = entry.tools.find((candidate) => candidate.name === binding.toolName);
+          if (!tool) {
+            outcome = { code: 'connection_unavailable' };
+            return null;
+          }
+          if (mcpPlanMode(tool.mode) !== binding.mode) {
+            outcome = { code: 'plan_unavailable' };
+            return null;
+          }
+          if (runtimeToolInputSchema(tool.inputSchema) === null) {
+            outcome = { code: 'plan_unavailable' };
+            return null;
+          }
+          const logical = workflowAgentToolName(step.id, index);
+          modes[logical] = binding.mode === 'read' ? 'read' : 'write';
+        }
+      }
+
       if (
         !(await ctx.runMutation(internal.sessionAutomation.grant, {
           runId,
           permitHash,
-          tools: grantTools.map((tool) => tool.name),
+          tools: [
+            ...grantTools.map((tool) => tool.name),
+            ...Object.keys(modes).filter((name) => !grantTools.some((tool) => tool.name === name)),
+          ],
           modes,
         }))
       ) {

@@ -40,6 +40,22 @@ export const workflowJudgeStepValidator = v.object({
   next: v.string(),
 });
 
+export const workflowAgentToolValidator = v.object({
+  connectionId: v.string(),
+  toolName: v.string(),
+  mode: v.union(v.literal('read'), v.literal('write')),
+});
+
+export const workflowAgentStepValidator = v.object({
+  id: v.string(),
+  type: v.literal('agent'),
+  connectionId: v.string(),
+  instruction: v.string(),
+  contextStepId: v.union(v.string(), v.null()),
+  tools: v.array(workflowAgentToolValidator),
+  next: v.string(),
+});
+
 export const workflowConditionStepValidator = v.object({
   id: v.string(),
   type: v.literal('condition'),
@@ -60,6 +76,7 @@ export const workflowStopStepValidator = v.object({
 export const workflowStepValidator = v.union(
   workflowMcpStepValidator,
   workflowJudgeStepValidator,
+  workflowAgentStepValidator,
   workflowConditionStepValidator,
   workflowStopStepValidator,
 );
@@ -72,7 +89,13 @@ export const workflowPlanValidator = v.object({
 
 export const workflowPlanFlowStepValidator = v.object({
   id: v.string(),
-  type: v.union(v.literal('mcp'), v.literal('judge'), v.literal('condition'), v.literal('stop')),
+  type: v.union(
+    v.literal('mcp'),
+    v.literal('judge'),
+    v.literal('agent'),
+    v.literal('condition'),
+    v.literal('stop'),
+  ),
   title: v.string(),
   detail: v.string(),
 });
@@ -150,6 +173,7 @@ export const automationRunOutcomeCode = v.union(
   v.literal('tool_failed'),
   v.literal('tool_uncertain'),
   v.literal('judge_failed'),
+  v.literal('agent_failed'),
   v.literal('limit_exceeded'),
   v.literal('script_error'),
   v.literal('host_error'),
@@ -176,7 +200,7 @@ export const automationRunTraceStatus = v.union(
   v.literal('uncertain'),
 );
 export const automationRunTraceEntry = v.object({
-  kind: v.union(v.literal('tool'), v.literal('judge')),
+  kind: v.union(v.literal('tool'), v.literal('judge'), v.literal('agent')),
   stepId: v.string(),
   status: automationRunTraceStatus,
   text: v.optional(v.string()),

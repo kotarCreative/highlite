@@ -162,7 +162,7 @@ export function ModelsAndToolsFields({
           <ModelSelect
             id={runtimeId}
             label="Runtime model"
-            description="Off keeps the plan deterministic. A chosen model may be used by generated judgment steps."
+            description="Off keeps the plan deterministic. A chosen model may be used by generated judgment or agent steps."
             choices={modelChoices}
             value={judgeModelId}
             optional

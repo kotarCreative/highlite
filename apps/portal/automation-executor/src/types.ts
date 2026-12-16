@@ -107,6 +107,8 @@ export type JudgeDecision = {
 
 export type JudgeResult = { ok: true; decision: JudgeDecision } | { ok: false };
 
+export type AgentResult = { ok: true; text: string } | { ok: false; uncertain: boolean };
+
 /** Tool metadata handed to the sandbox. It deliberately has no alias/grant. */
 export type CodeModeToolDescriptor = {
   name: string;
@@ -136,7 +138,7 @@ export type CodeModeSandboxOutcome =
       kind: 'script' | 'tool' | 'limit' | 'host';
       uncertain: boolean;
       toolCalls: number;
-      operation?: 'tool' | 'judge';
+      operation?: 'tool' | 'judge' | 'agent';
       stepId?: string;
     };
 
@@ -158,6 +160,7 @@ export type CodeModeBrokerProps = {
 export type CodeModeBrokerBinding = {
   tool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
   judge(input: { step: string; text: string; context: string }): Promise<JudgeResult>;
+  agent(input: { step: string; text: string; context: string }): Promise<AgentResult>;
   live(): Promise<LiveResult>;
 };
 

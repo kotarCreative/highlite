@@ -453,6 +453,8 @@ describe('bounded workflow patches', () => {
     expect(messages[0]?.content).toContain('insert_after');
     expect(messages[0]?.content).toContain('judge_reason');
     expect(messages[0]?.content).toContain('Do not return a full plan');
+    expect(messages[0]?.content).toContain('frame captions and narration/transcript segments');
+    expect(messages[0]?.content).toContain('built-in empty-input guard');
     const user = JSON.parse(messages.at(-1)!.content) as {
       instruction: string;
       prompt: string;

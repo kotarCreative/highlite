@@ -21,7 +21,7 @@ import {
 } from '../../convex/automations/workflowPlan';
 import { normalizeAutomationRunOutcome } from '../../convex/automations/runOutcome';
 import type { AutomationRunOutcome } from '../../convex/automations/runOutcome';
-import { judgeFromBroker, liveFromBroker } from './broker';
+import { agentFromBroker, judgeFromBroker, liveFromBroker } from './broker';
 import { codeModeToolFromBroker } from './codemode-broker';
 import {
   CODEMODE_LIMITS,
@@ -183,6 +183,24 @@ async function executeWorkflowPlan(
         additionalProperties: false,
       },
     },
+    ...(input.plan.steps.some((step) => step.type === 'agent')
+      ? [
+          {
+            name: 'agent.run',
+            description: 'Bounded runtime-model action with approved tools. Returns bounded text.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                step: { type: 'string' },
+                text: { type: 'string' },
+                context: { type: 'string' },
+              },
+              required: ['step', 'text', 'context'],
+              additionalProperties: false,
+            },
+          },
+        ]
+      : []),
   ];
 
   let worker: WorkerStub;
@@ -245,9 +263,13 @@ async function executeWorkflowPlan(
       code =
         outcome.operation === 'judge'
           ? 'judge_failed'
-          : outcome.uncertain
-            ? 'tool_uncertain'
-            : 'tool_failed';
+          : outcome.operation === 'agent'
+            ? outcome.uncertain
+              ? 'tool_uncertain'
+              : 'agent_failed'
+            : outcome.uncertain
+              ? 'tool_uncertain'
+              : 'tool_failed';
     } else if (outcome.kind === 'limit') code = 'limit_exceeded';
     else if (outcome.kind === 'script') code = 'script_error';
     else code = 'host_error';
@@ -325,6 +347,7 @@ export class WorkflowPlanBroker extends WorkerEntrypoint<ExecutorEnv, WorkflowPl
   private calls = 0;
   private writeNodes = new Set<string>();
   private judgedSteps = new Set<string>();
+  private agentSteps = new Set<string>();
 
   async tool(name: unknown, args: unknown): Promise<ToolResult> {
     if (this.calls >= CODEMODE_LIMITS.toolCalls) return { ok: false, uncertain: false };
@@ -370,6 +393,34 @@ export class WorkflowPlanBroker extends WorkerEntrypoint<ExecutorEnv, WorkflowPl
     if (!result.ok) return result;
     if (result.decision.reason.length > MAX_JUDGE_REASON) return { ok: false };
     return result;
+  }
+
+  async agent(input: unknown): Promise<import('./types').AgentResult> {
+    const value =
+      typeof input === 'object' && input !== null && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : null;
+    if (
+      !value ||
+      typeof value.step !== 'string' ||
+      value.step.length > 64 ||
+      typeof value.text !== 'string' ||
+      value.text.length > MAX_JUDGE_TEXT ||
+      typeof value.context !== 'string' ||
+      value.context.length > MAX_JUDGE_CONTEXT
+    )
+      return { ok: false, uncertain: false };
+    if (this.agentSteps.has(value.step)) return { ok: false, uncertain: false };
+    const step = this.ctx.props.plan.steps.find(
+      (entry) => entry.type === 'agent' && entry.id === value.step,
+    );
+    if (!step || step.type !== 'agent') return { ok: false, uncertain: false };
+    this.agentSteps.add(value.step);
+    return agentFromBroker(this.env, this.ctx.props, {
+      stepId: step.id,
+      text: value.text,
+      context: value.context,
+    });
   }
 
   async live(): Promise<LiveResult> {

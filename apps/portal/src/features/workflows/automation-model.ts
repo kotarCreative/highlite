@@ -39,6 +39,7 @@ const RUN_OUTCOME_MESSAGES: Record<AutomationRunOutcome['code'], string> = {
   tool_failed: 'A tool call failed.',
   tool_uncertain: 'A tool call may have run, but its result is uncertain.',
   judge_failed: 'The model judgment call failed.',
+  agent_failed: 'The model agent step failed.',
   limit_exceeded: 'The run hit a sandbox limit before finishing.',
   script_error: 'The workflow stopped with a script error.',
   host_error: 'The executor could not start the workflow.',

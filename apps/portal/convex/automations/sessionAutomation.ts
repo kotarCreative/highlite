@@ -80,8 +80,10 @@ export function automationDisclosureRequirement(
   activation: Pick<Activation, 'reviewedIssue' | 'plan'>,
 ): WorkflowDisclosureVersion {
   if (activation.plan) {
-    const judges = activation.plan.steps.some((step) => step.type === 'judge');
-    if (judges) return SESSION_CONTEXT_DISCLOSURE_VERSION;
+    const modelSteps = activation.plan.steps.some(
+      (step) => step.type === 'judge' || step.type === 'agent',
+    );
+    if (modelSteps) return SESSION_CONTEXT_DISCLOSURE_VERSION;
     const writes = activation.plan.steps.some(
       (step) => step.type === 'mcp' && step.mode === 'write',
     );
@@ -274,8 +276,8 @@ export async function automationConnections(ctx: ReadCtx, activation: Activation
       ),
     ]);
     if (toolConnections.some((tool) => !tool)) return null;
-    const hasJudge = plan.steps.some((step) => step.type === 'judge');
-    if (hasJudge && !modelConnection) return null;
+    const hasModel = plan.steps.some((step) => step.type === 'judge' || step.type === 'agent');
+    if (hasModel && !modelConnection) return null;
     const tools: ResolvedAutomationTool[] = [];
     for (const [index, pin] of pins.entries()) {
       const resolved = toolConnections[index];
@@ -284,6 +286,9 @@ export async function automationConnections(ctx: ReadCtx, activation: Activation
     const byId = new Map(tools.map((tool) => [tool.connectionId as string, tool]));
     for (const step of plan.steps) {
       if (step.type === 'mcp' && !byId.has(step.connectionId)) return null;
+      if (step.type === 'agent' && step.tools.some((tool) => !byId.has(tool.connectionId))) {
+        return null;
+      }
     }
     return {
       plan,

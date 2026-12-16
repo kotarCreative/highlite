@@ -30,6 +30,7 @@ import {
   parseAuthoringPatch,
 } from './automations/workflowPatch';
 import {
+  workflowAgentToolName,
   workflowPlanDigest,
   workflowPlanFlow,
   workflowPlanToolName,
@@ -39,6 +40,7 @@ import type {
   WorkflowArgumentSource,
   WorkflowPlan,
   WorkflowPlanFlowStep,
+  WorkflowAgentStep,
 } from './automations/workflowPlan';
 import {
   mintWorkflowPlanApproval,
@@ -150,22 +152,21 @@ async function resolvePlanConnections(
   workspaceId: Id<'workspaces'>,
   plan: WorkflowPlan,
 ): Promise<PlanConnections | null> {
-  const judge = plan.steps.find((step) => step.type === 'judge');
-  const model = judge
+  const modelStep = plan.steps.find((step) => step.type === 'judge' || step.type === 'agent');
+  const model = modelStep
     ? await automationConnectionFor(
         ctx,
         workspaceId,
-        judge.connectionId as Id<'integrations'>,
+        modelStep.connectionId as Id<'integrations'>,
         'model',
       )
     : null;
-  if (judge && !model) return null;
+  if (modelStep && !model) return null;
 
   const byConnection = new Map<string, PlanConnections['tools'][number]>();
-  for (const step of plan.steps) {
-    if (step.type !== 'mcp') continue;
-    const connectionId = step.connectionId as Id<'integrations'>;
-    let resolved = byConnection.get(step.connectionId);
+  async function checkTool(connectionIdValue: string, toolName: string, mode: 'read' | 'write') {
+    const connectionId = connectionIdValue as Id<'integrations'>;
+    let resolved = byConnection.get(connectionIdValue);
     if (!resolved) {
       const pinned = await automationConnectionFor(ctx, workspaceId, connectionId, 'tool');
       if (!pinned) return null;
@@ -174,18 +175,27 @@ async function resolvePlanConnections(
         pin: pinned.pin,
         connection: pinned.connection,
       };
-      byConnection.set(step.connectionId, resolved);
+      byConnection.set(connectionIdValue, resolved);
     }
     const target = mcpTargetFor(resolved.connection.providerId, resolved.connection.config);
     if (!target) return null;
     if (target.tools === null) {
-      if (!mcpPermissionAllows(target.permission, step.mode)) return null;
-      continue;
+      return mcpPermissionAllows(target.permission, mode) ? true : null;
     }
-    const tool = target.tools.find((entry) => entry.name === step.toolName);
+    const tool = target.tools.find((entry) => entry.name === toolName);
     if (!tool) return null;
-    if (step.mode === 'read' && tool.mode !== 'read') return null;
-    if (step.mode === 'write' && tool.mode !== 'automatic') return null;
+    if (mode === 'read' && tool.mode !== 'read') return null;
+    if (mode === 'write' && tool.mode !== 'automatic') return null;
+    return true;
+  }
+  for (const step of plan.steps) {
+    if (step.type === 'mcp') {
+      if (!(await checkTool(step.connectionId, step.toolName, step.mode))) return null;
+    } else if (step.type === 'agent') {
+      for (const tool of step.tools) {
+        if (!(await checkTool(tool.connectionId, tool.toolName, tool.mode))) return null;
+      }
+    }
   }
   return { model: model ?? null, tools: [...byConnection.values()] };
 }
@@ -201,8 +211,14 @@ async function planWriteBudgetIssue(
 ): Promise<string | null> {
   const counts = new Map<string, number>();
   for (const step of plan.steps) {
-    if (step.type !== 'mcp' || step.mode !== 'write') continue;
-    counts.set(step.connectionId, (counts.get(step.connectionId) ?? 0) + 1);
+    if (step.type === 'mcp' && step.mode === 'write') {
+      counts.set(step.connectionId, (counts.get(step.connectionId) ?? 0) + 1);
+    } else if (step.type === 'agent') {
+      for (const tool of step.tools) {
+        if (tool.mode !== 'write') continue;
+        counts.set(tool.connectionId, (counts.get(tool.connectionId) ?? 0) + 1);
+      }
+    }
   }
   for (const [connectionId, count] of counts) {
     const connection = await ctx.db.get('integrations', connectionId as Id<'integrations'>);
@@ -743,10 +759,11 @@ export const generate = action({
     const judgeModelId = args.judgeModelId ?? null;
     if (
       patchBase?.plan.steps.some(
-        (step) => step.type === 'judge' && step.connectionId !== judgeModelId,
+        (step) =>
+          (step.type === 'judge' || step.type === 'agent') && step.connectionId !== judgeModelId,
       )
     ) {
-      return appError('invalid_workflow', 'A patch must keep the saved runtime judgment model.');
+      return appError('invalid_workflow', 'A patch must keep the saved runtime model.');
     }
     if (judgeModelId !== null) {
       const judge = await loadConnection(judgeModelId);
@@ -857,15 +874,22 @@ export const generate = action({
         descriptors.map((tool) => [`${tool.connectionId}\u0000${tool.toolName}`, tool]),
       );
       for (const step of patchBase.plan.steps) {
-        if (step.type !== 'mcp') continue;
-        const descriptor = byKey.get(`${step.connectionId}\u0000${step.toolName}`);
-        if (!descriptor || descriptor.mode !== step.mode) {
-          return appError(
-            'workflow_connections_required',
-            'The saved plan uses an MCP tool that is no longer eligible.',
-          );
+        const toolRefs =
+          step.type === 'mcp'
+            ? [{ connectionId: step.connectionId, toolName: step.toolName, mode: step.mode }]
+            : step.type === 'agent'
+              ? step.tools
+              : [];
+        for (const ref of toolRefs) {
+          const descriptor = byKey.get(`${ref.connectionId}\u0000${ref.toolName}`);
+          if (!descriptor || descriptor.mode !== ref.mode) {
+            return appError(
+              'workflow_connections_required',
+              'The saved plan uses an MCP tool that is no longer eligible.',
+            );
+          }
+          if (!requiredPatchTools.includes(descriptor)) requiredPatchTools.push(descriptor);
         }
-        if (!requiredPatchTools.includes(descriptor)) requiredPatchTools.push(descriptor);
       }
     }
 
@@ -1046,7 +1070,9 @@ export const generate = action({
     return {
       plan: validated.plan,
       steps: validated.steps,
-      judgeIncluded: built.value.steps.some((step) => step.type === 'judge'),
+      judgeIncluded: built.value.steps.some(
+        (step) => step.type === 'judge' || step.type === 'agent',
+      ),
     };
   },
 });
@@ -1095,10 +1121,14 @@ export const validatePlan = internalQuery({
 });
 
 function checkedPrompt(prompt: string | undefined, plan: WorkflowPlan): string {
-  const judge = plan.steps.find((step) => step.type === 'judge');
+  const modelStep = plan.steps.find((step) => step.type === 'judge' || step.type === 'agent');
   const supplied = prompt?.trim();
   const value =
-    supplied && supplied.length > 0 ? supplied : judge?.type === 'judge' ? judge.instruction : '';
+    supplied && supplied.length > 0
+      ? supplied
+      : modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
+        ? modelStep.instruction
+        : '';
   if (value.length > 4_000) {
     return appError('invalid_workflow', 'Enter a prompt of at most 4,000 characters.');
   }
@@ -1111,10 +1141,13 @@ function draftFieldsFor(
   connections: PlanConnections,
   embedId: Id<'embeds'> | null,
 ) {
-  const judge = plan.steps.find((step) => step.type === 'judge');
+  const modelStep = plan.steps.find((step) => step.type === 'judge' || step.type === 'agent');
   return {
     prompt,
-    modelId: judge?.type === 'judge' ? (judge.connectionId as Id<'integrations'>) : null,
+    modelId:
+      modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
+        ? (modelStep.connectionId as Id<'integrations'>)
+        : null,
     toolIds: connections.tools.map((tool) => tool.connectionId),
     plan,
     reviewedIssue: false,
@@ -1377,13 +1410,18 @@ export const enable = mutation({
       gated.connections,
     );
     if (!(await verifyWorkflowPlanApproval(args.approvalToken, approval))) return conflict();
-    const judge = gated.plan.steps.find((step) => step.type === 'judge');
+    const modelStep = gated.plan.steps.find(
+      (step) => step.type === 'judge' || step.type === 'agent',
+    );
     if (active) await ctx.db.delete('sessionAutomationActivations', active._id);
     await ctx.db.insert('sessionAutomationActivations', {
       workspaceId: workspace._id,
       automationId: row._id,
       revision: row.revision,
-      prompt: judge?.type === 'judge' ? judge.instruction : '',
+      prompt:
+        modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
+          ? modelStep.instruction
+          : '',
       ...(row.embedId !== undefined ? { embedId: row.embedId } : {}),
       plan: gated.plan,
       planConnections: gated.connections.tools.map((tool) => ({
@@ -1484,18 +1522,25 @@ export const grant = internalMutation({
       run?.status !== 'running' ||
       run.permitHash !== permitHash ||
       run.allowedTools !== undefined ||
-      tools.length > 20
+      tools.length > 64
     )
       return false;
     const live = await liveAutomation(ctx, run);
     if (!live) return false;
-    const stepTools = live.plan.steps
-      .filter((step) => step.type === 'mcp')
-      .map((step) => ({ name: workflowPlanToolName(step.id), mode: step.mode }));
+    const expectedTools: Array<{ name: string; mode: 'read' | 'write' }> = [];
+    for (const step of live.plan.steps) {
+      if (step.type === 'mcp') {
+        expectedTools.push({ name: workflowPlanToolName(step.id), mode: step.mode });
+      } else if (step.type === 'agent') {
+        step.tools.forEach((tool, index) => {
+          expectedTools.push({ name: workflowAgentToolName(step.id, index), mode: tool.mode });
+        });
+      }
+    }
     if (
-      tools.length !== stepTools.length ||
+      tools.length !== expectedTools.length ||
       new Set(tools).size !== tools.length ||
-      stepTools.some(
+      expectedTools.some(
         (step) =>
           !tools.includes(step.name) ||
           modes[step.name] !== (step.mode === 'write' ? 'write' : 'read'),
@@ -1532,10 +1577,25 @@ function expectedArgumentType(source: WorkflowArgumentSource): string {
   return 'string';
 }
 
+function agentToolReference(name: string): { stepId: string; index: number } | null {
+  if (!name.startsWith('agent.')) return null;
+  const parts = name.split('.');
+  if (parts.length !== 3) return null;
+  const [, stepId, rawIndex] = parts;
+  if (!stepId || !rawIndex || !/^(?:0|[1-9][0-9]{0,2})$/.test(rawIndex)) return null;
+  return { stepId, index: Number(rawIndex) };
+}
+
 export const brokerClaim = internalMutation({
   args: {
     ...permitArgs,
-    op: v.union(v.literal('live'), v.literal('judge'), v.literal('model'), v.literal('tool')),
+    op: v.union(
+      v.literal('live'),
+      v.literal('judge'),
+      v.literal('agent'),
+      v.literal('model'),
+      v.literal('tool'),
+    ),
     name: v.optional(v.string()),
     argKeys: v.optional(v.array(v.string())),
     argTypes: v.optional(v.array(v.object({ key: v.string(), type: v.string() }))),
@@ -1550,6 +1610,21 @@ export const brokerClaim = internalMutation({
       mode: v.optional(automationToolAccess),
       oauthToken: v.optional(automationOAuthToken),
       allowedTools: v.array(v.string()),
+      agent: v.optional(
+        v.object({
+          stepId: v.string(),
+          instruction: v.string(),
+          tools: v.array(
+            v.object({
+              name: v.string(),
+              toolName: v.string(),
+              mode: v.union(v.literal('read'), v.literal('write')),
+              connection: automationConnection,
+              oauthToken: v.optional(automationOAuthToken),
+            }),
+          ),
+        }),
+      ),
       frameBindings: v.optional(
         v.array(
           v.object({
@@ -1581,32 +1656,100 @@ export const brokerClaim = internalMutation({
       await ctx.db.patch('sessionAutomationRuns', runId, { modelCalls: run.modelCalls + 1 });
       return { orgId, sessionId: run.sessionId, allowedTools, connection: live.model };
     }
+    if (op === 'agent') {
+      const step = live.plan.steps.find(
+        (entry): entry is WorkflowAgentStep => entry.type === 'agent' && entry.id === name,
+      );
+      if (!step || !live.model || run.modelCalls >= MAX_AUTOMATION_MODEL_CALLS) return null;
+      const tools: Array<{
+        name: string;
+        toolName: string;
+        mode: 'read' | 'write';
+        connection: NonNullable<(typeof live.tools)[number]['connection']>;
+        oauthToken?: NonNullable<typeof run.oauthTokens>[number];
+      }> = [];
+      for (const [index, binding] of step.tools.entries()) {
+        const connection = live.tools.find(
+          (entry) => (entry.connectionId as string) === binding.connectionId,
+        );
+        if (!connection) return null;
+        const oauthToken = run.oauthTokens?.find(
+          (entry) => entry.connectionId === connection.connectionId,
+        );
+        tools.push({
+          name: workflowAgentToolName(step.id, index),
+          toolName: binding.toolName,
+          mode: binding.mode,
+          connection: connection.connection,
+          ...(oauthToken ? { oauthToken } : {}),
+        });
+      }
+      await ctx.db.patch('sessionAutomationRuns', runId, { modelCalls: run.modelCalls + 1 });
+      return {
+        orgId,
+        sessionId: run.sessionId,
+        allowedTools,
+        connection: live.model,
+        agent: { stepId: step.id, instruction: step.instruction, tools },
+      };
+    }
     if (!name || !allowedTools.includes(name) || run.toolCalls >= MAX_AUTOMATION_CALLS) return null;
     const mode =
       run.toolModes && Object.hasOwn(run.toolModes, name) ? run.toolModes[name] : undefined;
     if (!mode) return null;
-    const stepId = name.startsWith('step.') ? name.slice('step.'.length) : '';
-    const step = live.plan.steps.find((entry) => entry.id === stepId);
-    if (!step || step.type !== 'mcp') return null;
-    if ((step.mode === 'write' ? 'write' : 'read') !== mode) return null;
-    if (
-      !Array.isArray(argKeys) ||
-      argKeys.length !== step.arguments.length ||
-      new Set(argKeys).size !== argKeys.length ||
-      !step.arguments.every((binding) => argKeys.includes(binding.name))
-    )
-      return null;
-    if (argTypes) {
-      const types = new Map(argTypes.map((entry) => [entry.key, entry.type]));
+
+    let stepId: string;
+    let actualToolName: string;
+    let connectionId: string;
+    let frameBindings: Array<{
+      name: string;
+      index: number;
+      part: 'base64' | 'sha256';
+    }> = [];
+    const agentRef = agentToolReference(name);
+    if (agentRef) {
+      const step = live.plan.steps.find(
+        (entry): entry is WorkflowAgentStep =>
+          entry.type === 'agent' && entry.id === agentRef.stepId,
+      );
+      const binding = step?.tools[agentRef.index];
+      if (!step || !binding || binding.mode !== mode) return null;
+      if (!Array.isArray(argKeys)) return null;
+      stepId = step.id;
+      actualToolName = binding.toolName;
+      connectionId = binding.connectionId;
+    } else {
+      stepId = name.startsWith('step.') ? name.slice('step.'.length) : '';
+      const step = live.plan.steps.find((entry) => entry.id === stepId);
+      if (!step || step.type !== 'mcp') return null;
+      if ((step.mode === 'write' ? 'write' : 'read') !== mode) return null;
       if (
-        types.size !== step.arguments.length ||
-        !step.arguments.every(
-          (binding) => types.get(binding.name) === expectedArgumentType(binding.source),
-        )
+        !Array.isArray(argKeys) ||
+        argKeys.length !== step.arguments.length ||
+        new Set(argKeys).size !== argKeys.length ||
+        !step.arguments.every((binding) => argKeys.includes(binding.name))
       )
         return null;
+      if (argTypes) {
+        const types = new Map(argTypes.map((entry) => [entry.key, entry.type]));
+        if (
+          types.size !== step.arguments.length ||
+          !step.arguments.every(
+            (binding) => types.get(binding.name) === expectedArgumentType(binding.source),
+          )
+        )
+          return null;
+      }
+      actualToolName = step.toolName;
+      connectionId = step.connectionId;
+      frameBindings = step.arguments.flatMap((binding) =>
+        binding.source.kind === 'session_frame' && binding.source.part !== 'filename'
+          ? [{ name: binding.name, index: binding.source.index, part: binding.source.part }]
+          : [],
+      );
     }
-    const tool = live.tools.find((entry) => (entry.connectionId as string) === step.connectionId);
+
+    const tool = live.tools.find((entry) => (entry.connectionId as string) === connectionId);
     if (!tool) return null;
     if (mode === 'write') {
       const target = mcpTargetFor(tool.connection.providerId, tool.connection.config);
@@ -1624,17 +1767,12 @@ export const brokerClaim = internalMutation({
       pendingStepId: stepId,
       ...(mode === 'write' ? { claimedWriteNodes: [...(run.claimedWriteNodes ?? []), name] } : {}),
     });
-    const frameBindings = step.arguments.flatMap((binding) =>
-      binding.source.kind === 'session_frame' && binding.source.part !== 'filename'
-        ? [{ name: binding.name, index: binding.source.index, part: binding.source.part }]
-        : [],
-    );
     return {
       orgId,
       sessionId: run.sessionId,
       allowedTools,
       connection: tool.connection,
-      name: step.toolName,
+      name: actualToolName,
       mode,
       oauthToken: run.oauthTokens?.find((entry) => entry.connectionId === tool.connectionId),
       ...(frameBindings.length > 0 ? { frameBindings } : {}),

@@ -673,6 +673,10 @@ reachable MCP steps, conditions, judgments, and writes, with these step types:
   earlier read result, or (where the schema accepts it) a selected-frame attachment token;
 - optional model judgments that return a typed boolean decision and a bounded reason, and may pull
   recorded session context or selected screenshots through broker-backed read-only tools;
+- optional bounded agent steps that let the runtime model choose among an exact approved MCP tool
+  list (for example to inspect selected frames and attach the relevant one) for at most 6 model
+  turns and 8 total tool calls, using broker-resolved `$frame:<index>:<part>` placeholders for
+  selected-frame data and returning bounded text for later steps;
 - deterministic conditions on judgment decisions, with separate true/false branches;
 - approved write MCP tool calls, with typed arguments sourced from the recording text, an earlier
   read result, a top-level scalar field from an earlier MCP JSON result, an earlier judgment
@@ -716,21 +720,23 @@ Pausing stops new dispatch and revokes further broker requests.
 Only recordings uploaded from the assigned site (or any site for **All sites**) with the
 disclosure required by the approved plan after activation qualify. Captures retain the
 server-resolved site ID from upload; legacy captures without a site ID do not match targeted
-automations. Any plan with a judge step requires marker version 4; deterministic plans with
-writes require marker version 3; deterministic read-only plans require marker version 2. Failed
-processing, prior uploads, and the legacy relay never trigger runs. The model receives bounded
-captions and narration plus optional read output. A judge may also call the built-in read-only
-`session_context` and `session_frame` tools through the Convex broker to pull bounded sanitized
-recorded browser interaction/page context, narration segments, annotations, frame metadata, and
-selected screenshot images on demand. Selected MCP tools may receive relevant details in their
-arguments. Audio/video, the raw ZIP, and host labels are excluded. Judge decisions/reasons may
-include bounded multiline Markdown (up to 8,000 characters) for content-generation steps. The
-run may make many ordered MCP and judgment calls within the shared budgets above. An uncertain
-write is never retried. Each run also stores a bounded, normalized trace of MCP result text and
-judge decision/reason for the authenticated run detail panel. Credential echoes and control
-characters are stripped, tool arguments, judge prompts/context, and provider bodies are not
-stored, and the trace expires with the recording. Run status and trace expire with the recording,
-not with data stored on third-party sites.
+automations. Any plan with a judge or agent step requires marker version 4; deterministic plans
+with writes require marker version 3; deterministic read-only plans require marker version 2.
+Failed processing, prior uploads, and the legacy relay never trigger runs. The model receives
+bounded captions and narration plus optional read output. A judge or agent may also call the
+built-in read-only `session_context` and `session_frame` tools through the Convex broker to pull
+bounded sanitized recorded browser interaction/page context, narration segments, annotations,
+frame metadata, and selected screenshot images on demand. A bounded agent step may call only the
+exact approved MCP tools in its plan list, with every call validated by the broker, each write
+tool claimed at most once, and selected-frame placeholders resolved server-side. Selected MCP
+tools may receive relevant details in their arguments. Audio/video, the raw ZIP, and host labels
+are excluded. Judge decisions/reasons may include bounded multiline Markdown (up to 8,000
+characters) for content-generation steps. The run may make many ordered MCP, judgment, and agent
+calls within the shared budgets above. An uncertain write is never retried. Each run also stores
+a bounded, normalized trace of MCP result text and judge/agent text for the authenticated run
+detail panel. Credential echoes and control characters are stripped, tool arguments, judge
+prompts/context, and provider bodies are not stored, and the trace expires with the recording.
+Run status and trace expire with the recording, not with data stored on third-party sites.
 
 MCP servers are either added by a workspace admin, which is trusted at workspace level and is not
 reviewed by the deployment operator, or pinned in the optional operator catalog. Generation and

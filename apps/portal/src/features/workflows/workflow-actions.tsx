@@ -120,7 +120,7 @@ export function WorkflowActions({
       {generated ? (
         <p className="text-xs text-muted-foreground">
           {judgeIncluded
-            ? 'This plan includes tool-free runtime judgment steps.'
+            ? 'This plan includes runtime model steps (judgment or bounded agent actions).'
             : 'This plan is deterministic and makes no runtime model call.'}
         </p>
       ) : null}

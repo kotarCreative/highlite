@@ -22,6 +22,7 @@ import {
   readBoundedText,
 } from './protocol';
 import type {
+  AgentResult,
   BrokerProps,
   ExecutorEnv,
   JudgeResult,
@@ -33,6 +34,7 @@ import type {
 type BrokerEnvelope =
   | { op: 'model'; input: Record<string, unknown> }
   | { op: 'judge'; input: Record<string, unknown> }
+  | { op: 'agent'; input: Record<string, unknown> }
   | { op: 'tool'; name: string; args: Record<string, unknown> }
   | { op: 'live' };
 
@@ -148,6 +150,35 @@ export async function judgeFromBroker(
   )
     return { ok: false };
   return { ok: true, decision: { decision: decision.decision, reason: decision.reason } };
+}
+
+export async function agentFromBroker(
+  env: Pick<ExecutorEnv, 'HIGHLITE_AUTOMATION_EXECUTOR_KEY' | 'HIGHLITE_AUTOMATION_BROKER_URL'>,
+  props: BrokerProps,
+  input: { stepId?: string; text: string; context: string },
+): Promise<AgentResult> {
+  const response = await brokerPost(
+    env,
+    props,
+    { op: 'agent', input },
+    LIMITS.brokerModelResponseBytes,
+  );
+  if (!response.ok) return { ok: false, uncertain: false };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(response.text) as unknown;
+  } catch {
+    return { ok: false, uncertain: false };
+  }
+  if (!isPlainRecord(parsed)) return { ok: false, uncertain: false };
+  if (parsed.ok === true) {
+    if (typeof parsed.text !== 'string' || parsed.text.length > 8_000) {
+      return { ok: false, uncertain: false };
+    }
+    return { ok: true, text: parsed.text };
+  }
+  if (parsed.ok === false) return { ok: false, uncertain: parsed.uncertain !== false };
+  return { ok: false, uncertain: false };
 }
 
 function parseToolResult(value: unknown): ToolResult | null {

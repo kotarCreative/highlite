@@ -37,10 +37,12 @@ export const WORKFLOW_PLAN_LIMITS = {
   /** Shared per-run broker calls (MCP + judgment). */
   calls: 20,
   judgments: 8,
+  agents: 4,
   writes: 10,
   /** Shared serialized-plan payload budget for dispatch and grants. */
   planBytes: 200_000,
   argumentBindings: 8,
+  agentTools: 8,
   instructionChars: 2_000,
   literalChars: 2_000,
   /** Bounded stop reason text. */
@@ -81,6 +83,11 @@ export function workflowFrameSentinel(index: number, part: 'base64' | 'sha256'):
   return `__highlite_frame_v1__:${index}:${part}`;
 }
 
+/** Logical broker name for one tool granted to an agent step. */
+export function workflowAgentToolName(stepId: string, index: number): string {
+  return `agent.${stepId}.${index}`;
+}
+
 export type WorkflowArgumentBinding = {
   name: string;
   source: WorkflowArgumentSource;
@@ -93,6 +100,24 @@ export type WorkflowMcpStep = {
   toolName: string;
   mode: 'read' | 'write';
   arguments: WorkflowArgumentBinding[];
+  next: string;
+};
+
+export type WorkflowAgentTool = {
+  connectionId: string;
+  toolName: string;
+  mode: 'read' | 'write';
+};
+
+export type WorkflowAgentStep = {
+  id: string;
+  type: 'agent';
+  connectionId: string;
+  instruction: string;
+  /** Earlier read step whose bounded text is included as context, or null. */
+  contextStepId: string | null;
+  /** Exact tools the runtime model may choose from within this step. */
+  tools: WorkflowAgentTool[];
   next: string;
 };
 
@@ -127,6 +152,7 @@ export type WorkflowStopStep = {
 export type WorkflowStep =
   | WorkflowMcpStep
   | WorkflowJudgeStep
+  | WorkflowAgentStep
   | WorkflowConditionStep
   | WorkflowStopStep;
 
@@ -382,6 +408,91 @@ function readJudgeStep(
   };
 }
 
+function readAgentTools(
+  value: unknown,
+): { ok: true; value: WorkflowAgentTool[] } | { ok: false; message: string } {
+  if (!Array.isArray(value) || value.length === 0) {
+    return fail('An agent step needs at least one approved tool.');
+  }
+  if (value.length > WORKFLOW_PLAN_LIMITS.agentTools) {
+    return fail(`An agent step may use at most ${WORKFLOW_PLAN_LIMITS.agentTools} tools.`);
+  }
+  const tools: WorkflowAgentTool[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (!isRecord(raw) || !hasOnlyKeys(raw, ['connectionId', 'toolName', 'mode'])) {
+      return fail('Each agent tool must name a connection, tool, and mode.');
+    }
+    if (typeof raw.connectionId !== 'string' || !CONNECTION_ID_PATTERN.test(raw.connectionId)) {
+      return fail('An agent tool needs a valid connection.');
+    }
+    if (
+      typeof raw.toolName !== 'string' ||
+      raw.toolName.length > WORKFLOW_PLAN_LIMITS.toolNameChars ||
+      !TOOL_NAME_PATTERN.test(raw.toolName)
+    ) {
+      return fail('An agent tool needs a valid tool name.');
+    }
+    if (raw.mode !== 'read' && raw.mode !== 'write') {
+      return fail('An agent tool must be a read or write tool.');
+    }
+    const key = `${raw.connectionId}\u0000${raw.toolName}\u0000${raw.mode}`;
+    if (seen.has(key)) return fail('Agent tools must be unique.');
+    seen.add(key);
+    tools.push({ connectionId: raw.connectionId, toolName: raw.toolName, mode: raw.mode });
+  }
+  return { ok: true, value: tools };
+}
+
+function readAgentStep(
+  value: Record<string, unknown>,
+): { ok: true; value: WorkflowAgentStep } | { ok: false; message: string } {
+  if (
+    !hasOnlyKeys(value, [
+      'id',
+      'type',
+      'connectionId',
+      'instruction',
+      'contextStepId',
+      'tools',
+      'next',
+    ])
+  ) {
+    return fail('An agent step has an unsupported field.');
+  }
+  if (typeof value.connectionId !== 'string' || !CONNECTION_ID_PATTERN.test(value.connectionId)) {
+    return fail('An agent step needs a valid model connection.');
+  }
+  const instruction = readBoundedText(value.instruction, {
+    label: 'the agent instruction',
+    max: WORKFLOW_PLAN_LIMITS.instructionChars,
+    allowLineBreaks: true,
+  });
+  if (!instruction.ok) return instruction;
+  if (value.contextStepId !== null) {
+    if (typeof value.contextStepId !== 'string' || !STEP_ID_PATTERN.test(value.contextStepId)) {
+      return fail('An agent step needs a valid context step or null.');
+    }
+  }
+  const tools = readAgentTools(value.tools);
+  if (!tools.ok) return tools;
+  if (typeof value.next !== 'string' || !STEP_ID_PATTERN.test(value.next)) {
+    return fail('An agent step needs a valid next step.');
+  }
+  return {
+    ok: true,
+    value: {
+      id: value.id as string,
+      type: 'agent',
+      connectionId: value.connectionId,
+      instruction: instruction.value,
+      contextStepId: value.contextStepId as string | null,
+      tools: tools.value,
+      next: value.next,
+    },
+  };
+}
+
 function readConditionStep(
   value: Record<string, unknown>,
 ): { ok: true; value: WorkflowConditionStep } | { ok: false; message: string } {
@@ -448,6 +559,7 @@ function readStep(
   }
   if (value.type === 'mcp') return readMcpStep(value);
   if (value.type === 'judge') return readJudgeStep(value);
+  if (value.type === 'agent') return readAgentStep(value);
   if (value.type === 'condition') return readConditionStep(value);
   if (value.type === 'stop') return readStopStep(value);
   return fail('Unsupported workflow step type.');
@@ -496,18 +608,31 @@ export function validateWorkflowPlan(value: unknown): WorkflowPlanValidation {
     );
   }
   const mcpSteps = steps.filter((step): step is WorkflowMcpStep => step.type === 'mcp');
-  if (mcpSteps.length === 0) return fail('A workflow plan needs at least one MCP step.');
+  if (mcpSteps.length === 0 && !steps.some((step) => step.type === 'agent')) {
+    return fail('A workflow plan needs at least one MCP or agent step.');
+  }
   if (!steps.some((step) => step.type === 'stop')) {
     return fail('A workflow plan needs at least one stop step.');
   }
 
   const nextIds: string[][] = steps.map((step) =>
-    step.type === 'mcp' || step.type === 'judge'
+    step.type === 'mcp' || step.type === 'judge' || step.type === 'agent'
       ? [step.next]
       : step.type === 'condition'
         ? [step.trueNext, step.falseNext]
         : [],
   );
+
+  const modelSteps = steps.filter(
+    (step): step is WorkflowJudgeStep | WorkflowAgentStep =>
+      step.type === 'judge' || step.type === 'agent',
+  );
+  if (
+    modelSteps.length > 1 &&
+    modelSteps.some((step) => step.connectionId !== modelSteps[0]!.connectionId)
+  ) {
+    return fail('All runtime model steps must use the same model connection.');
+  }
   const predecessors = new Map<string, string[]>();
   for (const step of steps) predecessors.set(step.id, []);
 
@@ -527,7 +652,7 @@ export function validateWorkflowPlan(value: unknown): WorkflowPlanValidation {
         return fail('A condition must reference a judgment step.');
       }
     }
-    if (step.type === 'judge' && step.contextStepId !== null) {
+    if ((step.type === 'judge' || step.type === 'agent') && step.contextStepId !== null) {
       const contextIndex = indexById.get(step.contextStepId);
       if (
         contextIndex === undefined ||
@@ -535,7 +660,7 @@ export function validateWorkflowPlan(value: unknown): WorkflowPlanValidation {
         steps[contextIndex]?.type !== 'mcp' ||
         (steps[contextIndex] as WorkflowMcpStep).mode !== 'read'
       ) {
-        return fail('A judgment context must reference an earlier read step.');
+        return fail('A model step context must reference an earlier read step.');
       }
     }
   }
@@ -599,19 +724,22 @@ export function validateWorkflowPlan(value: unknown): WorkflowPlanValidation {
         }
         if (
           binding.source.kind === 'result_text' &&
-          (steps[sourceIndex]?.type !== 'mcp' ||
-            (steps[sourceIndex] as WorkflowMcpStep).mode !== 'read')
+          !(
+            (steps[sourceIndex]?.type === 'mcp' &&
+              (steps[sourceIndex] as WorkflowMcpStep).mode === 'read') ||
+            steps[sourceIndex]?.type === 'agent'
+          )
         ) {
-          return fail('A result-text source must reference an earlier read step.');
+          return fail('A result-text source must reference an earlier read or agent step.');
         }
         if (binding.source.kind === 'result_field' && steps[sourceIndex]?.type !== 'mcp') {
           return fail('A result-field source must reference an earlier MCP step.');
         }
       }
     }
-    if (step.type === 'judge' && step.contextStepId !== null) {
+    if ((step.type === 'judge' || step.type === 'agent') && step.contextStepId !== null) {
       if (!guaranteed(step.contextStepId, step.id)) {
-        return fail('A judgment context must be guaranteed on every path to the judgment.');
+        return fail('A model context must be guaranteed on every path to the step.');
       }
     }
     if (step.type === 'condition' && !guaranteed(step.sourceStepId, step.id)) {
@@ -620,8 +748,12 @@ export function validateWorkflowPlan(value: unknown): WorkflowPlanValidation {
   }
 
   const judgments = steps.filter((step) => step.type === 'judge').length;
-  const writes = mcpSteps.filter((step) => step.mode === 'write').length;
-  const calls = mcpSteps.length + judgments;
+  const agents = steps.filter((step) => step.type === 'agent').length;
+  const agentWrites = steps
+    .filter((step): step is WorkflowAgentStep => step.type === 'agent')
+    .reduce((total, step) => total + step.tools.filter((tool) => tool.mode === 'write').length, 0);
+  const writes = mcpSteps.filter((step) => step.mode === 'write').length + agentWrites;
+  const calls = mcpSteps.length + judgments + agents;
   if (calls > WORKFLOW_PLAN_LIMITS.calls) {
     return fail(
       `This workflow needs ${calls} broker calls; the shared per-run budget is ${WORKFLOW_PLAN_LIMITS.calls}. Split it into smaller workflows.`,
@@ -630,6 +762,11 @@ export function validateWorkflowPlan(value: unknown): WorkflowPlanValidation {
   if (judgments > WORKFLOW_PLAN_LIMITS.judgments) {
     return fail(
       `This workflow has ${judgments} judgments; the shared per-run budget is ${WORKFLOW_PLAN_LIMITS.judgments}.`,
+    );
+  }
+  if (agents > WORKFLOW_PLAN_LIMITS.agents) {
+    return fail(
+      `This workflow has ${agents} agent steps; the shared per-run budget is ${WORKFLOW_PLAN_LIMITS.agents}.`,
     );
   }
   if (writes > WORKFLOW_PLAN_LIMITS.writes) {
@@ -827,6 +964,21 @@ function canonicalStep(step: WorkflowStep): unknown {
       connectionId: step.connectionId,
       instruction: step.instruction,
       contextStepId: step.contextStepId,
+      next: step.next,
+    };
+  }
+  if (step.type === 'agent') {
+    return {
+      id: step.id,
+      type: step.type,
+      connectionId: step.connectionId,
+      instruction: step.instruction,
+      contextStepId: step.contextStepId,
+      tools: step.tools.map((tool) => ({
+        connectionId: tool.connectionId,
+        toolName: tool.toolName,
+        mode: tool.mode,
+      })),
       next: step.next,
     };
   }
@@ -1033,6 +1185,15 @@ export function compileWorkflowPlanSource(plan: WorkflowPlan): string {
       );
       lines.push(`    current = ${JSON.stringify(step.next)};`);
       lines.push(`    handled = true;`);
+    } else if (step.type === 'agent') {
+      lines.push(
+        `    const agent${index} = await tools.agent.run({ step: ${JSON.stringify(step.id)}, text: text.slice(0, ${WORKFLOW_PLAN_LIMITS.inputChars}), context: ${contextExpression(step.contextStepId)} });`,
+      );
+      lines.push(
+        `    results[${JSON.stringify(step.id)}] = { text: String(agent${index}.text || "").slice(0, ${WORKFLOW_PLAN_LIMITS.judgeReasonChars}) };`,
+      );
+      lines.push(`    current = ${JSON.stringify(step.next)};`);
+      lines.push(`    handled = true;`);
     } else if (step.type === 'judge') {
       lines.push(
         `    const raw${index} = await tools.agent.judge({ step: ${JSON.stringify(step.id)}, text: text.slice(0, ${WORKFLOW_PLAN_LIMITS.inputChars}), context: ${contextExpression(step.contextStepId)} });`,
@@ -1089,11 +1250,13 @@ export function workflowPlanFlow(
         ? `${step.mode === 'read' ? 'Read' : 'Write'} ${step.toolName}`
         : step.type === 'judge'
           ? 'Tool-free model judgment'
-          : step.type === 'condition'
-            ? `Continue if decision is ${step.equals ? 'true' : 'false'}`
-            : step.outcome === 'completed'
-              ? 'Stop · completed'
-              : 'Stop · skipped',
+          : step.type === 'agent'
+            ? 'Bounded agent action'
+            : step.type === 'condition'
+              ? `Continue if decision is ${step.equals ? 'true' : 'false'}`
+              : step.outcome === 'completed'
+                ? 'Stop · completed'
+                : 'Stop · skipped',
     ]),
   );
   return plan.steps.map((step) => {
@@ -1117,6 +1280,17 @@ export function workflowPlanFlow(
         type: step.type,
         title: 'Tool-free model judgment',
         detail: `${label(step.connectionId)}. ${step.instruction}`,
+      };
+    }
+    if (step.type === 'agent') {
+      const tools = step.tools
+        .map((tool) => `${tool.mode} ${label(tool.connectionId)} · ${tool.toolName}`)
+        .join(', ');
+      return {
+        id: step.id,
+        type: step.type,
+        title: 'Bounded agent action',
+        detail: `${label(step.connectionId)}. ${step.instruction} Tools: ${tools}.`,
       };
     }
     if (step.type === 'condition') {

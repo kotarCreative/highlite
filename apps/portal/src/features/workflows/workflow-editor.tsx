@@ -139,7 +139,9 @@ export function AutomationEditor({
       ? {
           plan: initial.draft.plan,
           steps: initial.planPreview?.steps ?? [],
-          judgeIncluded: initial.draft.plan.steps.some((entry) => entry.type === 'judge'),
+          judgeIncluded: initial.draft.plan.steps.some(
+            (entry) => entry.type === 'judge' || entry.type === 'agent',
+          ),
         }
       : null,
   );
@@ -186,8 +188,11 @@ export function AutomationEditor({
   };
   const currentValid = canContinue(step, context);
   const savedPatchPlan = patchBase ?? (generatedFromSaved ? generated : null);
-  const savedJudge = savedPatchPlan?.plan.steps.find((entry) => entry.type === 'judge');
-  const patchKeepsRuntimeModel = !savedJudge || savedJudge.connectionId === builder.judgeModelId;
+  const savedModelStep = savedPatchPlan?.plan.steps.find(
+    (entry) => entry.type === 'judge' || entry.type === 'agent',
+  );
+  const patchKeepsRuntimeModel =
+    !savedModelStep || savedModelStep.connectionId === builder.judgeModelId;
   const canPatch =
     savedRevision > 0 &&
     savedPatchPlan !== null &&

@@ -175,7 +175,9 @@ export function parseCodeModeRunInput(value: unknown): WorkflowPlanRunInput | nu
     if (step.mode === 'read' ? tool.readOnly !== true : tool.readOnly !== false) return null;
   }
 
-  const judgeCount = parsedPlan.steps.filter((step) => step.type === 'judge').length;
+  const modelStepCount = parsedPlan.steps.filter(
+    (step) => step.type === 'judge' || step.type === 'agent',
+  ).length;
   return {
     mode: 'plan',
     runId,
@@ -185,7 +187,7 @@ export function parseCodeModeRunInput(value: unknown): WorkflowPlanRunInput | nu
     input,
     plan: parsedPlan,
     grant: parsedGrant,
-    maxToolCalls: Math.min(CODEMODE_LIMITS.toolCalls, mcpSteps.length + judgeCount),
+    maxToolCalls: Math.min(CODEMODE_LIMITS.toolCalls, mcpSteps.length + modelStepCount),
   };
 }
 
@@ -291,7 +293,13 @@ export function parseCodeModeOutcome(value: unknown): CodeModeSandboxOutcome | n
   if (stepId !== undefined && (typeof stepId !== 'string' || !STEP_ID_PATTERN.test(stepId))) {
     return null;
   }
-  if (operation !== undefined && operation !== 'tool' && operation !== 'judge') return null;
+  if (
+    operation !== undefined &&
+    operation !== 'tool' &&
+    operation !== 'judge' &&
+    operation !== 'agent'
+  )
+    return null;
   if (ok === true) {
     if (
       status !== undefined &&

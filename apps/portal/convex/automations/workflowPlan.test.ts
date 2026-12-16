@@ -216,6 +216,84 @@ describe('generic workflow plan', () => {
     ).toBe(false);
   });
 
+  it('supports a hybrid deterministic and bounded agent plan', () => {
+    const plan = {
+      version: 1 as const,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'agent' as const,
+          connectionId: 'model_connection',
+          instruction: 'Inspect the selected frames and attach the most relevant one to the issue.',
+          contextStepId: null,
+          tools: [
+            {
+              connectionId: 'write_connection',
+              toolName: 'save_issue',
+              mode: 'write' as const,
+            },
+            {
+              connectionId: 'read_connection',
+              toolName: 'search_records',
+              mode: 'read' as const,
+            },
+          ],
+          next: 's1',
+        },
+        {
+          id: 's1',
+          type: 'mcp' as const,
+          connectionId: 'write_connection',
+          toolName: 'create_record',
+          mode: 'write' as const,
+          arguments: [
+            { name: 'title', source: { kind: 'input' as const } },
+            { name: 'body', source: { kind: 'result_text' as const, stepId: 's0' } },
+          ],
+          next: 's2',
+        },
+        { id: 's2', type: 'stop' as const, outcome: 'completed' as const, reason: 'Done.' },
+      ],
+    };
+    const validated = validateWorkflowPlan(plan);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validateWorkflowPlan(validated.value)).toEqual(validated);
+    const source = compileWorkflowPlanSource(validated.value);
+    expect(source).toContain('tools.agent.run');
+    expect(source).toContain('step: "s0"');
+    expect(source).toContain('tools.step["s1"]');
+    expect(source).toContain('results["s0"]');
+    const flow = workflowPlanFlow(validated.value);
+    expect(flow[0]).toMatchObject({ type: 'agent', title: 'Bounded agent action' });
+    expect(flow[0]?.detail).toContain('write write_connection · save_issue');
+
+    expect(
+      validateWorkflowPlan({
+        ...plan,
+        steps: plan.steps.map((step) => (step.id === 's0' ? { ...step, tools: [] } : step)),
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateWorkflowPlan({
+        ...plan,
+        steps: plan.steps.map((step) =>
+          step.id === 's0'
+            ? {
+                ...step,
+                tools: Array.from({ length: 9 }, (_, index) => ({
+                  connectionId: 'write_connection',
+                  toolName: `tool_${index}`,
+                  mode: 'read' as const,
+                })),
+              }
+            : step,
+        ),
+      }).ok,
+    ).toBe(false);
+  });
+
   it('rejects malformed, backward, duplicate, or extra plans', () => {
     const plan = build();
     expect(validateWorkflowPlan({ ...plan, version: 2 }).ok).toBe(false);

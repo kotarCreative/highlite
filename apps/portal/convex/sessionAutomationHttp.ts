@@ -9,10 +9,23 @@ import {
   automationObject,
 } from './automations/automationExecutor';
 import { automationSecrets } from './automations/automationSecrets';
+import { runAgentStep } from './automations/agentRunner';
+import type { AgentToolDefinition, AgentToolResult } from './automations/agentRunner';
 import { JUDGE_REASON_MAX, runJudgeWithContext } from './automations/judgeRunner';
-import { bytesToBase64 } from './automations/judgeSessionContext';
-import { readWorkflowSessionFrame } from './automations/workflowRecording';
+import {
+  JUDGE_SESSION_TOOLS,
+  bytesToBase64,
+  formatJudgeSessionContextTool,
+  judgeSessionFrameText,
+  parseJudgeSessionToolCall,
+} from './automations/judgeSessionContext';
+import { runtimeToolInputSchema } from './automations/toolInputSchema';
+import {
+  readWorkflowSessionContext,
+  readWorkflowSessionFrame,
+} from './automations/workflowRecording';
 import { workflowFrameSentinel } from './automations/workflowPlan';
+import type { SessionContext } from './captures/sessionContextContract';
 import type { AutomationRunTraceEntry } from './automations/runTrace';
 import { mcpPlanMode } from './integrations/mcp';
 import { withMcpConnection } from './integrations/mcpConnection';
@@ -196,7 +209,82 @@ function modelPayload(
 const JUDGE_INSTRUCTION_MAX = 2_000;
 const JUDGE_TEXT_MAX = 12_000;
 const JUDGE_CONTEXT_MAX = 8_000;
+const AGENT_MAX_FRAME_TOKENS = 4;
+const AGENT_FRAME_TOKEN_PATTERN = /^\$frame:([1-9][0-9]?):(base64|sha256|filename)$/;
 const TRACE_STEP_ID_PATTERN = /^[a-z][a-z0-9]{0,31}$/;
+
+async function resolveAgentFrameArguments(
+  value: unknown,
+  orgId: string,
+  sessionId: string,
+  state: { count: number; frames: Map<number, Uint8Array | null> },
+  depth = 0,
+): Promise<unknown | null> {
+  if (depth > 6) return null;
+  if (typeof value === 'string') {
+    if (!value.includes('$frame:')) return value;
+    async function resolvePart(match: RegExpExecArray): Promise<string | null> {
+      const index = Number(match[1]);
+      const part = match[2] as 'base64' | 'sha256' | 'filename';
+      if (index < 1 || index > 24) return null;
+      state.count += 1;
+      if (state.count > AGENT_MAX_FRAME_TOKENS) return null;
+      let bytes = state.frames.get(index);
+      if (bytes === undefined) {
+        bytes = await readWorkflowSessionFrame(orgId, sessionId, index, (url, init) =>
+          fetch(url, init),
+        );
+        state.frames.set(index, bytes);
+      }
+      if (!bytes) return null;
+      if (part === 'filename') return `frame-${index < 10 ? `0${index}` : index}.png`;
+      return part === 'base64' ? bytesToBase64(bytes) : await sha256Hex(bytes);
+    }
+    const exact = /^\$frame:([1-9][0-9]?):(base64|sha256|filename)$/.exec(value);
+    if (exact) return await resolvePart(exact);
+    if (AGENT_FRAME_TOKEN_PATTERN.test(value)) return null;
+    const tokenPattern = /\$frame:([1-9][0-9]?):(base64|sha256|filename)/g;
+    let result = '';
+    let cursor = 0;
+    for (let match = tokenPattern.exec(value); match; match = tokenPattern.exec(value)) {
+      result += value.slice(cursor, match.index);
+      const part = await resolvePart(match);
+      if (part === null) return null;
+      result += part;
+      cursor = match.index + match[0].length;
+    }
+    const tail = value.slice(cursor);
+    if (tail.includes('$frame:') || (result === '' && value !== '')) return null;
+    return result + tail;
+  }
+  if (Array.isArray(value)) {
+    const entries: unknown[] = [];
+    for (const entry of value) {
+      const resolved = await resolveAgentFrameArguments(entry, orgId, sessionId, state, depth + 1);
+      if (resolved === null) return null;
+      entries.push(resolved);
+    }
+    return entries;
+  }
+  const record = automationObject(value);
+  if (!record) return value;
+  const entries: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record)) {
+    if (
+      key.length === 0 ||
+      key.length > 64 ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype'
+    ) {
+      return null;
+    }
+    const resolved = await resolveAgentFrameArguments(entry, orgId, sessionId, state, depth + 1);
+    if (resolved === null) return null;
+    entries[key] = resolved;
+  }
+  return entries;
+}
 
 export const automationBroker = httpAction(async (ctx, request) => {
   const config = automationExecutorConfig();
@@ -212,7 +300,11 @@ export const automationBroker = httpAction(async (ctx, request) => {
     !/^[a-z0-9]{20,96}$/i.test(input.runId) ||
     typeof input.permit !== 'string' ||
     !/^[a-f0-9-]{36}$/.test(input.permit) ||
-    (input.op !== 'live' && input.op !== 'judge' && input.op !== 'model' && input.op !== 'tool')
+    (input.op !== 'live' &&
+      input.op !== 'judge' &&
+      input.op !== 'agent' &&
+      input.op !== 'model' &&
+      input.op !== 'tool')
   )
     return json({ error: 'invalid' }, 400);
   const name =
@@ -227,6 +319,14 @@ export const automationBroker = httpAction(async (ctx, request) => {
     (!name || !args || new TextEncoder().encode(JSON.stringify(args)).length > 32_000)
   )
     return json({ ok: false, uncertain: false }, 400);
+  const agentInput = input.op === 'agent' ? automationObject(input.input) : null;
+  const agentStepId =
+    agentInput &&
+    typeof agentInput.stepId === 'string' &&
+    TRACE_STEP_ID_PATTERN.test(agentInput.stepId)
+      ? agentInput.stepId
+      : undefined;
+  const brokerClaimName = input.op === 'agent' ? agentStepId : name;
   const claimArgs = {
     runId: input.runId as Id<'sessionAutomationRuns'>,
     permitHash: await automationDigest(input.permit),
@@ -253,7 +353,7 @@ export const automationBroker = httpAction(async (ctx, request) => {
     const claim = await ctx.runMutation(internal.sessionAutomation.brokerClaim, {
       ...claimArgs,
       op: input.op,
-      ...(name ? { name } : {}),
+      ...(brokerClaimName ? { name: brokerClaimName } : {}),
       ...(argKeys.length > 0 ? { argKeys, argTypes } : {}),
     });
     if (input.op === 'live') return json({ ok: claim !== null });
@@ -326,6 +426,326 @@ export const automationBroker = httpAction(async (ctx, request) => {
         });
       }
       return json({ ok: true, decision });
+    }
+    if (input.op === 'agent') {
+      const body = automationObject(input.input);
+      if (
+        !body ||
+        typeof body.stepId !== 'string' ||
+        !TRACE_STEP_ID_PATTERN.test(body.stepId) ||
+        typeof body.text !== 'string' ||
+        body.text.length > JUDGE_TEXT_MAX ||
+        typeof body.context !== 'string' ||
+        body.context.length > JUDGE_CONTEXT_MAX
+      )
+        return json({ error: 'invalid' }, 400);
+      const stepId = body.stepId;
+      if (!claim.agent || !claim.connection) return json({ error: 'invalid' }, 400);
+      const agentConfig = claim.agent;
+      const initialConnection = claim.connection;
+      const orgId = claim.orgId;
+      const sessionId = claim.sessionId;
+
+      const toolByProviderName = new Map<
+        string,
+        { index: number; binding: (typeof agentConfig.tools)[number] }
+      >();
+      const toolDefinitions: AgentToolDefinition[] = JUDGE_SESSION_TOOLS.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema as unknown as Record<string, unknown>,
+      }));
+      const toolDiscovery = new Map<
+        number,
+        { description: string; inputSchema: Record<string, unknown> }
+      >();
+      try {
+        const unique = new Map<
+          string,
+          {
+            connection: typeof initialConnection;
+            oauthToken?: (typeof agentConfig.tools)[number]['oauthToken'];
+            bindings: Array<{ index: number; toolName: string; mode: 'read' | 'write' }>;
+          }
+        >();
+        agentConfig.tools.forEach((binding, index) => {
+          const existing = unique.get(binding.connection.id as string) ?? {
+            connection: binding.connection,
+            ...(binding.oauthToken ? { oauthToken: binding.oauthToken } : {}),
+            bindings: [],
+          };
+          existing.bindings.push({ index, toolName: binding.toolName, mode: binding.mode });
+          unique.set(binding.connection.id as string, existing);
+        });
+        for (const entry of unique.values()) {
+          const opened = await withMcpConnection(
+            {
+              connection: entry.connection,
+              orgId,
+              fetch,
+              credentials: {
+                kind: 'run',
+                stored: entry.oauthToken,
+                store: async (token) => {
+                  await ctx.runMutation(internal.sessionAutomation.storeOAuthToken, {
+                    ...claimArgs,
+                    token,
+                  });
+                },
+              },
+            },
+            async (mcp) => {
+              for (const binding of entry.bindings) {
+                const tool = mcp.tools.find((candidate) => candidate.name === binding.toolName);
+                if (!tool || mcpPlanMode(tool.mode) !== binding.mode) return null;
+                const schema = runtimeToolInputSchema(tool.inputSchema);
+                if (!schema) return null;
+                toolDiscovery.set(binding.index, {
+                  description: tool.description.slice(0, 500),
+                  inputSchema: schema.schema,
+                });
+              }
+              return 'ok' as const;
+            },
+          );
+          if (!opened.ok || opened.value !== 'ok') throw new Error('agent tool discovery failed');
+        }
+      } catch {
+        await recordTrace({ kind: 'agent', stepId, status: 'failed' });
+        return json({ ok: false, uncertain: false });
+      }
+      agentConfig.tools.forEach((binding, index) => {
+        const found = toolDiscovery.get(index);
+        if (!found) return;
+        const providerName = `agent_tool_${index + 1}`;
+        toolByProviderName.set(providerName, { index, binding });
+        toolDefinitions.push({
+          name: providerName,
+          description: `${binding.mode === 'write' ? 'Write' : 'Read'} tool ${binding.toolName}: ${found.description}`,
+          inputSchema: found.inputSchema,
+        });
+      });
+      if (toolByProviderName.size !== agentConfig.tools.length) {
+        await recordTrace({ kind: 'agent', stepId, status: 'failed' });
+        return json({ ok: false, uncertain: false });
+      }
+
+      let modelSecret: { apiKey: string; model: string } | null = null;
+      let modelTurnClaimed = false;
+      const claimModelTurn = async (): Promise<{ apiKey: string; model: string } | null> => {
+        let currentConnection = initialConnection;
+        if (modelTurnClaimed) {
+          const next = await ctx.runMutation(internal.sessionAutomation.brokerClaim, {
+            ...claimArgs,
+            op: 'agent',
+            name: stepId,
+          });
+          if (!next?.connection) return null;
+          currentConnection = next.connection;
+        } else {
+          modelTurnClaimed = true;
+        }
+        if (!modelSecret) {
+          const secrets = await automationSecrets(
+            {
+              id: currentConnection.id,
+              providerId: currentConnection.providerId,
+              config: currentConnection.config,
+              secret: currentConnection.secret,
+            },
+            orgId,
+          );
+          if (!secrets?.apiKey) return null;
+          const provider = currentConnection.providerId;
+          const configured = currentConnection.config.defaultModel?.trim();
+          modelSecret = {
+            apiKey: secrets.apiKey,
+            model: configured || (provider === 'openai' ? 'gpt-4.1-mini' : 'claude-sonnet-4-5'),
+          };
+        }
+        return modelSecret;
+      };
+
+      const contextState: {
+        loaded: boolean;
+        context: SessionContext | null;
+        frames: Map<number, Uint8Array | null>;
+      } = {
+        loaded: false,
+        context: null,
+        frames: new Map(),
+      };
+      const callTool = async (
+        name: string,
+        args: Record<string, unknown>,
+      ): Promise<AgentToolResult> => {
+        const sessionCall = parseJudgeSessionToolCall(name, args);
+        if (sessionCall) {
+          if (!contextState.loaded) {
+            contextState.loaded = true;
+            contextState.context = await readWorkflowSessionContext(orgId, sessionId, (url, init) =>
+              fetch(url, init),
+            );
+          }
+          if (sessionCall.name === 'session_context') {
+            if (!contextState.context) {
+              return {
+                ok: true,
+                text: JSON.stringify({
+                  available: false,
+                  error: 'Recorded session context is unavailable for this recording.',
+                }),
+              };
+            }
+            return {
+              ok: true,
+              text: formatJudgeSessionContextTool(contextState.context, sessionCall.args),
+            };
+          }
+          const frame = contextState.context?.frames.find(
+            (candidate) => candidate.index === sessionCall.args.index,
+          );
+          let bytes = contextState.frames.get(sessionCall.args.index);
+          if (bytes === undefined) {
+            bytes = await readWorkflowSessionFrame(
+              orgId,
+              sessionId,
+              sessionCall.args.index,
+              (url, init) => fetch(url, init),
+            );
+            contextState.frames.set(sessionCall.args.index, bytes);
+          }
+          if (!bytes) {
+            return {
+              ok: true,
+              text: judgeSessionFrameText(sessionCall.args.index, frame, false),
+            };
+          }
+          return {
+            ok: true,
+            text: judgeSessionFrameText(sessionCall.args.index, frame, true),
+            image: { mediaType: 'image/png', base64: bytesToBase64(bytes) },
+          };
+        }
+        const found = toolByProviderName.get(name);
+        if (!found) return { ok: false, uncertain: false };
+        const frameState = { count: 0, frames: new Map<number, Uint8Array | null>() };
+        const resolvedArgs = await resolveAgentFrameArguments(args, orgId, sessionId, frameState);
+        if (!resolvedArgs || !automationObject(resolvedArgs)) {
+          return { ok: false, uncertain: false };
+        }
+        const resolved = automationObject(resolvedArgs)!;
+        const argKeys = Object.keys(resolved).sort();
+        const argTypes = argKeys.map((key) => ({
+          key,
+          type: Array.isArray(resolved[key])
+            ? 'array'
+            : typeof resolved[key] === 'object' && resolved[key] !== null
+              ? 'object'
+              : typeof resolved[key],
+        }));
+        const toolClaim = await ctx.runMutation(internal.sessionAutomation.brokerClaim, {
+          ...claimArgs,
+          op: 'tool',
+          name: found.binding.name,
+          argKeys,
+          argTypes,
+        });
+        const toolConnection =
+          toolClaim && 'connection' in toolClaim ? toolClaim.connection : undefined;
+        const toolName = toolClaim && 'name' in toolClaim ? toolClaim.name : undefined;
+        const toolMode = toolClaim && 'mode' in toolClaim ? toolClaim.mode : undefined;
+        const toolOAuthToken =
+          toolClaim && 'oauthToken' in toolClaim ? toolClaim.oauthToken : undefined;
+        if (!toolConnection || !toolName || !toolMode) {
+          return { ok: false, uncertain: false };
+        }
+        let result: { ok: true; text: string } | { ok: false; uncertain: boolean } = {
+          ok: false,
+          uncertain: false,
+        };
+        try {
+          const opened = await withMcpConnection(
+            {
+              connection: toolConnection,
+              orgId,
+              fetch,
+              credentials: {
+                kind: 'run',
+                stored: toolOAuthToken,
+                store: async (token) => {
+                  await ctx.runMutation(internal.sessionAutomation.storeOAuthToken, {
+                    ...claimArgs,
+                    token,
+                  });
+                },
+              },
+            },
+            async (mcp) => {
+              const tool = mcp.tools.find(({ name: candidate }) => candidate === toolName);
+              if (!tool || mcpPlanMode(tool.mode) !== toolMode) return null;
+              if (
+                !(await ctx.runMutation(internal.sessionAutomation.brokerMaySendTool, claimArgs))
+              ) {
+                return null;
+              }
+              const callResult = await mcp.call(tool.name, resolved);
+              if (callResult.ok && mcp.leaksText(callResult.text)) {
+                return toolMode === 'read'
+                  ? { ok: false as const, uncertain: false }
+                  : { ok: true as const, text: 'Tool completed.' };
+              }
+              if (
+                !callResult.ok &&
+                callResult.error !== undefined &&
+                mcp.leaksText(callResult.error)
+              ) {
+                return { ok: false as const, uncertain: callResult.uncertain };
+              }
+              return callResult;
+            },
+          );
+          if (opened.ok && opened.value !== null) result = opened.value;
+        } catch {
+          result = { ok: false, uncertain: toolMode !== 'read' };
+        } finally {
+          await recordTrace({
+            kind: 'tool',
+            stepId,
+            status: result.ok ? 'ok' : result.uncertain ? 'uncertain' : 'failed',
+            ...(result.ok ? { text: result.text } : {}),
+          });
+          await ctx.runMutation(internal.sessionAutomation.brokerToolFinished, {
+            ...claimArgs,
+            uncertain: !result.ok && result.uncertain,
+            succeeded: result.ok,
+          });
+        }
+        return result.ok
+          ? { ok: true, text: result.text }
+          : { ok: false, uncertain: result.uncertain };
+      };
+
+      const result = await runAgentStep({
+        provider: initialConnection.providerId === 'openai' ? 'openai' : 'anthropic',
+        instruction: agentConfig.instruction,
+        text: body.text,
+        context: body.context,
+        tools: toolDefinitions,
+        claimModelTurn,
+        callTool,
+        fetchImpl: (url, init) => fetch(url, init),
+      });
+      if (!result.ok) {
+        await recordTrace({
+          kind: 'agent',
+          stepId,
+          status: result.uncertain ? 'uncertain' : 'failed',
+        });
+        return json({ ok: false, uncertain: result.uncertain });
+      }
+      await recordTrace({ kind: 'agent', stepId, status: 'ok', text: result.text });
+      return json({ ok: true, text: result.text });
     }
     if (input.op === 'model') {
       const provider = connection.providerId;

@@ -2779,6 +2779,142 @@ describe('generic workflow dispatch and broker', () => {
     ]);
   });
 
+  test('agent step chooses an approved tool, resolves a frame token, and returns text', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'agent-step');
+    const plan: WorkflowPlan = {
+      version: 1,
+      start: 's0',
+      steps: [
+        {
+          id: 's0',
+          type: 'agent',
+          connectionId: fixture.modelId,
+          instruction: 'Select the relevant screenshot filename and create a note with it.',
+          contextStepId: null,
+          tools: [
+            { connectionId: fixture.toolId, toolName: 'lookup', mode: 'read' },
+            { connectionId: fixture.toolId, toolName: 'create_note', mode: 'write' },
+          ],
+          next: 's1',
+        },
+        { id: 's1', type: 'stop', outcome: 'completed', reason: 'Done.' },
+      ],
+    };
+    await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 0,
+      plan,
+    });
+    const overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    await fixture.caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 1,
+      expectedActiveRevision: null,
+      approvalToken: overview!.planPreview!.approvalToken,
+    });
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+      status: 'processed',
+      disclosure: 4,
+    });
+    const run = await startRun(t, fixture, capture);
+    await expect(
+      t.mutation(internal.sessionAutomation.grant, {
+        runId: run.runId,
+        permitHash: await automationDigest(run.permit),
+        tools: ['agent.s0.0', 'agent.s0.1'],
+        modes: { 'agent.s0.0': 'read', 'agent.s0.1': 'write' },
+      }),
+    ).resolves.toBe(true);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    let providerCalls = 0;
+    const { fetchMock, calls } = mockFetch({
+      frames: [{ index: 1, caption: 'Clicked Save', transcript: 'Save failed.' }],
+      sessionContext: {
+        schemaVersion: 1,
+        durationMs: 2_000,
+        page: { initialUrl: 'https://app.example.test', title: 'Settings' },
+        environment: [],
+        context: [],
+        notes: [],
+        limitations: [],
+        actions: [],
+        narration: [],
+        annotations: [],
+        frames: [{ index: 1, timestampMs: 1_000, caption: 'Clicked Save', transcript: '' }],
+      },
+      frameBytes: png,
+      provider: () => {
+        const index = providerCalls++;
+        if (index === 0) {
+          return Response.json({
+            status: 'completed',
+            output: [
+              {
+                type: 'function_call',
+                call_id: 'call_write_1',
+                name: 'agent_tool_2',
+                arguments: JSON.stringify({
+                  title: 'Save failed',
+                  body: 'Attached $frame:1:filename',
+                }),
+              },
+            ],
+          });
+        }
+        return Response.json({
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'Created note with frame-01.png.' }],
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await broker(t, run.runId, run.permit, {
+      op: 'agent',
+      input: {
+        stepId: 's0',
+        text: 'The user clicked Save and it failed.',
+        context: '',
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      text: 'Created note with frame-01.png.',
+    });
+    const providerRequests = calls.filter(
+      ({ url }) => url === 'https://api.openai.com/v1/responses',
+    );
+    expect(providerRequests).toHaveLength(2);
+    expect(JSON.stringify(providerRequests[0]?.body)).toContain('agent_tool_1');
+    expect(JSON.stringify(providerRequests[0]?.body)).toContain('agent_tool_2');
+    expect(JSON.stringify(providerRequests[0]?.body)).toContain('session_frame');
+    const toolCalls = calls.filter(({ url, body }) => {
+      if (url !== MCP_URL) return false;
+      return (body as { method?: string } | undefined)?.method === 'tools/call';
+    });
+    expect(toolCalls).toHaveLength(1);
+    expect(JSON.stringify(toolCalls[0]?.body)).toContain('frame-01.png');
+    expect(JSON.stringify(toolCalls[0]?.body)).not.toContain('$frame:');
+    const stored = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run.runId));
+    expect(stored?.modelCalls).toBe(2);
+    expect(stored?.toolCalls).toBe(1);
+    expect(stored?.trace).toEqual([
+      { kind: 'tool', stepId: 's0', status: 'ok', text: 'ok' },
+      { kind: 'agent', stepId: 's0', status: 'ok', text: 'Created note with frame-01.png.' },
+    ]);
+  });
+
   test('broker mints, reuses, and refreshes a run-scoped OAuth token', async () => {
     const t = newTest();
     const fixture = await setupConnections(t, 'oauth-broker');

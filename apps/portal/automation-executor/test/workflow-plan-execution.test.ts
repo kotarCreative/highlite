@@ -32,7 +32,7 @@ function makeTool(name: string, onCall: (args: Record<string, unknown>) => void,
 
 async function execute(
   plan: unknown,
-  options: { judgeDecisions: boolean[]; calls: ToolCall[]; toolText?: string },
+  options: { judgeDecisions: boolean[]; calls: ToolCall[]; toolText?: string; agentText?: string },
 ) {
   const validated = validateWorkflowPlan(plan);
   assert.equal(validated.ok, true, validated.ok ? '' : validated.message);
@@ -46,6 +46,20 @@ async function execute(
       (args) => options.calls.push({ name: step.id, args }),
       options.toolText ?? 'read text',
     );
+  }
+  if (validated.value.steps.some((step) => step.type === 'agent')) {
+    (tools.agent as Record<string, unknown>).run = Tool.make({
+      description: 'agent',
+      input: { type: 'object', additionalProperties: true } as never,
+      output: TEXT_OUTPUT as never,
+      execute: (args: unknown) => {
+        options.calls.push({
+          name: 'agent',
+          args: (args ?? {}) as Record<string, unknown>,
+        });
+        return Effect.succeed({ text: options.agentText ?? 'agent result' });
+      },
+    } as never);
   }
   let judgeIndex = 0;
   (tools.agent as Record<string, unknown>).judge = Tool.make({
@@ -218,6 +232,50 @@ test('real CodeMode execution: two reads, two judgments, and a separate branch',
     skippedCalls.map((call) => call.name),
     ['s0', 's1', 'judge', 'judge'],
   );
+});
+
+test('real CodeMode execution: an agent step returns text for later deterministic steps', async () => {
+  const agentPlan = {
+    version: 1,
+    start: 's0',
+    steps: [
+      {
+        id: 's0',
+        type: 'agent',
+        connectionId: 'judge-model',
+        instruction: 'Select the relevant frame and attach it.',
+        contextStepId: null,
+        tools: [{ connectionId: 'write-1', toolName: 'create_record', mode: 'write' }],
+        next: 's1',
+      },
+      {
+        id: 's1',
+        type: 'mcp',
+        connectionId: 'write-1',
+        toolName: 'create_record',
+        mode: 'write',
+        arguments: [
+          { name: 'body', source: { kind: 'result_text', stepId: 's0' } },
+          { name: 'title', source: { kind: 'input' } },
+        ],
+        next: 's2',
+      },
+      { id: 's2', type: 'stop', outcome: 'completed', reason: 'Done.' },
+    ],
+  };
+  const calls: ToolCall[] = [];
+  const outcome = await execute(agentPlan, {
+    judgeDecisions: [],
+    calls,
+    agentText: 'attached frame 2',
+  });
+  assert.equal(outcome?.status, 'completed');
+  assert.deepEqual(
+    calls.map((call) => call.name),
+    ['agent', 's1'],
+  );
+  assert.equal(calls[0]?.args.step, 's0');
+  assert.equal(calls[1]?.args.body, 'attached frame 2');
 });
 
 test('real CodeMode execution: a deterministic plan makes no judge call', async () => {

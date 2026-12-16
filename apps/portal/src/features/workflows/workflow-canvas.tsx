@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Bot,
   Brain,
   ChevronRight,
   ListTree,
@@ -69,6 +70,12 @@ const NODE_PRESENTATION: Record<WorkflowNodeKind, NodePresentation> = {
     icon: Brain,
     surface: 'border-border bg-card',
     badge: 'bg-secondary text-secondary-foreground',
+  },
+  agent: {
+    label: 'Agent',
+    icon: Bot,
+    surface: 'border-highlight-foreground/20 bg-highlight/10',
+    badge: 'bg-highlight text-highlight-foreground',
   },
   condition: {
     label: 'Condition',

@@ -417,10 +417,11 @@ replay legacy graph or automation drafts.
   base64/sha256 tokens compile to opaque argument markers and are resolved only by the Convex
   broker from the private artifact reader; the sandbox never sees the bytes.
 - Graph size and run budgets are separate. Validate reachable plans up to 64 steps, but enforce a
-  shared per-run budget of 20 MCP/judgment broker calls, 8 judgments, and 10 write steps, plus a
-  serialized-plan byte budget. Reject an oversized plan with a clear error; never silently drop
-  steps, truncate, or segment it. Every step must be reachable, the graph moves forward only, and a
-  data source or condition source must be guaranteed on every path to the step that uses it.
+  shared per-run budget of 20 MCP/judgment/agent broker calls, 8 judgments, at most 4 bounded
+  agent steps, and 10 write steps (including each agent-granted write tool), plus a serialized-plan
+  byte budget. Reject an oversized plan with a clear error; never silently drop steps, truncate,
+  or segment it. Every step must be reachable, the graph moves forward only, and a data source or
+  condition source must be guaranteed on every path to the step that uses it.
 - Per-connection write policy stays authoritative: catalog connections keep their pinned
   `automatic` create-only modes and one write per connection per run, while workspace connections
   follow their configured preset, including destructive tools under Full access. Each write step
@@ -439,17 +440,26 @@ replay legacy graph or automation drafts.
   is eligible for reads only; legacy non-destructive write is eligible for reads and non-destructive
   writes; Full access is eligible for all discovered tools including destructive ones. Write and
   destructive steps remain explicit in the reviewed plan and require exact approval; unsupported
-  tools or arguments are rejected visibly rather than guessed. A plan may contain no judge step;
-  in that case it is deterministic and makes zero model calls at runtime.
-- The written plan, not a model turn, decides tools, arguments, branches, and writes. A generated
-  plan is rendered as the exact flowchart and compiled by the canonical `convex/automations/workflowPlan.ts`
-  into a confined `@opencode/codemode` script. The request never supplies runner source. An
-  optional judge step has no MCP tools in the sandbox and returns a bounded typed
-  decision/reason (including bounded multiline Markdown when authored); it cannot rewrite the
-  plan. Through the Convex broker only, a judge may call the fixed read-only `session_context`
-  and `session_frame` tools to pull bounded sanitized recorded interactions, narration, page
-  context, frame metadata, and selected screenshots on demand. The isolated sandbox never
-  receives artifact credentials, raw media, or arbitrary session-context RPC.
+  tools or arguments are rejected visibly rather than guessed. A plan may contain no judge or
+  agent step; in that case it is deterministic and makes zero model calls at runtime.
+- Deterministic MCP, condition, and stop steps are fixed by the written plan, not a model turn.
+  A generated plan is rendered as the exact flowchart and compiled by the canonical
+  `convex/automations/workflowPlan.ts` into a confined `@opencode/codemode` script. The request
+  never supplies runner source. An optional judge step has no MCP tools in the sandbox and returns
+  a bounded typed decision/reason (including bounded multiline Markdown when authored); it cannot
+  rewrite the plan. An optional bounded agent step is an explicit graph node with an instruction
+  and an exact list of approved MCP tools (connection, tool name, read/write mode). Inside that
+  step only, the admin-selected runtime model may choose among those tools and author their
+  arguments through the Convex broker, for at most 6 model turns and 8 total tool calls, and
+  returns bounded plain text usable by later steps as `result_text`. Every agent MCP call is
+  revalidated by the broker against the live plan, connection mode, and budgets; each agent write
+  tool is claimed at most once per run and uncertain writes are never retried. Agent arguments
+  may use `$frame:<index>:<base64|sha256|filename>` placeholders, resolved server-side from
+  selected frames by the broker. Through the Convex broker only, a judge or agent may call the
+  fixed read-only `session_context` and `session_frame` tools to pull bounded sanitized recorded
+  interactions, narration, page context, frame metadata, and selected screenshots on demand. The
+  isolated sandbox never receives artifact credentials, raw media, or arbitrary session-context
+  RPC.
 - Only the authenticated **processed** outcome may schedule a workflow, once per capture and enabled
   automation, for uploads after activation that carry the current embed disclosure marker. The
   marker is not authorization. The `(captureId, automationId)` index prevents duplicate dispatch.
@@ -460,17 +470,17 @@ replay legacy graph or automation drafts.
   authority, not a stored user session. Activation and pausing use live Better Auth admin
   membership through `convex/lib/tenant.ts`.
 - Bounded captions and narration cross automatically from the private artifact reader to the
-  configured AI provider for a judge. On demand through the broker's fixed read-only context
-  tools, a judge may also receive bounded sanitized recorded browser actions/context, narration,
-  annotations, selected-frame metadata, and selected screenshot PNGs. Audio/video, the raw ZIP,
-  host labels, and full/unselected bundles never cross. The current marker version 4 disclosure
-  covers this; plans with a judge require version 4 before dispatch. Selected MCP tools can
-  receive relevant details; disclose this before recording. Each run may store a bounded,
-  normalized trace of MCP result text and judge decision/reason on the run row for the
-  authenticated admin detail view, expiring with the recording. Strip credential echoes and
-  unsupported control characters, bound each entry and count, and never log or copy trace
-  content into another store. Do not store tool arguments, judge prompts/context, raw provider
-  request/response bodies, or temporary authorization state beyond the run's existing
+  configured AI provider for a judge or agent. On demand through the broker's fixed read-only
+  context tools, a judge or agent may also receive bounded sanitized recorded browser
+  actions/context, narration, annotations, selected-frame metadata, and selected screenshot PNGs.
+  Audio/video, the raw ZIP, host labels, and full/unselected bundles never cross. The current
+  marker version 4 disclosure covers this; plans with a judge or agent require version 4 before
+  dispatch. Selected MCP tools can receive relevant details; disclose this before recording. Each
+  run may store a bounded, normalized trace of MCP result text and judge/agent text on the run
+  row for the authenticated admin detail view, expiring with the recording. Strip credential
+  echoes and unsupported control characters, bound each entry and count, and never log or copy
+  trace content into another store. Do not store tool arguments, judge prompts/context, raw
+  provider request/response bodies, or temporary authorization state beyond the run's existing
   encrypted/cleared fields.
 - Run the plan in a fresh Dynamic Worker with `globalOutbound: null`. Its only binding is a
   per-run broker interface. Keep every key and database binding outside the child. Convex checks
@@ -487,11 +497,11 @@ replay legacy graph or automation drafts.
   and every model/MCP connection scope, credential, and update pin. Enabling requires that token
   and revalidates it; a changed revision, plan, connection, or credential requires a fresh
   preview. The token is never stored in Convex.
-- **Disclosure is mode-specific.** Any plan with a judge requires marker version 4 because a
-  judge may pull recorded interaction context and selected screenshots. A deterministic plan
-  with any write step requires marker version 3. A deterministic read-only plan requires marker
-  version 2. Version 2 must never authorize a write, and version 3 must never authorize judge
-  session context.
+- **Disclosure is mode-specific.** Any plan with a judge or agent step requires marker version 4
+  because either may pull recorded interaction context and selected screenshots. A deterministic
+  plan with any write step requires marker version 3. A deterministic read-only plan requires
+  marker version 2. Version 2 must never authorize a write, and version 3 must never authorize
+  judge or agent session context.
 
 ## Stack and tooling
 

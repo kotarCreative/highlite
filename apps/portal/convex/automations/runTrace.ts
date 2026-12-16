@@ -24,6 +24,13 @@ export type AutomationRunTraceEntry =
       truncated?: boolean;
     }
   | {
+      kind: 'agent';
+      stepId: string;
+      status: AutomationRunTraceStatus;
+      text?: string;
+      truncated?: boolean;
+    }
+  | {
       kind: 'judge';
       stepId: string;
       status: AutomationRunTraceStatus;
@@ -68,7 +75,7 @@ function cleanText(value: unknown, max: number): { text: string; truncated: bool
 
 export function normalizeAutomationRunTraceEntry(value: unknown): AutomationRunTraceEntry | null {
   if (!isRecord(value) || !isStepId(value.stepId) || !isTraceStatus(value.status)) return null;
-  if (value.kind === 'tool') {
+  if (value.kind === 'tool' || value.kind === 'agent') {
     let text: string | undefined;
     let truncated = false;
     if (value.text !== undefined) {
@@ -80,7 +87,7 @@ export function normalizeAutomationRunTraceEntry(value: unknown): AutomationRunT
       }
     }
     return {
-      kind: 'tool',
+      kind: value.kind,
       stepId: value.stepId,
       status: value.status,
       ...(text === undefined ? {} : { text }),

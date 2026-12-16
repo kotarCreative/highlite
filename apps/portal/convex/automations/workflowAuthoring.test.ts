@@ -115,13 +115,20 @@ describe('workflow authoring prompt', () => {
       });
       const messages = payload?.messages as { role: string; content: string }[];
       const system = provider === 'anthropic' ? payload?.system : messages[0]?.content;
-      expect(system).toContain('at least one relevant MCP step');
+      expect(system).toContain('at least one relevant MCP or agent step');
       expect(system).toContain('Every path must end at a stop');
       expect(system).toContain('A completed stop means the requested outcome was achieved');
       expect(system).toContain(
         'Do not invent tools, guess required values, add an unrelated MCP step',
       );
       expect(system).toContain('Complete valid JSON example');
+      expect(system).toContain('frame captions and narration/transcript segments');
+      expect(system).toContain('built-in empty-input guard');
+      expect(system).toContain('first 4,000 characters of `input`');
+      expect(system).toContain('`session_context`');
+      expect(system).toContain('frame indexes 1–24');
+      expect(system).toContain('"type":"agent"');
+      expect(system).toContain('An agent step is a bounded runtime-model tool loop');
       const example = system
         ?.split('\n')
         .find((line) => line.startsWith('{"version":1,"start":"s0"'));
@@ -492,6 +499,58 @@ describe('workflow authoring draft graph', () => {
     expect(source).toContain('tools.step["s7"]');
     expect(source).toContain('tools.step["s8"]');
     expect(source).toContain('tools.agent.judge');
+  });
+
+  it('builds a bounded agent step only when a runtime model is selected', () => {
+    const agentDraft = {
+      version: 1,
+      start: 's0',
+      reason: 'The model selects the relevant frame and posts it.',
+      steps: [
+        {
+          id: 's0',
+          type: 'agent',
+          instruction: 'Inspect the frames and attach the most relevant one.',
+          contextStepId: null,
+          tools: [{ connectionId: 'write-conn', toolName: 'append_note', mode: 'write' }],
+          next: 's1',
+        },
+        { id: 's1', type: 'stop', outcome: 'completed', reason: 'Posted.' },
+      ],
+    };
+    expect(parseAuthoringDraft(JSON.stringify(agentDraft), { judgeAvailable: false }).ok).toBe(
+      false,
+    );
+    const parsed = parseAuthoringDraft(JSON.stringify(agentDraft), { judgeAvailable: true });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(validateAuthoringDraftTools(parsed.value, descriptors).ok).toBe(true);
+    const built = buildWorkflowPlanFromDraft(parsed.value, descriptors, 'judge-model');
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.value.steps[0]).toMatchObject({
+      type: 'agent',
+      connectionId: 'judge-model',
+      tools: [{ connectionId: 'write-conn', toolName: 'append_note', mode: 'write' }],
+    });
+    expect(compileWorkflowPlanSource(built.value)).toContain('tools.agent.run');
+
+    const wrongMode = {
+      ...agentDraft,
+      steps: agentDraft.steps.map((step) =>
+        step.type === 'agent'
+          ? {
+              ...step,
+              tools: [{ connectionId: 'write-conn', toolName: 'append_note', mode: 'read' }],
+            }
+          : step,
+      ),
+    };
+    const parsedWrong = parseAuthoringDraft(JSON.stringify(wrongMode), { judgeAvailable: true });
+    expect(parsedWrong.ok).toBe(true);
+    if (parsedWrong.ok) {
+      expect(validateAuthoringDraftTools(parsedWrong.value, descriptors).ok).toBe(false);
+    }
   });
 
   it('supports a deterministic graph with no runtime judgment', () => {

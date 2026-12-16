@@ -20,9 +20,11 @@ deployment.
   ceilings. The sandbox bundle comes from `sandbox/codemode.ts` and the
   installed `@opencode/codemode`.
 - The sandbox receives only logical tool names (`step.sX`), bounded recording
-  text, and a broker-backed `agent.judge` pseudo-tool with fixed read-only session-context tools. It has no executor key,
-  broker URL, permit, provider credential, MCP token, or general network access.
-- The only child capability is `env.BROKER` (`tool`, `judge`, `live`). Its
+  text, a broker-backed `agent.judge` pseudo-tool with fixed read-only session-context tools, and
+  (when the plan has an agent step) an `agent.run` pseudo-tool backed by the broker's bounded
+  model loop. It has no executor key, broker URL, permit, provider credential, MCP token, or
+  general network access.
+- The only child capability is `env.BROKER` (`tool`, `judge`, `agent`, `live`). Its
   props carry the run id, permit, plan, and grant. The broker posts to the fixed
   operator endpoint with the host key; it rejects redirects and bounds every
   request and response.
@@ -33,9 +35,10 @@ deployment.
 
 ## Plan shape
 
-A plan is a forward-only graph with many ordered, reachable MCP steps, judgments, conditions, and
-terminal stops within a shared run budget. MCP steps use exact operator-pinned catalog tools or
-workspace MCP tools allowed by the connection's permission preset:
+A plan is a forward-only graph with many ordered, reachable MCP steps, judgments, bounded agent
+steps, conditions, and terminal stops within a shared run budget. MCP steps use exact
+operator-pinned catalog tools or workspace MCP tools allowed by the connection's permission
+preset:
 
 - catalog `read` tools are pinned read-only;
 - catalog `write` tools are pinned `automatic` (create-only, never destructive);
@@ -65,11 +68,14 @@ is accepted only for local tests). The body is:
 ```json
 { "runId": "…", "permit": "…", "op": "live" }
 { "runId": "…", "permit": "…", "op": "judge", "input": { "instruction": "…", "text": "…", "context": "…" } }
+{ "runId": "…", "permit": "…", "op": "agent", "input": { "stepId": "s0", "text": "…", "context": "…" } }
 { "runId": "…", "permit": "…", "op": "tool", "name": "step.s0", "args": { } }
 ```
 
 `judge` returns a strict `{ "ok": true, "decision": { "decision": boolean, "reason": "…" } }`
-or a generic failure. `tool` returns `{ "ok": true, "text": "…" }` or
+or a generic failure. `agent` runs one bounded model tool loop over the plan step's exact
+approved tools and returns `{ "ok": true, "text": "…" }` or
+`{ "ok": false, "uncertain": true|false }`. `tool` returns `{ "ok": true, "text": "…" }` or
 `{ "ok": false, "uncertain": true|false }`. `live` returns
 `{ "ok": true|false }`. Transport, status, timeout, redirect, or shape failures
 are conservative: an uncertain write is never retried, and liveness failure

@@ -99,7 +99,7 @@ export function RunTraceList({
                   {traceStatusLabel(entry.status)}
                 </span>
               </div>
-              {entry.kind === 'tool' ? (
+              {entry.kind === 'tool' || entry.kind === 'agent' ? (
                 entry.text ? (
                   <pre className="mt-2 max-h-56 overflow-auto rounded-md bg-muted/50 p-2 font-mono text-[0.7rem] leading-4 break-words whitespace-pre-wrap">
                     {entry.text}

@@ -27,7 +27,14 @@ export const WORKFLOW_MAX_SCALE = 2;
 /** Keep the first view legible on narrow screens; the user can pan or Fit out. */
 export const WORKFLOW_NARROW_MIN_SCALE = 0.55;
 
-export type WorkflowNodeKind = 'trigger' | 'read' | 'write' | 'judge' | 'condition' | 'stop';
+export type WorkflowNodeKind =
+  | 'trigger'
+  | 'read'
+  | 'write'
+  | 'judge'
+  | 'agent'
+  | 'condition'
+  | 'stop';
 
 export type WorkflowGraphNode = {
   id: string;
@@ -222,7 +229,7 @@ export function buildWorkflowGraph(
     if (step.type === 'condition') {
       addEdge(step.id, step.trueNext, 'true');
       addEdge(step.id, step.falseNext, 'false');
-    } else if (step.type === 'mcp' || step.type === 'judge') {
+    } else if (step.type === 'mcp' || step.type === 'judge' || step.type === 'agent') {
       addEdge(step.id, step.next, 'next');
     }
   }

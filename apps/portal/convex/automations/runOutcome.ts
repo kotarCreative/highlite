@@ -15,6 +15,7 @@ export const AUTOMATION_RUN_OUTCOME_CODES = [
   'tool_failed',
   'tool_uncertain',
   'judge_failed',
+  'agent_failed',
   'limit_exceeded',
   'script_error',
   'host_error',

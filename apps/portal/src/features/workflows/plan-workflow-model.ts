@@ -17,13 +17,14 @@ export function emptyBuilder(): BuilderState {
 }
 
 function planConnections(plan: WorkflowPlan): Id<'integrations'>[] {
-  return [
-    ...new Set(
-      plan.steps
-        .filter((step) => step.type === 'mcp')
-        .map((step) => step.connectionId as Id<'integrations'>),
-    ),
-  ];
+  const ids: Id<'integrations'>[] = [];
+  for (const step of plan.steps) {
+    if (step.type === 'mcp') ids.push(step.connectionId as Id<'integrations'>);
+    if (step.type === 'agent') {
+      for (const tool of step.tools) ids.push(tool.connectionId as Id<'integrations'>);
+    }
+  }
+  return [...new Set(ids)];
 }
 
 /** Rebuild the authoring inputs from a saved canonical plan. */
@@ -36,16 +37,19 @@ export function builderFromDraft(draft: SessionAutomationDraft): BuilderState {
       connectionIds: draft.toolIds,
     };
   }
-  const judge = draft.plan.steps.find((step) => step.type === 'judge');
+  const modelStep = draft.plan.steps.find((step) => step.type === 'judge' || step.type === 'agent');
   return {
     prompt:
       draft.prompt.trim().length > 0
         ? draft.prompt
-        : judge?.type === 'judge'
-          ? judge.instruction
+        : modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
+          ? modelStep.instruction
           : draft.prompt,
     modelId: draft.modelId,
-    judgeModelId: judge?.type === 'judge' ? (judge.connectionId as Id<'integrations'>) : null,
+    judgeModelId:
+      modelStep && (modelStep.type === 'judge' || modelStep.type === 'agent')
+        ? (modelStep.connectionId as Id<'integrations'>)
+        : null,
     connectionIds: planConnections(draft.plan),
   };
 }
