@@ -173,6 +173,9 @@ and shares the decoder's dimension and allocation limits with the on-disk path.
 
 - Keyframe budget: 6 up to 20 s, one more per 20 s, capped at 12 (override up to 24).
 - Marks and annotations are pinned; ordinary frames are scored and deduplicated.
+- Annotation strokes with no more than 1.2 s between them (up to six per mark) share one
+  keyframe at the last stroke, matching Scrawl's stroke segmentation. An untriggered startup
+  snapshot is omitted when other frames exist.
 - Narration is partitioned by clause and attached to keyframes in order.
 - Crops cover the DOM target and every annotation burned into that keyframe.
 - Crops are applied to the stored frames when writing a bundle, not just reported.

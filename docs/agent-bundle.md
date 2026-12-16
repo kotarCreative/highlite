@@ -46,6 +46,9 @@ highlite-compiler bundle ./capture --out ./capture-bundle \
 - Exact frame links come from capture-time event ids; temporal and transcript links are
   labelled as heuristics. The report never infers expected/actual outcomes.
 - Crops are applied to the stored pixels; `crop` in `bundle.json` records the normalized rect.
+- Consecutive annotation strokes drawn within 1.2 seconds (up to six) are grouped as one
+  mark and captured at their last stroke, so earlier frames never show only part of a drawing.
+  The untriggered startup snapshot is omitted when meaningful frames exist.
 - Every annotation on screen when a keyframe was captured is referenced by that keyframe and
   burned into its image at the stroke width the user drew. Annotations hold for two seconds,
   then fade out; mid-fade keyframes still burn the stroke at full opacity for readability.

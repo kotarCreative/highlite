@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -24,6 +24,10 @@ const MIN_CROP_FRACTION: f64 = 0.4;
 const MAX_KEYFRAME_CAP: usize = 24;
 const EVENT_MATCH_MS: u64 = 1_200;
 const COVERAGE_GAP_MS: u64 = 35_000;
+/// Scrawl groups strokes drawn with a pause no longer than this into one mark.
+const ANNOTATION_MARK_GAP_MS: u64 = 1_200;
+/// Maximum strokes rendered together as one mark, matching Scrawl.
+const MAX_MARK_STROKES: usize = 6;
 const DOCS_METADATA_KEYS: [&str; 5] = ["docsId", "docs", "doc", "documentation", "docsPath"];
 
 pub trait DocsResolver {
@@ -281,6 +285,200 @@ fn nearest_cue(
             (distance <= window).then(|| (cue.clone(), distance))
         })
         .min_by_key(|(cue, distance)| (*distance, u8::from(!cue.strong)))
+}
+
+#[derive(Debug, Clone)]
+struct AnnotationMark {
+    ids: Vec<String>,
+    event_ids: Vec<String>,
+    last_id: String,
+}
+
+fn annotation_event_id<'a>(manifest: &'a HighliteManifest, annotation_id: &str) -> Option<&'a str> {
+    manifest
+        .timeline
+        .iter()
+        .find(|event| {
+            event.kind == TimelineKind::Annotation
+                && event.payload.get("annotationId").and_then(Value::as_str) == Some(annotation_id)
+        })
+        .map(|event| event.id.as_str())
+}
+
+fn mark_break_between(manifest: &HighliteManifest, from_ms: u64, to_ms: u64) -> bool {
+    manifest.timeline.iter().any(|event| {
+        event.at_ms > from_ms
+            && event.at_ms <= to_ms
+            && matches!(
+                event.kind,
+                TimelineKind::Click
+                    | TimelineKind::Scroll
+                    | TimelineKind::Navigate
+                    | TimelineKind::Mark
+                    | TimelineKind::Input
+                    | TimelineKind::Change
+                    | TimelineKind::Submit
+            )
+    })
+}
+
+/// Segment consecutive annotation strokes into marks, like Scrawl's stroke grouping:
+/// strokes separated by at most 1.2 s belong to one drawing, up to six strokes, until
+/// another action or the screen clearing interrupts them or an earlier stroke fades.
+fn annotation_marks(manifest: &HighliteManifest) -> Vec<AnnotationMark> {
+    let mut annotations: Vec<&crate::model::Annotation> = manifest.annotations.iter().collect();
+    annotations.sort_by_key(|annotation| annotation.at_ms);
+    let mut marks: Vec<AnnotationMark> = Vec::new();
+    for annotation in annotations {
+        let join = marks
+            .last()
+            .and_then(|mark| {
+                let previous_id = mark.ids.last()?;
+                let previous = manifest
+                    .annotations
+                    .iter()
+                    .find(|candidate| &candidate.id == previous_id)?;
+                let within_gap =
+                    annotation.at_ms.saturating_sub(previous.at_ms) <= ANNOTATION_MARK_GAP_MS;
+                let within_count = mark.ids.len() < MAX_MARK_STROKES;
+                let uninterrupted = !mark_break_between(manifest, previous.at_ms, annotation.at_ms);
+                let still_visible = mark.ids.iter().all(|id| {
+                    manifest
+                        .annotations
+                        .iter()
+                        .find(|candidate| &candidate.id == id)
+                        .is_some_and(|candidate| candidate.opacity_at(annotation.at_ms) > 0.0)
+                });
+                Some(within_gap && within_count && uninterrupted && still_visible)
+            })
+            .unwrap_or(false);
+        if join {
+            let mark = marks.last_mut().expect("mark exists");
+            mark.ids.push(annotation.id.clone());
+            if let Some(event_id) = annotation_event_id(manifest, &annotation.id) {
+                mark.event_ids.push(event_id.to_owned());
+            }
+            mark.last_id = annotation.id.clone();
+        } else {
+            marks.push(AnnotationMark {
+                ids: vec![annotation.id.clone()],
+                event_ids: annotation_event_id(manifest, &annotation.id)
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+                last_id: annotation.id.clone(),
+            });
+        }
+    }
+    marks
+}
+
+fn frame_primary_annotation(manifest: &HighliteManifest, frame: &FrameCandidate) -> Option<String> {
+    frame
+        .keyframe
+        .event_ids
+        .iter()
+        .find_map(|event_id| {
+            manifest
+                .timeline
+                .iter()
+                .find(|event| &event.id == event_id && event.kind == TimelineKind::Annotation)
+                .and_then(|event| {
+                    event
+                        .payload
+                        .get("annotationId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+        })
+        .or_else(|| {
+            (frame.keyframe.reason == KeyframeReason::Annotation)
+                .then(|| frame.keyframe.annotation_ids.first().cloned())
+                .flatten()
+        })
+}
+
+fn is_startup_snapshot(frame: &FrameCandidate) -> bool {
+    frame.keyframe.reason == KeyframeReason::Interaction
+        && frame.keyframe.event_ids.is_empty()
+        && frame.keyframe.target_ids.is_empty()
+        && frame.keyframe.annotation_ids.is_empty()
+}
+
+/// Pick the last frame of each multi-stroke annotation mark and attach all its stroke ids
+/// and events to that frame so no partial drawing becomes its own keyframe. Also omit the
+/// untriggered startup snapshot when meaningful frames exist; otherwise agents selecting
+/// the first frame get the bare page with the toolbar.
+fn condense_annotation_frames(
+    manifest: &HighliteManifest,
+    frames: &[FrameCandidate],
+) -> Vec<FrameCandidate> {
+    let marks = annotation_marks(manifest);
+    if marks.is_empty() && frames.len() <= 1 {
+        return frames.to_vec();
+    }
+    let mut mark_by_annotation: HashMap<&str, usize> = HashMap::new();
+    for (index, mark) in marks.iter().enumerate() {
+        for id in &mark.ids {
+            mark_by_annotation.insert(id.as_str(), index);
+        }
+    }
+    let mut marks_with_last_frame = HashSet::new();
+    for frame in frames {
+        if let Some(primary) = frame_primary_annotation(manifest, frame)
+            && let Some(&mark_index) = mark_by_annotation.get(primary.as_str())
+            && marks[mark_index].last_id == primary
+        {
+            marks_with_last_frame.insert(mark_index);
+        }
+    }
+
+    let mut condensed: Vec<FrameCandidate> = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let primary = frame_primary_annotation(manifest, frame);
+        if let Some(primary) = primary.as_deref()
+            && let Some(&mark_index) = mark_by_annotation.get(primary)
+        {
+            let mark = &marks[mark_index];
+            if mark.ids.len() > 1 && marks_with_last_frame.contains(&mark_index) {
+                if mark.last_id != primary {
+                    continue;
+                }
+                let mut frame = frame.clone();
+                let started: Vec<String> = mark
+                    .ids
+                    .iter()
+                    .filter(|id| annotation_started_by(manifest, id, frame.keyframe.at_ms))
+                    .cloned()
+                    .collect();
+                frame.keyframe.annotation_ids = unique_strings(
+                    started
+                        .into_iter()
+                        .chain(frame.keyframe.annotation_ids.iter().cloned()),
+                );
+                frame.keyframe.event_ids = unique_strings(
+                    mark.event_ids
+                        .iter()
+                        .cloned()
+                        .chain(frame.keyframe.event_ids.iter().cloned()),
+                );
+                condensed.push(frame);
+                continue;
+            }
+        }
+        condensed.push(frame.clone());
+    }
+
+    if condensed.len() > 1
+        && let Some((index, _)) = condensed
+            .iter()
+            .enumerate()
+            .min_by_key(|(index, frame)| (frame.keyframe.at_ms, *index))
+        && is_startup_snapshot(&condensed[index])
+    {
+        condensed.remove(index);
+    }
+    condensed
 }
 
 fn build_candidates(
@@ -1029,6 +1227,7 @@ pub fn compile_capture_with(
             .collect(),
     };
     frames.sort_by_key(|frame| frame.keyframe.at_ms);
+    let frames = condense_annotation_frames(manifest, &frames);
 
     if frames.is_empty() {
         warnings.add("No frame candidates were supplied, so the bundle has no visual evidence.");

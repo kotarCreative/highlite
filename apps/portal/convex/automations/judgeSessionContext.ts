@@ -57,7 +57,7 @@ export const JUDGE_SESSION_TOOLS = [
   {
     name: 'session_frame',
     description:
-      'View one selected screenshot from the recording by its one-based frame index. Use it to inspect visual state, layout, or what was actually on screen at a recorded moment. Returns the screenshot image plus frame metadata when available.',
+      'View one selected screenshot from the recording by its one-based frame index. Use it to inspect visual state, layout, or what was actually on screen at a recorded moment. Prefer a frame linked to the relevant action in session_context actions instead of assuming frame 1 is representative. Returns the screenshot image plus frame metadata when available.',
     inputSchema: {
       type: 'object',
       properties: {

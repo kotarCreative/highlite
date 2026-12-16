@@ -176,11 +176,11 @@ fn every_annotation_still_on_screen_is_attached_to_the_keyframe() {
     assert_eq!(
         ids,
         [
-            ("f1", Vec::<String>::new()),
             ("f2", vec!["a1".to_owned()]),
             // Drawing the arrow must not make the earlier circle disappear.
             ("f3", vec!["a1".to_owned(), "a2".to_owned()]),
-        ]
+        ],
+        "the untriggered startup snapshot must be omitted when annotated frames exist"
     );
     assert!(
         compiled.summary.contains("[annotated arrow]"),
@@ -407,7 +407,7 @@ fn separate_pinned_annotation_events_stay_separate_with_the_same_clean_frame() {
 }
 
 #[test]
-fn close_pinned_annotation_events_do_not_merge_by_signature() {
+fn close_annotation_strokes_share_the_last_keyframe() {
     let mut manifest = make_manifest();
     manifest.transcript.clear();
     manifest.targets.clear();
@@ -450,16 +450,27 @@ fn close_pinned_annotation_events_do_not_merge_by_signature() {
         options: None,
     });
 
+    let keyframes: Vec<(&str, Vec<String>, Vec<String>)> = compiled
+        .keyframes
+        .iter()
+        .map(|keyframe| {
+            (
+                keyframe.id.as_str(),
+                keyframe.annotation_ids.clone(),
+                keyframe.event_ids.clone(),
+            )
+        })
+        .collect();
     assert_eq!(
-        compiled
-            .keyframes
-            .iter()
-            .map(|keyframe| (keyframe.id.as_str(), keyframe.annotation_ids.clone()))
-            .collect::<Vec<_>>(),
-        [
-            ("f1", vec!["a1".to_owned()]),
-            ("f2", vec!["a1".to_owned(), "a2".to_owned()]),
-        ]
+        keyframes,
+        [(
+            "f2",
+            vec!["a1".to_owned(), "a2".to_owned()],
+            vec![
+                "event-annotation-1".to_owned(),
+                "event-annotation-2".to_owned()
+            ]
+        )]
     );
 }
 
@@ -560,5 +571,168 @@ fn merged_frames_drop_annotations_that_start_after_the_kept_frame() {
     assert!(
         crop.x + crop.width < 0.6,
         "merged frame crop {crop:?} must not include the later arrow"
+    );
+}
+
+#[test]
+fn annotation_strokes_in_one_mark_render_together_on_the_last_frame() {
+    let mut manifest = make_manifest();
+    manifest.transcript.clear();
+    manifest.targets.clear();
+    manifest.annotations = vec![
+        annotation(
+            "a1",
+            10_000,
+            AnnotationKind::Freehand,
+            vec![(0.1, 0.4), (0.2, 0.5)],
+        ),
+        annotation(
+            "a2",
+            10_400,
+            AnnotationKind::Freehand,
+            vec![(0.2, 0.5), (0.3, 0.4)],
+        ),
+        annotation(
+            "a3",
+            10_800,
+            AnnotationKind::Freehand,
+            vec![(0.3, 0.4), (0.4, 0.5)],
+        ),
+    ];
+    manifest.timeline = vec![
+        annotation_event("event-annotation-1", 10_000, "a1"),
+        annotation_event("event-annotation-2", 10_400, "a2"),
+        annotation_event("event-annotation-3", 10_800, "a3"),
+    ];
+    let mut first = keyframe("f1", 10_100, KeyframeReason::Annotation, &["a1"]);
+    first.event_ids = vec!["event-annotation-1".to_owned()];
+    let mut second = keyframe("f2", 10_500, KeyframeReason::Annotation, &["a2"]);
+    second.event_ids = vec!["event-annotation-2".to_owned()];
+    let mut third = keyframe("f3", 10_900, KeyframeReason::Annotation, &["a3"]);
+    third.event_ids = vec!["event-annotation-3".to_owned()];
+    manifest.keyframes = vec![first, second, third];
+    let frames = manifest
+        .keyframes
+        .iter()
+        .cloned()
+        .map(|keyframe| FrameCandidate {
+            keyframe,
+            width: None,
+            height: None,
+            signature: None,
+        })
+        .collect();
+
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: Some(frames),
+        viewport: Some(viewport()),
+        options: None,
+    });
+
+    assert_eq!(compiled.keyframes.len(), 1);
+    let frame = &compiled.keyframes[0];
+    assert_eq!(frame.id, "f3");
+    assert_eq!(frame.at_ms, 10_900);
+    assert_eq!(frame.annotation_ids, vec!["a1", "a2", "a3"]);
+    assert_eq!(
+        frame.event_ids,
+        vec![
+            "event-annotation-1",
+            "event-annotation-2",
+            "event-annotation-3"
+        ]
+    );
+    let crop = frame.crop.expect("crop");
+    assert!(
+        crop.width > 0.25,
+        "crop {crop:?} must cover all three strokes"
+    );
+}
+
+#[test]
+fn a_click_between_annotation_strokes_starts_a_new_mark() {
+    let mut manifest = make_manifest();
+    manifest.transcript.clear();
+    manifest.targets.clear();
+    manifest.annotations = vec![
+        annotation(
+            "a1",
+            10_000,
+            AnnotationKind::Circle,
+            vec![(0.1, 0.4), (0.2, 0.5)],
+        ),
+        annotation(
+            "a2",
+            10_300,
+            AnnotationKind::Circle,
+            vec![(0.3, 0.4), (0.4, 0.5)],
+        ),
+    ];
+    manifest.timeline = vec![
+        annotation_event("event-annotation-1", 10_000, "a1"),
+        TimelineEvent {
+            id: "event-click".to_owned(),
+            seq: 10,
+            at_ms: 10_150,
+            kind: TimelineKind::Click,
+            target_id: None,
+            payload: BTreeMap::new(),
+        },
+        annotation_event("event-annotation-2", 10_300, "a2"),
+    ];
+    let mut first = keyframe("f1", 10_100, KeyframeReason::Annotation, &["a1"]);
+    first.event_ids = vec!["event-annotation-1".to_owned()];
+    let mut second = keyframe("f2", 10_400, KeyframeReason::Annotation, &["a2"]);
+    second.event_ids = vec!["event-annotation-2".to_owned()];
+    let frames = [first, second]
+        .into_iter()
+        .map(|keyframe| FrameCandidate {
+            keyframe,
+            width: None,
+            height: None,
+            signature: None,
+        })
+        .collect();
+
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: Some(frames),
+        viewport: Some(viewport()),
+        options: None,
+    });
+
+    assert_eq!(
+        compiled
+            .keyframes
+            .iter()
+            .map(|frame| (frame.id.as_str(), frame.annotation_ids.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("f1", vec!["a1".to_owned()]),
+            ("f2", vec!["a1".to_owned(), "a2".to_owned()]),
+        ]
+    );
+}
+
+#[test]
+fn keeps_the_only_startup_frame_when_no_other_frames_exist() {
+    let mut manifest = make_manifest();
+    manifest.keyframes = vec![keyframe("startup", 4_100, KeyframeReason::Interaction, &[])];
+
+    let compiled = compile_capture(&CompileInput {
+        manifest,
+        frames: None,
+        viewport: Some(viewport()),
+        options: None,
+    });
+
+    assert_eq!(
+        compiled
+            .keyframes
+            .iter()
+            .map(|frame| frame.id.as_str())
+            .collect::<Vec<_>>(),
+        ["startup"]
     );
 }
