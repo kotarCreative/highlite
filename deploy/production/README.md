@@ -75,6 +75,14 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Annotation mark segmentation and frame guidance — 2026-12-15
+
+- **Compiler:** `b4ed0a9` groups annotation strokes drawn within 1.2 s (up to six) into one mark and selects the last stroke's keyframe with all group strokes attached, so partial drawings are not emitted as separate frames. The untriggered startup snapshot is omitted when other frames exist, preventing a toolbar-only first frame from being selected.
+- **Agent guidance:** the judge system prompt and `session_frame` tool now direct the model to inspect context and choose frames linked to the relevant action instead of defaulting to frame 1.
+- **Convex:** production `useful-salamander-394` deployed from clean `b4ed0a9` with message `portal b4ed0a9 mark segmentation and judge frame guidance`; schema validation passed with no indexes deleted, function count stayed 68, and anonymous upload/broker routes returned `401` `no-store`.
+- **Portal Worker:** version `53b721a3-ac68-47f8-b255-c2e97ff4044c` at 100%, deployment message `portal b4ed0a9c17b4`; previous version is `7016338c-9b4b-438a-9a5c-d9a7797ce2fe`. Live `/embed/v2.js` SHA-256 is `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`; updated `/embed/compiler-v2.wasm` SHA-256 is `b0c48138d14255d6754d68f4eabeb8da0fe63358aa0aeb12bf4c53672451a577`.
+- **Homebox:** installed capture processor `81261a64cb06d7964741a023cf4e40c4a328e8dfb6afa90b0a5b012e30c5ef5d`, compiler `6666567ca5f63085f4460c8c246ae25bbefd97e288ba7a2681d140bd57d79d52`, and landing-trial renderer `8a087d9cbcc7c14ef7b82b48b1d86b4f987beabd26775e6b0febda452e00e9e3`; previous binaries are in `~/.local/share/highlite-capture-backups/rollout-20261215T220024/`. Restarted only the processor and landing-trial services; tunnels were not restarted. Root `pnpm check`, 14 compiler annotation tests, and active-service/401/preflight checks passed.
+
 ## Annotation toolbar and alignment fixes — 2026-12-15
 
 - **Toolbar flash:** `b89072b` hides only the annotation canvas while a still frame is sampled, keeping the toolbar visible instead of masking the whole SDK host. Portal Worker version `75ab763d-63c2-48c1-8093-d1ac8663b270` at 100%, deployment message `portal b89072b33ae3`.
