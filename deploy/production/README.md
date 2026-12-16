@@ -75,6 +75,40 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Runtime model guidance for no-plan authoring — 2026-12-16
+
+- **Cause:** Production `sessionAutomation:generate` logs for the “analyze the session and create
+  a valid linear ticket … include any relevant screenshots” prompt showed four parse rejections at
+  `repairAttempt` 0–3 and a final `invalid_workflow` error `A workflow needs at least one MCP or
+  agent step.` The prompt was generated with **Runtime model** left **Off**. The authoring model
+  therefore returned a deliberate single skipped stop, which the server misread as a malformed
+  graph, retried three times, and surfaced as a generic unsupported-shape error. Replaying the
+  same prompt in production with Runtime model set to OpenAI generated a valid bounded agent plan.
+- **Commit:** `fb86097`. Recognize the authoring model's deliberate single skipped stop as a
+  terminal `workflow_no_runnable_plan` result with no repair retries, surface the actionable error
+  and Runtime-model guidance in the portal, log `judgeAvailable` and `stage: "no_plan"` on
+  rejection, and update docs/tests.
+- **Convex:** production `useful-salamander-394` deployed from clean `fb86097` with message
+  `portal fb86097 runtime model guidance for no-plan drafts`. Schema validation passed with no
+  indexes deleted and the function count is 69. No schema, index, cron, environment, secret, or
+  executor change.
+- **Portal Worker:** version `19f32a0f-9a92-45db-aec4-f12dd22b3333` at 100%, deployment
+  `c4335775-b784-4f01-8067-44f901eaa99b`, message `portal fb860973bd42`. Previous rollback
+  version: `847194c6-4e00-4580-8c89-f4e98f16c63d` (`portal b5e9f43b3639`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb` and
+  `/embed/compiler-v2.wasm` remains
+  `a6644e6ba3e627f904bf2231a577d7f74764f2c90d6c6f7636955b1808509b6c`.
+- **Verification:** Root `pnpm check` and the production dry run passed. Live `/` returned 307;
+  `/sessions`, `/sign-in`, `/workflows`, `/workflows/new`, and both embed assets returned 200.
+  Anonymous Convex broker and claim requests returned 401 with `Cache-Control: no-store`; upload
+  without an allowed Origin returned 403 `no-store`. A production browser replay with Runtime
+  model Off confirmed one authoring call logged `stage: "no_plan"` with `judgeAvailable: false` and
+  the portal showed the actionable Runtime-model error; with Runtime model OpenAI selected, the
+  same prompt generated a valid bounded agent plan. Executor, capture processor, and landing-trial
+  services were not changed or restarted.
+- **Rollback:** roll the Worker back to `847194c6-4e00-4580-8c89-f4e98f16c63d`; redeploy Convex
+  from `b5e9f43`. No executor restart or rollback is needed.
+
 ## Automation deletion and authoring repair turns — 2026-12-16
 
 - **Commit:** `b5e9f43`. Automation detail pages add a confirmed admin **Delete** action that
