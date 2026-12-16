@@ -75,6 +75,36 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Automation deletion and authoring repair turns — 2026-12-16
+
+- **Commit:** `b5e9f43`. Automation detail pages add a confirmed admin **Delete** action that
+  permanently removes the automation, its activations, and its run history; active or queued runs
+  stop and the broker refuses further model or tool calls. Authoring and saved-plan patches now
+  receive up to three bounded validation repair turns with the exact validation error, and
+  `result_text` argument sources may reference earlier agent or read MCP step results.
+- **Convex:** production `useful-salamander-394` deployed from clean `b5e9f43` with message
+  `portal b5e9f43 automation deletion and authoring repair`. Schema validation passed with no
+  indexes deleted and the function count is 69, including `sessionAutomation:remove` and the
+  updated `validatePlan` result union. No schema, index, cron, environment, secret, or executor
+  change.
+- **Portal Worker:** version `847194c6-4e00-4580-8c89-f4e98f16c63d` at 100%, deployment
+  `84bb128c-c266-41d4-8323-f758d679cdaf`, message `portal b5e9f43b3639`. Previous rollback
+  version: `ad1dd71d-037c-4ab6-922d-2fc669b4a379` (`portal 644262186000`). Live `/embed/v2.js`
+  SHA-256 is `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb` (unchanged).
+  The rebuilt standalone `/embed/compiler-v2.wasm` SHA-256 is
+  `a6644e6ba3e627f904bf2231a577d7f74764f2c90d6c6f7636955b1808509b6c`; the current portal embed
+  does not request that asset.
+- **Verification:** Root `pnpm check` and the production dry run passed. Live `/` returned 307;
+  `/sessions`, `/sign-in`, `/workflows`, `/workflows/new`, `/embed/v2.js`, and
+  `/embed/compiler-v2.wasm` returned 200. Anonymous Convex broker and claim requests returned
+  401 with `Cache-Control: no-store`; upload without an allowed Origin returned 403 `no-store`.
+  Convex environment names remain unchanged and the deployed function spec includes
+  `sessionAutomation:remove`. Executor, capture processor, and landing-trial services were not
+  changed or restarted. Signed-in deletion, repair-turn generation, and production captures were
+  not exercised.
+- **Rollback:** roll the Worker back to `ad1dd71d-037c-4ab6-922d-2fc669b4a379`; redeploy Convex
+  from `6442621`. No executor restart or rollback is needed.
+
 ## Bounded agent steps — 2026-12-16
 
 - **Commit:** `6442621`. Plans keep deterministic MCP steps compiled to Code Mode and add an
