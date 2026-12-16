@@ -75,6 +75,28 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Processed recording interaction evidence — 2026-12-16
+
+- **Commit:** `3328127`. Session details now show processed recording interaction evidence.
+- **Portal Worker:** version `b93431ce-2872-4248-b416-a9283055704c` at 100%, deployment
+  `3c3a4cf2-8b74-4978-a57e-60fc97a12fb3`, message `portal 3328127f1440`. Previous rollback
+  version: `3d1fdd9f-9125-4f00-9bab-272df4dc960f` (deployment
+  `9caa0a09-4a28-4460-b5f5-7cf8870fa8b8`, message `portal ce69edfcfd2a`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`.
+- **No other deployment change:** Convex remains at `ce69edf`, the automation executor is
+  unchanged, and the capture processor and landing trial were not changed or restarted. No
+  tunnel or secret changes.
+- **Verification:** Root `pnpm check` passed before commit, and the production deploy script
+  passed build, dry run, and publish. Live `/` returned 307, `/sessions` returned 200, and
+  `/embed/v2.js` returned 200 with the unchanged SHA-256 above. The new route
+  `/api/recordings/not-a-recording/interactions?workspace=test` returned `404
+  {"error":"not_found"}` as JSON with `Cache-Control: no-store` and the hardened headers; for
+  this malformed recording id that is the current reader admission response, confirming no
+  auth or processor I/O occurred.
+- **Rollback:** roll the Worker back to version
+  `3d1fdd9f-9125-4f00-9bab-272df4dc960f`; no Convex, executor, processor, or trial rollback is
+  needed.
+
 ## Automation save auto-enable — 2026-12-16
 
 - **Commit:** `ce69edf`. The automation editor now places **Preview patch** inline with
