@@ -102,7 +102,7 @@ export function EmbedCard({
       </CardHeader>
 
       <CardContent className="space-y-4">
-        <div className="rounded-lg border border-border bg-muted/40 p-3">
+        <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[0.6875rem] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
               Publishable key
@@ -116,14 +116,14 @@ export function EmbedCard({
             />
           </div>
           <code
-            className="mt-2 block truncate font-mono text-xs text-foreground"
+            className="block truncate font-mono text-xs text-foreground"
             title={embed.publicKey}
           >
             {embed.publicKey}
           </code>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Button
             type="button"
             variant="secondary"
@@ -158,7 +158,7 @@ export function EmbedCard({
           ) : null}
         </div>
 
-        <div id={`embed-snippet-${embed._id}`}>
+        <div id={`embed-snippet-${embed._id}`} hidden={!showSnippet}>
           {showSnippet ? (
             <EmbedSnippet
               portalOrigin={portalOrigin}
@@ -170,12 +170,21 @@ export function EmbedCard({
         </div>
 
         {confirming ? (
-          <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+          <div className="border-t pt-4">
             <p className="text-sm font-medium text-foreground">Revoke this site?</p>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
               The install snippet stops working immediately. This can’t be undone.
             </p>
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirming(false)}
+                disabled={pending}
+              >
+                Cancel
+              </Button>
               <Button
                 type="button"
                 variant="destructive"
@@ -191,15 +200,6 @@ export function EmbedCard({
                   <Trash2 aria-hidden="true" className="size-4" />
                 )}
                 {pending ? 'Revoking…' : 'Revoke site'}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setConfirming(false)}
-                disabled={pending}
-              >
-                Cancel
               </Button>
             </div>
           </div>

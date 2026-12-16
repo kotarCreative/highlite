@@ -14,7 +14,8 @@ import { SessionsPageView } from '@/features/sessions/sessions-page';
 import type { QueuedRecording, QueuedRecordingsState } from '@/features/sessions/queued-recordings';
 import type { SessionsResource } from '@/features/sessions/use-sessions';
 
-vi.mock('@tanstack/react-router', () => ({
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tanstack/react-router')>()),
   Link: ({
     to,
     params,

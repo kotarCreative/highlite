@@ -83,14 +83,7 @@ function AutomationListData({
       <EmptyState
         icon={Workflow}
         title="No automations yet"
-        description="Create a named automation, review its exact generated plan, then choose whether to save it inactive or explicitly enable it."
-        action={
-          <Button variant="highlight" asChild>
-            <Link to="/workflows/new">
-              <Plus aria-hidden="true" /> New automation
-            </Link>
-          </Button>
-        }
+        description="Create your first automation to run after a recording finishes processing."
       />
     );
   }

@@ -13,19 +13,19 @@ export const WIZARD_STEPS: readonly WizardStep[] = [
     id: 'basics',
     title: 'Name & prompt',
     description:
-      'Give this automation a clear name, describe the outcome the generated plan should produce, and choose which registered site may start it (or all sites). The authoring model sees this prompt, not a recording.',
+      'Describe what should happen after a recording is processed and choose which sites can start this automation.',
   },
   {
     id: 'tools',
     title: 'Models & tools',
     description:
-      'Choose the one-time authoring model, whether runtime judgment is allowed, and the MCP connections the plan may use. Connection labels are shown exactly as saved.',
+      'Choose a model to draft the plan and the tools it can use. A separate runtime model is optional.',
   },
   {
     id: 'review',
     title: 'Generate, review & save',
     description:
-      'Generate the exact executable plan, review every step, then save an inactive draft or explicitly approve and enable it.',
+      'Review each step before saving. The draft stays inactive until you approve and enable it.',
   },
 ] as const;
 

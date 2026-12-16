@@ -53,7 +53,7 @@ export function StatePanel({
         role={loading ? 'status' : undefined}
         aria-live={loading ? 'polite' : undefined}
         aria-busy={loading || undefined}
-        className={cn(surface, 'px-3 py-4', className)}
+        className={cn('py-2', className)}
       >
         <div className="flex items-start gap-2">
           {Glyph ? (

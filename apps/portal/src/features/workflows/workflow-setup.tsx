@@ -209,63 +209,66 @@ export function ModelsAndToolsFields({
           .
         </p>
       ) : (
-        <div className="grid gap-5 sm:grid-cols-2">
-          <div className="min-w-0 space-y-3">
-            <div className="space-y-1">
-              <h3 className="text-sm font-medium">Generate with</h3>
-              <p className="text-xs leading-5 text-muted-foreground">
-                Drafts the plan once. Runtime judgment is a separate choice.
-              </p>
+        <div className="@container">
+          <div className="grid gap-5 @lg:grid-cols-2 @lg:gap-y-3">
+            <div className="grid min-w-0 gap-3 @lg:row-span-3 @lg:grid-rows-subgrid">
+              <div className="space-y-1">
+                <h3 className="text-sm font-medium">Generate with</h3>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Drafts the plan once. Runtime judgment is a separate choice.
+                </p>
+              </div>
+              <ProviderSelect
+                id={authoringProviderId}
+                label="Provider"
+                choices={modelChoices}
+                value={modelId}
+                unavailableLabel={savedLabel(modelId)}
+                disabled={disabled}
+                onChange={(id) => onModelChange(id, defaultModelFor(id))}
+              />
+              <ModelSelect
+                id={authoringModelId}
+                label="Model"
+                options={authoringModels}
+                value={model}
+                placeholder={modelId === null ? 'Choose a provider first' : 'Choose a model'}
+                disabled={disabled || modelId === null}
+                onChange={onModelSelect}
+              />
             </div>
-            <ProviderSelect
-              id={authoringProviderId}
-              label="Provider"
-              choices={modelChoices}
-              value={modelId}
-              unavailableLabel={savedLabel(modelId)}
-              disabled={disabled}
-              onChange={(id) => onModelChange(id, defaultModelFor(id))}
-            />
-            <ModelSelect
-              id={authoringModelId}
-              label="Model"
-              options={authoringModels}
-              value={model}
-              placeholder={modelId === null ? 'Choose a provider first' : 'Choose a model'}
-              disabled={disabled || modelId === null}
-              onChange={onModelSelect}
-            />
-          </div>
-          <div className="min-w-0 space-y-3">
-            <div className="space-y-1">
-              <h3 className="text-sm font-medium">
-                Runtime model
-                <span className="font-normal text-muted-foreground"> (optional)</span>
-              </h3>
-              <p className="text-xs leading-5 text-muted-foreground">
-                Off keeps the plan deterministic. Choose a provider and model when the prompt should
-                analyze the recording or include screenshots; judgment and agent steps use it.
-              </p>
+            <div className="grid min-w-0 gap-3 @lg:row-span-3 @lg:grid-rows-subgrid">
+              <div className="space-y-1">
+                <h3 className="text-sm font-medium">
+                  Runtime model
+                  <span className="font-normal text-muted-foreground"> (optional)</span>
+                </h3>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Off keeps the plan deterministic. Choose a provider and model when the prompt
+                  should analyze the recording or include screenshots; judgment and agent steps use
+                  it.
+                </p>
+              </div>
+              <ProviderSelect
+                id={runtimeProviderId}
+                label="Provider"
+                choices={modelChoices}
+                value={judgeModelId}
+                optional
+                unavailableLabel={savedLabel(judgeModelId)}
+                disabled={disabled}
+                onChange={(id) => onJudgeChange(id, defaultModelFor(id))}
+              />
+              <ModelSelect
+                id={runtimeModelId}
+                label="Model"
+                options={runtimeModels}
+                value={judgeModel}
+                placeholder={judgeModelId === null ? 'Off' : 'Choose a model'}
+                disabled={disabled || judgeModelId === null}
+                onChange={onJudgeModelSelect}
+              />
             </div>
-            <ProviderSelect
-              id={runtimeProviderId}
-              label="Provider"
-              choices={modelChoices}
-              value={judgeModelId}
-              optional
-              unavailableLabel={savedLabel(judgeModelId)}
-              disabled={disabled}
-              onChange={(id) => onJudgeChange(id, defaultModelFor(id))}
-            />
-            <ModelSelect
-              id={runtimeModelId}
-              label="Model"
-              options={runtimeModels}
-              value={judgeModel}
-              placeholder={judgeModelId === null ? 'Off' : 'Choose a model'}
-              disabled={disabled || judgeModelId === null}
-              onChange={onJudgeModelSelect}
-            />
           </div>
         </div>
       )}
@@ -290,7 +293,7 @@ export function ModelsAndToolsFields({
         ) : (
           <fieldset disabled={disabled}>
             <legend className="sr-only">Allowed MCP connections</legend>
-            <ul className="divide-y rounded-lg border">
+            <ul className="divide-y">
               {mcp.map(({ connection, label, detail }) => {
                 const checked = connectionIds.includes(connection._id);
                 const connected = isConnected(connection);
@@ -299,7 +302,7 @@ export function ModelsAndToolsFields({
                   <li key={connection._id}>
                     <label
                       className={cn(
-                        'flex items-center gap-2.5 px-3 py-2',
+                        'flex items-center gap-2.5 py-2',
                         inputDisabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
                       )}
                     >

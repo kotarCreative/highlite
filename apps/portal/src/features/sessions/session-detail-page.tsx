@@ -1,8 +1,7 @@
-import { Link } from '@tanstack/react-router';
-import { ArrowLeft, Download } from 'lucide-react';
+import { Download } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { PageHeading } from '@/components/portal/page-heading';
+import { PageBackLink, PageHeading } from '@/components/portal/page-heading';
 import { Skeleton } from '@/components/ui/skeleton';
 import { sessionBundleUrl, type SessionDetail } from '@/features/sessions/session-contract';
 import {
@@ -17,18 +16,6 @@ import { SessionCommentsCard, SessionSummaryCard } from '@/features/sessions/ses
 import { SessionsErrorNotice } from '@/features/sessions/sessions-notice';
 import { useSessionDetail } from '@/features/sessions/use-sessions';
 
-function BackToSessions() {
-  return (
-    <Link
-      to="/sessions"
-      className="focus-ring inline-flex items-center gap-1.5 rounded-sm text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
-    >
-      <ArrowLeft aria-hidden="true" className="size-4" />
-      All sessions
-    </Link>
-  );
-}
-
 function SessionDetailView({ session, orgId }: { session: SessionDetail; orgId: string }) {
   const host = sessionHost(session.pageUrl);
   const bundleUrl = sessionBundleUrl(orgId, session.sessionId);
@@ -38,32 +25,32 @@ function SessionDetailView({ session, orgId }: { session: SessionDetail; orgId: 
 
   return (
     <div className="space-y-6">
-      <BackToSessions />
-
-      <PageHeading
-        title={sessionDisplayTitle(session)}
-        description={
-          <div className="flex flex-wrap gap-x-4 gap-y-1">
-            <span>{formatSessionDate(session.receivedAtMs)}</span>
-            {host ? <span>{host}</span> : null}
-            <span>{timing}</span>
-          </div>
-        }
-        actions={
-          <Button asChild>
-            <a
-              href={bundleUrl}
-              download
-              referrerPolicy="no-referrer"
-              aria-label="Download the session ZIP"
-            >
-              <Download aria-hidden="true" className="size-4" />
-              Download ZIP
-            </a>
-          </Button>
-        }
-      />
-
+      <div className="space-y-3">
+        <PageBackLink to="/sessions">All sessions</PageBackLink>
+        <PageHeading
+          title={sessionDisplayTitle(session)}
+          description={
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              <span>{formatSessionDate(session.receivedAtMs)}</span>
+              {host ? <span>{host}</span> : null}
+              <span>{timing}</span>
+            </div>
+          }
+          actions={
+            <Button asChild>
+              <a
+                href={bundleUrl}
+                download
+                referrerPolicy="no-referrer"
+                aria-label="Download the session ZIP"
+              >
+                <Download aria-hidden="true" className="size-4" />
+                Download ZIP
+              </a>
+            </Button>
+          }
+        />
+      </div>
       <section aria-labelledby="session-screenshots-heading" className="space-y-3">
         <h2
           id="session-screenshots-heading"
@@ -126,7 +113,7 @@ export function SessionDetailPage({ orgId, sessionId }: SessionDetailPageProps) 
   if (session.status === 'error') {
     return (
       <div className="space-y-6">
-        <BackToSessions />
+        <PageBackLink to="/sessions">All sessions</PageBackLink>
         <SessionsErrorNotice code={session.code} subject="session" onRetry={session.retry} />
       </div>
     );

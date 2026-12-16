@@ -1,12 +1,10 @@
-import { Link } from '@tanstack/react-router';
 import { useQuery_experimental } from 'convex/react';
-import { ArrowLeft, LockKeyhole } from 'lucide-react';
+import { LockKeyhole } from 'lucide-react';
 import { useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
-import { PageHeading } from '@/components/portal/page-heading';
+import { PageBackLink, PageHeading } from '@/components/portal/page-heading';
 import { StatePanel } from '@/components/portal/state-panel';
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api } from '@/features/backend/api';
 import type { Id } from '@/features/backend/api';
@@ -42,35 +40,25 @@ function EditorSkeleton() {
 
 function EditorShell({
   title,
-  description,
   automationId,
   children,
 }: {
   title: string;
-  description: string;
   automationId: string | null;
   children: React.ReactNode;
 }) {
   return (
     <div className="space-y-6">
-      <PageHeading
-        eyebrow="Automations"
-        title={title}
-        description={description}
-        actions={
-          <Button variant="ghost" asChild>
-            {automationId ? (
-              <Link to="/workflows/$automationId" params={{ automationId }}>
-                <ArrowLeft aria-hidden="true" /> Back to automation
-              </Link>
-            ) : (
-              <Link to="/workflows">
-                <ArrowLeft aria-hidden="true" /> All automations
-              </Link>
-            )}
-          </Button>
-        }
-      />
+      <div className="space-y-3">
+        {automationId ? (
+          <PageBackLink to="/workflows/$automationId" params={{ automationId }}>
+            Back to automation
+          </PageBackLink>
+        ) : (
+          <PageBackLink to="/workflows">All automations</PageBackLink>
+        )}
+        <PageHeading title={title} />
+      </div>
       {children}
     </div>
   );
@@ -95,11 +83,7 @@ export function NewAutomationPage({
 
   if (!isAdmin) {
     return (
-      <EditorShell
-        title="New automation"
-        description="Only workspace owners and admins can create automations."
-        automationId={null}
-      >
+      <EditorShell title="New automation" automationId={null}>
         <StatePanel
           icon={LockKeyhole}
           title="Automations are admin-only"
@@ -118,7 +102,7 @@ export function NewAutomationPage({
           : null,
     );
     return (
-      <EditorShell title="New automation" description="" automationId={null}>
+      <EditorShell title="New automation" automationId={null}>
         {error.code === 'workspace_changed' ? (
           <WorkspaceSwitching />
         ) : (
@@ -136,7 +120,7 @@ export function NewAutomationPage({
 
   if (integrations.status === 'pending' || siteOptions.status === 'pending') {
     return (
-      <EditorShell title="New automation" description="" automationId={null}>
+      <EditorShell title="New automation" automationId={null}>
         <EditorSkeleton />
       </EditorShell>
     );
@@ -144,18 +128,14 @@ export function NewAutomationPage({
 
   if (!integrations.data || !siteOptions.data) {
     return (
-      <EditorShell title="New automation" description="" automationId={null}>
+      <EditorShell title="New automation" automationId={null}>
         <WorkspaceSwitching />
       </EditorShell>
     );
   }
 
   return (
-    <EditorShell
-      title="New automation"
-      description="A guided walkthrough: name it, choose a site, choose models and tools, then review and save."
-      automationId={null}
-    >
+    <EditorShell title="New automation" automationId={null}>
       <AutomationEditor
         key={`${expectedOrgId}-${attempt}`}
         expectedOrgId={expectedOrgId}
@@ -249,11 +229,7 @@ export function EditAutomationPage({
 }) {
   if (!isAdmin) {
     return (
-      <EditorShell
-        title="Edit automation"
-        description="Only workspace owners and admins can edit automations."
-        automationId={automationId}
-      >
+      <EditorShell title="Edit automation" automationId={automationId}>
         <StatePanel
           icon={LockKeyhole}
           title="Automations are admin-only"
@@ -264,11 +240,7 @@ export function EditAutomationPage({
   }
 
   return (
-    <EditorShell
-      title="Edit automation"
-      description="The guided walkthrough loads this automation's saved data. Saving never enables it."
-      automationId={automationId}
-    >
+    <EditorShell title="Edit automation" automationId={automationId}>
       <EditAutomationData
         expectedOrgId={expectedOrgId}
         automationId={automationId as Id<'sessionAutomations'>}

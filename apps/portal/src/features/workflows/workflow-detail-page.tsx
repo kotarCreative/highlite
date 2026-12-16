@@ -1,7 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery_experimental } from 'convex/react';
 import {
-  ArrowLeft,
   CircleDot,
   LoaderCircle,
   LockKeyhole,
@@ -14,7 +13,7 @@ import {
 import { useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
-import { PageHeading } from '@/components/portal/page-heading';
+import { PageBackLink, PageHeading } from '@/components/portal/page-heading';
 import { StatePanel } from '@/components/portal/state-panel';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -118,13 +117,6 @@ function AutomationDetailData({
         icon={Workflow}
         title="Automation not found"
         description="It may belong to another workspace or no longer exist."
-        action={
-          <Button variant="outline" asChild>
-            <Link to="/workflows">
-              <ArrowLeft aria-hidden="true" /> All automations
-            </Link>
-          </Button>
-        }
       />
     );
   }
@@ -413,7 +405,7 @@ function AutomationDetailData({
         </div>
 
         {detail.canvas ? (
-          <WorkflowCanvas plan={detail.canvas.plan} steps={detail.canvas.steps} />
+          <WorkflowCanvas framed plan={detail.canvas.plan} steps={detail.canvas.steps} />
         ) : (
           <StatePanel
             icon={Workflow}
@@ -423,13 +415,6 @@ function AutomationDetailData({
               legacyDraft
                 ? 'Edit this automation to generate and save a current plan. Nothing is converted or replayed automatically.'
                 : 'Edit this automation to generate and save an exact plan.'
-            }
-            action={
-              <Button variant="outline" asChild>
-                <Link to="/workflows/$automationId/edit" params={{ automationId: detail.id }}>
-                  <Pencil aria-hidden="true" /> Edit automation
-                </Link>
-              </Button>
             }
           />
         )}
@@ -455,18 +440,10 @@ export function AutomationDetailPage({
   const typedId = automationId as Id<'sessionAutomations'>;
   return (
     <div className="space-y-6">
-      <PageHeading
-        eyebrow={workspaceName}
-        title="Automation"
-        description="One named automation, its exact workflow, and only its own recent runs."
-        actions={
-          <Button variant="ghost" asChild>
-            <Link to="/workflows">
-              <ArrowLeft aria-hidden="true" /> All automations
-            </Link>
-          </Button>
-        }
-      />
+      <div className="space-y-3">
+        <PageBackLink to="/workflows">All automations</PageBackLink>
+        <PageHeading eyebrow={workspaceName} title="Automation" />
+      </div>
       {isAdmin ? (
         <AutomationDetailData
           key={`${expectedOrgId}-${automationId}-${attempt}`}

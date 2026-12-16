@@ -246,9 +246,11 @@ function useStepInspector(graph: ReturnType<typeof buildWorkflowGraph>) {
 export function WorkflowCanvas({
   plan,
   steps,
+  framed = false,
 }: {
   plan: WorkflowPlan;
   steps: readonly WorkflowPlanFlowStep[];
+  framed?: boolean;
 }) {
   const graph = useMemo(() => buildWorkflowGraph(plan, steps), [plan, steps]);
   const { selectedId, setSelectedId, selected, stepCount } = useStepInspector(graph);
@@ -507,7 +509,7 @@ export function WorkflowCanvas({
   return (
     <section
       aria-labelledby="automation-flow-heading"
-      className="overflow-hidden rounded-2xl border bg-card shadow-sm"
+      className={cn('overflow-hidden', framed && 'rounded-xl border bg-card shadow-sm')}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">

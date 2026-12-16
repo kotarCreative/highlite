@@ -1,5 +1,4 @@
-import { Link } from '@tanstack/react-router';
-import { ArrowLeft, Images, TriangleAlert } from 'lucide-react';
+import { Images, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
@@ -9,25 +8,13 @@ import type { RecordingsFailureCode } from '@/features/recordings/api';
 import { recordingsErrorCopy } from '@/features/recordings/error-copy';
 import { RecordingFrames } from '@/features/recordings/recording-frames';
 import { RecordingLabels } from '@/features/recordings/processed-recordings';
-import { PageHeading } from '@/components/portal/page-heading';
+import { PageBackLink, PageHeading } from '@/components/portal/page-heading';
 import { formatSessionDate } from '@/features/sessions/format';
 import {
   useProcessedRecordings,
   useRecordingArtifact,
   type ProcessedRecording,
 } from '@/features/recordings/use-processed-recordings';
-
-function BackToSessions() {
-  return (
-    <Link
-      to="/sessions"
-      className="focus-ring inline-flex items-center gap-1.5 rounded-sm text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
-    >
-      <ArrowLeft aria-hidden="true" className="size-4" />
-      All sessions
-    </Link>
-  );
-}
 
 function RecordingErrorNotice({
   code,
@@ -127,8 +114,10 @@ function RecordingDetailView({
 }) {
   return (
     <div className="space-y-6">
-      <BackToSessions />
-      <RecordingHeading recording={recording} />
+      <div className="space-y-3">
+        <PageBackLink to="/sessions">All sessions</PageBackLink>
+        <RecordingHeading recording={recording} />
+      </div>
 
       {recording.status === 'failed' ? (
         <StatePanel
@@ -147,7 +136,7 @@ function RecordingDetailView({
 function RecordingNotFound() {
   return (
     <div className="space-y-6">
-      <BackToSessions />
+      <PageBackLink to="/sessions">All sessions</PageBackLink>
       <StatePanel
         icon={Images}
         titleAs="h2"
@@ -174,7 +163,7 @@ function RecordingDetailQuery({
   if (list.status === 'unavailable') {
     return (
       <div className="space-y-6">
-        <BackToSessions />
+        <PageBackLink to="/sessions">All sessions</PageBackLink>
         <ErrorNotice
           title="Couldn’t load this recording"
           description="The recording result couldn’t be read. Retrying reloads this read only; it doesn’t re-run processing."

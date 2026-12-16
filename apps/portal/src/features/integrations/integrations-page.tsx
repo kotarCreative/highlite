@@ -5,7 +5,7 @@ import { Link } from '@tanstack/react-router';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
 import { PageHeading } from '@/components/portal/page-heading';
-import { EmptyState, StatePanel } from '@/components/portal/state-panel';
+import { StatePanel } from '@/components/portal/state-panel';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -255,10 +255,6 @@ function IntegrationsPanelBody({
   const overview = overviewResult.data;
   if (!overview) return null;
   const providers = overview.providers;
-  const firstConnectable =
-    providers.find(
-      (provider) => provider.connectable && !provider.capabilities.includes('tools.mcp'),
-    ) ?? providers.find((provider) => provider.connectable);
 
   function providerFor(connection: IntegrationConnection): IntegrationProvider | null {
     return providers.find((provider) => provider.id === connection.providerId) ?? null;
@@ -326,31 +322,13 @@ function IntegrationsPanelBody({
               >
                 Connections
               </h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Model providers and MCP tools connected to this workspace.
-              </p>
             </div>
 
             {overview.connections.length === 0 ? (
-              <EmptyState
-                icon={Plug}
-                titleAs="h3"
-                title="No connections yet"
-                description="Add a model provider or an MCP server."
-                action={
-                  firstConnectable && overview.secretStorageConfigured ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setEditor({ provider: firstConnectable, connection: null })}
-                    >
-                      <Plus aria-hidden="true" className="size-4" />
-                      Connect {firstConnectable.name}
-                    </Button>
-                  ) : null
-                }
-              />
+              <p className="text-sm text-muted-foreground">
+                No connections yet. Choose a model provider or MCP server from Available
+                connections.
+              </p>
             ) : (
               <ul className="divide-y overflow-hidden rounded-xl border bg-card">
                 {overview.connections.map((connection) => {
