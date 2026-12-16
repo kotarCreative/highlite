@@ -21,12 +21,12 @@ import {
   isCaptureUploadId,
   newCaptureClaimToken,
   newCaptureSessionId,
-  normalizeCaptureOrigin,
 } from './captures/capturePolicy';
 import { enqueueSessionAutomation } from './automations/sessionAutomation';
+import { matchingSiteOrigins, normalizeSiteOriginPattern } from './captures/embedPolicy';
+import { resolveRegisteredSite } from './captures/registeredSite';
 import { normalizeSessionMetadata } from './captures/sessionMetadata';
 import { requireTenantForExpectedOrg } from './lib/tenant';
-import { isValidPublicKey, tryNormalizeWebsiteOrigin } from './lib/validation';
 
 const metadataValidator = v.record(v.string(), v.string());
 const processingOutcome = v.union(v.literal('processed'), v.literal('failed'));
@@ -86,7 +86,8 @@ type SiteScope = {
  * bytes against a stale association.
  */
 async function siteStillOwnsUpload(ctx: MutationCtx, scope: SiteScope): Promise<boolean> {
-  if (!isCaptureOrgId(scope.orgId) || normalizeCaptureOrigin(scope.origin) !== scope.origin) {
+  const pattern = normalizeSiteOriginPattern(scope.origin);
+  if (!isCaptureOrgId(scope.orgId) || !pattern.ok || pattern.value !== scope.origin) {
     return false;
   }
 
@@ -200,7 +201,7 @@ const captureSiteValidator = v.object({
 /**
  * Resolve the site that a browser upload claims to belong to.
  *
- * This is a server-side lookup by the opaque public key and the exact request
+ * This is a server-side lookup by the opaque public key and a matching concrete
  * Origin. It returns the trusted workspace organization only after the embed
  * row, its workspace, and the Better Auth organization still exist. It never
  * accepts a workspace, organization, or origin from a token or client value,
@@ -213,48 +214,24 @@ export const resolveUploadSite = internalQuery({
   },
   returns: v.union(v.null(), captureSiteValidator),
   handler: async (ctx, args) => {
-    if (!isValidPublicKey(args.publicKey)) {
-      return null;
-    }
-    const origin = tryNormalizeWebsiteOrigin(args.origin);
-    if (origin === null) {
+    const site = await resolveRegisteredSite(ctx, args.publicKey, args.origin);
+    if (site === null) {
       return null;
     }
 
-    const embed = await ctx.db
-      .query('embeds')
-      .withIndex('by_public_key_origin', (q) =>
-        q.eq('publicKey', args.publicKey).eq('origin', origin),
-      )
-      .unique();
-    if (embed === null) {
-      return null;
-    }
-
-    const workspace = await ctx.db.get('workspaces', embed.workspaceId);
-    if (workspace === null) {
-      return null;
-    }
-
-    const organizationExists = await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
-      organizationId: workspace.orgId,
-    });
-    if (!organizationExists) {
-      return null;
-    }
-
+    const { embed, orgId } = site;
     return {
       embedId: embed._id,
       publicKey: embed.publicKey,
       origin: embed.origin,
-      orgId: workspace.orgId,
+      orgId,
     };
   },
 });
 
 /**
  * Bounded preflight lookup. A CORS preflight cannot carry the Authorization
- * header, so it can only assert that the exact Origin belongs to some live
+ * header, so it can only assert that the concrete Origin matches some
  * registered site. This grants nothing beyond the CORS echo for that origin;
  * the POST independently resolves and verifies the site capability before it
  * reads a byte.
@@ -265,21 +242,16 @@ export const originHasRegisteredSite = internalQuery({
   },
   returns: v.boolean(),
   handler: async (ctx, args) => {
-    const origin = tryNormalizeWebsiteOrigin(args.origin);
-    if (origin === null) {
-      return false;
+    for (const origin of matchingSiteOrigins(args.origin)) {
+      const embed = await ctx.db
+        .query('embeds')
+        .withIndex('by_origin', (q) => q.eq('origin', origin))
+        .first();
+      if (embed && (await ctx.db.get('workspaces', embed.workspaceId))) {
+        return true;
+      }
     }
-
-    const embed = await ctx.db
-      .query('embeds')
-      .withIndex('by_origin', (q) => q.eq('origin', origin))
-      .first();
-    if (embed === null) {
-      return false;
-    }
-
-    const workspace = await ctx.db.get('workspaces', embed.workspaceId);
-    return workspace !== null;
+    return false;
   },
 });
 
@@ -343,6 +315,12 @@ export const reserveUpload = internalMutation({
 
     if (existing !== null) {
       if (existing.expiresAt > now) {
+        // A live retry key belongs to one registered site. A different site can
+        // never observe or reuse the session created for another site; legacy
+        // rows without an embed id keep their historical idempotency behavior.
+        if (existing.embedId !== undefined && existing.embedId !== args.embedId) {
+          return { kind: 'rejected' as const };
+        }
         if (
           existing.status === 'processed' ||
           existing.status === 'failed' ||
@@ -368,6 +346,7 @@ export const reserveUpload = internalMutation({
       orgId: args.orgId,
       uploadId: args.uploadId,
       sessionId,
+      embedId: args.embedId,
       status: 'reserved',
       sizeBytes: args.sizeBytes,
       ...(metadata !== undefined ? { metadata } : {}),
@@ -403,11 +382,12 @@ export const finalizeUpload = internalMutation({
      * Versioned pre-recording disclosure opt-in from the upload request. Version
      * 1 is the legacy automatic Jira-graph marker; version 2 is the
      * model-driven session-automation marker; version 3 adds the reviewed
-     * issue-create disclosure. Only the first reserved→queued transition
-     * records it; an idempotent repeat never changes an already finalized row
-     * or upgrades its marker.
+     * issue-create disclosure; version 4 adds judge access to recorded
+     * interactions and selected screenshots. Only the first reserved→queued
+     * transition records it; an idempotent repeat never changes an already
+     * finalized row or upgrades its marker.
      */
-    workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2), v.literal(3))),
+    workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2), v.literal(3), v.literal(4))),
   },
   returns: finalizeResultValidator,
   handler: async (ctx, args) => {
@@ -425,6 +405,10 @@ export const finalizeUpload = internalMutation({
 
     const row = await ctx.db.get(args.reservationId);
     if (row === null || row.orgId !== args.orgId) {
+      await ctx.storage.delete(args.storageId);
+      return { kind: 'retry' as const };
+    }
+    if (row.embedId !== undefined && row.embedId !== args.embedId) {
       await ctx.storage.delete(args.storageId);
       return { kind: 'retry' as const };
     }
@@ -458,6 +442,9 @@ export const finalizeUpload = internalMutation({
 
     await ctx.db.patch(row._id, {
       status: 'queued',
+      // New reservations already carry the site; attach it while finalizing a
+      // legacy reserved row so it becomes authoritative from here on.
+      embedId: args.embedId,
       storageId: args.storageId,
       expiresAt: now + CAPTURE_SOURCE_TTL_MS,
       ...(args.workflowDisclosure !== undefined

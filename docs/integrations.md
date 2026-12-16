@@ -80,8 +80,9 @@ all discovered tools, including destructive ones. Every write or destructive ste
 in the reviewed plan and requires exact approval, and all steps run within the shared per-run
 budgets; each write step is claimed once and an uncertain write is never retried. The optional
 operator catalog stays separately pinned with its deployment-configured `read`/`automatic` tool
-modes and permits at most one write per connection per run. Existing recording disclosure markers
-remain unchanged.
+modes and permits at most one write per connection per run. Recording disclosure marker versions
+remain cumulative: judges require version 4 for on-demand recorded interactions and screenshots;
+deterministic writes require version 3 and deterministic reads require version 2.
 
 Highlite follows MCP tool-list pagination within its discovery limits. The authoring model
 receives a bounded, prompt-relevant metadata shortlist on its first turn and may search more

@@ -1,7 +1,9 @@
+import type { Id } from '@/features/backend/api';
 import type {
   AutomationLifecycle,
   SessionAutomationDetail,
   SessionAutomationSummary,
+  SiteOption,
 } from './types';
 
 export type AutomationStatusPresentation = {
@@ -65,4 +67,73 @@ export function automationSummaryStatus(summary: SessionAutomationSummary) {
     status: automationStatusPresentation(summary.status),
     operation: automationRunInProgressLabel(summary.runInProgress),
   };
+}
+
+export const ALL_SITES_LABEL = 'All sites';
+export const REMOVED_SITE_LABEL = 'Site removed';
+
+export type SiteTargetResolution = {
+  label: string;
+  site: SiteOption | null;
+  /** True when the target id is set but no longer belongs to the workspace. */
+  missing: boolean;
+};
+
+/** Resolve a saved site id against the workspace's current site options. */
+export function resolveSiteTarget(
+  embedId: Id<'embeds'> | null | undefined,
+  sites: readonly SiteOption[],
+): SiteTargetResolution {
+  if (embedId === null || embedId === undefined) {
+    return { label: ALL_SITES_LABEL, site: null, missing: false };
+  }
+  const site = sites.find((entry) => entry.id === embedId) ?? null;
+  return site
+    ? { label: site.name, site, missing: false }
+    : { label: REMOVED_SITE_LABEL, site: null, missing: true };
+}
+
+export function siteTargetLabel(
+  embedId: Id<'embeds'> | null | undefined,
+  sites: readonly SiteOption[],
+): string {
+  return resolveSiteTarget(embedId, sites).label;
+}
+
+/**
+ * The list shows the enabled revision's target when one is active, otherwise
+ * the saved draft target.
+ */
+export function automationSummarySiteId(
+  summary: SessionAutomationSummary,
+): Id<'embeds'> | null | undefined {
+  return summary.status === 'enabled' && summary.activeRevision !== null
+    ? summary.activeEmbedId
+    : summary.embedId;
+}
+
+export function automationSummarySiteTarget(
+  summary: SessionAutomationSummary,
+  sites: readonly SiteOption[],
+): SiteTargetResolution {
+  return resolveSiteTarget(automationSummarySiteId(summary), sites);
+}
+
+export type AutomationDetailSiteTargets = {
+  draft: SiteTargetResolution;
+  /** Present only when a revision is active. */
+  active: SiteTargetResolution | null;
+  activeDiffers: boolean;
+};
+
+export function automationDetailSiteTargets(
+  detail: SessionAutomationDetail,
+  sites: readonly SiteOption[],
+): AutomationDetailSiteTargets {
+  const draft = resolveSiteTarget(detail.draft.embedId, sites);
+  const active =
+    detail.activeRevision !== null ? resolveSiteTarget(detail.activeEmbedId, sites) : null;
+  const draftId = detail.draft.embedId ?? null;
+  const activeId = detail.activeEmbedId ?? null;
+  return { draft, active, activeDiffers: active !== null && activeId !== draftId };
 }

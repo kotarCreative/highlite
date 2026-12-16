@@ -20,6 +20,10 @@ import {
 import { MCP_CUSTOM_PROVIDER_ID, MCP_OAUTH_PROVIDER_ID, MCP_SERVERS_ENV } from './integrations/mcp';
 import { automationActionsUrl } from './sessionAutomationAction';
 import { enqueueSessionAutomation } from './automations/sessionAutomation';
+import {
+  mintWorkflowPlanApproval,
+  verifyWorkflowPlanApproval,
+} from './automations/workflowPlanApproval';
 import { buildWorkflowPlan } from './automations/workflowPlan';
 import type { WorkflowPlan } from './automations/workflowPlan';
 
@@ -190,6 +194,30 @@ async function seedWorkspace(t: Test, orgId: string): Promise<Id<'workspaces'>> 
   return await t.run(
     async (ctx) =>
       await ctx.db.insert('workspaces', { orgId, createdAt: Date.now(), createdBy: 'test' }),
+  );
+}
+
+let siteSeedCounter = 0;
+
+async function seedEmbed(
+  t: Test,
+  workspaceId: Id<'workspaces'>,
+  options: { name?: string; origin?: string } = {},
+): Promise<Id<'embeds'>> {
+  siteSeedCounter += 1;
+  const origin = options.origin ?? `https://automation-site-${siteSeedCounter}.example.test`;
+  const publicKey = `pk_test_automation_${String(siteSeedCounter).padStart(20, '0')}`;
+  return await t.run(
+    async (ctx) =>
+      await ctx.db.insert('embeds', {
+        workspaceId,
+        name: options.name ?? `Automation site ${siteSeedCounter}`,
+        origin,
+        publicKey,
+        metadata: {},
+        createdAt: Date.now(),
+        createdBy: 'test',
+      }),
   );
 }
 
@@ -417,8 +445,9 @@ async function seedCapture(
   options: {
     orgId: string;
     createdAt: number;
-    disclosure?: 1 | 2 | 3;
+    disclosure?: 1 | 2 | 3 | 4;
     status?: 'queued' | 'processed';
+    embedId?: Id<'embeds'>;
   },
 ) {
   const sessionId = nextId('cap');
@@ -430,9 +459,10 @@ async function seedCapture(
       orgId: options.orgId,
       uploadId: nextId('upl'),
       sessionId,
+      ...(options.embedId !== undefined ? { embedId: options.embedId } : {}),
       status: options.status ?? 'queued',
       sizeBytes: 4,
-      workflowDisclosure: options.disclosure ?? 3,
+      workflowDisclosure: options.disclosure ?? 4,
       storageId,
       createdAt: options.createdAt,
       expiresAt: Date.now() + 60 * 60 * 1000,
@@ -462,9 +492,13 @@ function mockFetch(options: {
   executor?: () => Response;
   authoringDraft?: unknown;
   provider?: () => Response;
+  sessionContext?: unknown;
+  frameBytes?: Uint8Array;
   mcpTools?: Array<Record<string, unknown>>;
   mcpToolPages?: Record<string, { tools: Array<Record<string, unknown>>; nextCursor?: string }>;
   destructiveWrite?: boolean;
+  mcpIsError?: boolean;
+  mcpErrorMessage?: string;
   mcpUrl?: string;
   tokenUrl?: string;
   token?: string;
@@ -487,11 +521,30 @@ function mockFetch(options: {
         expires_in: 120,
       });
     }
-    if (url.startsWith(ARTIFACT_ORIGIN)) return Response.json(artifact(options.frames));
+    if (url.startsWith(ARTIFACT_ORIGIN)) {
+      if (url.endsWith('/context')) {
+        return options.sessionContext === undefined
+          ? new Response(null, { status: 404 })
+          : Response.json(options.sessionContext);
+      }
+      if (/\/frames\/\d+$/.test(url)) {
+        return options.frameBytes === undefined
+          ? new Response(null, { status: 404 })
+          : new Response(new Blob([new Uint8Array(options.frameBytes)], { type: 'image/png' }), {
+              status: 200,
+              headers: { 'Content-Type': 'image/png' },
+            });
+      }
+      return Response.json(artifact(options.frames));
+    }
     if (url === EXECUTOR_URL || url === automationActionsUrl(EXECUTOR_URL)) {
       return options.executor
         ? options.executor()
-        : Response.json({ status: 'completed', toolCalls: 2 });
+        : Response.json({
+            status: 'completed',
+            toolCalls: 2,
+            outcome: { code: 'stop', reason: 'Approved write completed.' },
+          });
     }
     if (url.startsWith('https://api.openai.com/') || url.startsWith('https://api.anthropic.com/')) {
       if (options.provider) return options.provider();
@@ -518,6 +571,18 @@ function mockFetch(options: {
                 }),
           )
         : '{"decision":true,"reason":"ok"}';
+      if (url === 'https://api.openai.com/v1/responses') {
+        return Response.json({
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: content }],
+            },
+          ],
+        });
+      }
       return Response.json({
         choices: [
           {
@@ -591,7 +656,14 @@ function mockFetch(options: {
         return Response.json({
           jsonrpc: '2.0',
           id: rpc.id,
-          result: { content: [{ type: 'text', text: 'ok' }] },
+          result: options.mcpIsError
+            ? {
+                isError: true,
+                content: options.mcpErrorMessage
+                  ? [{ type: 'text', text: options.mcpErrorMessage }]
+                  : [],
+              }
+            : { content: [{ type: 'text', text: 'ok' }] },
         });
       throw new Error(`Unexpected MCP method ${String(rpc.method)}`);
     }
@@ -2180,7 +2252,115 @@ describe('generic workflow dispatch and broker', () => {
     await t.action(internal.sessionAutomationAction.run, { runId: run!._id });
     const finished = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run!._id));
     expect(finished?.status).toBe('skipped');
+    expect(finished?.outcome).toEqual({ code: 'empty_input' });
     expect(calls.map((call) => call.url)).toEqual([expect.stringContaining(ARTIFACT_ORIGIN)]);
+  });
+
+  test('stores bounded stop reason and failing tool step from executor outcomes', async () => {
+    const t = newTest();
+    const fixture = await enabledFixture(t);
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+        .unique(),
+    );
+    const skippedCapture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 1_000,
+    });
+    const skippedRuntime = mockFetch({
+      frames: [{ index: 1, caption: RECORDING_CAPTION, transcript: '' }],
+      executor: () =>
+        Response.json({
+          status: 'skipped',
+          toolCalls: 0,
+          outcome: { code: 'stop', reason: 'Recording did not show a bug.', stepId: 's4' },
+        }),
+    });
+    vi.stubGlobal('fetch', skippedRuntime.fetchMock);
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: skippedCapture.sessionId,
+      status: 'processed',
+    });
+    const skippedRun = (await runsFor(t, fixture.workspaceId)).find(
+      (entry) => entry.sessionId === skippedCapture.sessionId,
+    );
+    await t.action(internal.sessionAutomationAction.run, { runId: skippedRun!._id });
+    const skippedFinished = await t.run(async (ctx) =>
+      ctx.db.get('sessionAutomationRuns', skippedRun!._id),
+    );
+    expect(skippedFinished?.status).toBe('skipped');
+    expect(skippedFinished?.outcome).toEqual({
+      code: 'stop',
+      reason: 'Recording did not show a bug.',
+      stepId: 's4',
+    });
+
+    const failedCapture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 2_000,
+    });
+    const failedRuntime = mockFetch({
+      frames: [{ index: 1, caption: RECORDING_CAPTION, transcript: '' }],
+      executor: () =>
+        Response.json({
+          status: 'failed',
+          toolCalls: 1,
+          outcome: { code: 'tool_failed', stepId: 's3' },
+        }),
+    });
+    vi.stubGlobal('fetch', failedRuntime.fetchMock);
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: failedCapture.sessionId,
+      status: 'processed',
+    });
+    const failedRun = (await runsFor(t, fixture.workspaceId)).find(
+      (entry) => entry.sessionId === failedCapture.sessionId,
+    );
+    await t.action(internal.sessionAutomationAction.run, { runId: failedRun!._id });
+    const failedFinished = await t.run(async (ctx) =>
+      ctx.db.get('sessionAutomationRuns', failedRun!._id),
+    );
+    expect(failedFinished?.status).toBe('failed');
+    expect(failedFinished?.outcome).toEqual({ code: 'tool_failed', stepId: 's3' });
+  });
+
+  test('rejects invalid executor outcome detail and records a safe fallback', async () => {
+    const t = newTest();
+    const fixture = await enabledFixture(t);
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_workspace', (q) => q.eq('workspaceId', fixture.workspaceId))
+        .unique(),
+    );
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: activation!.enabledAt + 1_000,
+    });
+    const runtime = mockFetch({
+      frames: [{ index: 1, caption: RECORDING_CAPTION, transcript: '' }],
+      executor: () =>
+        Response.json({
+          status: 'failed',
+          toolCalls: 0,
+          outcome: { code: 'tool_failed', reason: 'x'.repeat(301), stepId: 'bad step' },
+        }),
+    });
+    vi.stubGlobal('fetch', runtime.fetchMock);
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: capture.sessionId,
+      status: 'processed',
+    });
+    const [run] = await runsFor(t, fixture.workspaceId);
+    await t.action(internal.sessionAutomationAction.run, { runId: run!._id });
+    const finished = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run!._id));
+    expect(finished?.status).toBe('failed');
+    expect(finished?.outcome).toEqual({ code: 'invalid_outcome' });
   });
 
   test('dispatches the reviewed plan to the isolated executor without credentials', async () => {
@@ -2308,6 +2488,46 @@ describe('generic workflow dispatch and broker', () => {
     expect(finished?.status).toBe('failed');
   });
 
+  test('a failed workspace write records the failing step on the run', async () => {
+    const t = newTest();
+    const fixture = await enabledFixture(t, true);
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+      status: 'processed',
+      disclosure: 4,
+    });
+    const run = await startRun(t, fixture, capture);
+    await expect(
+      t.mutation(internal.sessionAutomation.grant, {
+        runId: run.runId,
+        permitHash: await automationDigest(run.permit),
+        tools: ['step.s0', 'step.s3'],
+        modes: { 'step.s0': 'read', 'step.s3': 'write' },
+      }),
+    ).resolves.toBe(true);
+    const { fetchMock } = mockFetch({
+      frames: [],
+      destructiveWrite: true,
+      mcpIsError: true,
+      mcpErrorMessage: 'Team is required.',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const write = await broker(t, run.runId, run.permit, {
+      op: 'tool',
+      name: 'step.s3',
+      args: { title: 'A title', body: 'A body' },
+    });
+    expect(await write.json()).toEqual({ ok: false, uncertain: false });
+    const stored = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run.runId));
+    expect(stored?.status).toBe('failed');
+    expect(stored?.outcome).toEqual({ code: 'tool_failed', stepId: 's3' });
+    expect(stored?.pendingStepId).toBeUndefined();
+    expect(stored?.trace).toEqual([
+      { kind: 'tool', stepId: 's3', status: 'failed', text: 'Team is required.' },
+    ]);
+  });
+
   test.each([false, true])(
     'broker matches exact arguments and rejects repeated writes (workspace=%s)',
     async (workspaceWrite) => {
@@ -2318,7 +2538,7 @@ describe('generic workflow dispatch and broker', () => {
           orgId: fixture.seed.orgId,
           createdAt: Date.now() + 1_000,
           status: 'processed',
-          disclosure: 2,
+          disclosure: 3,
         });
         await expect(startRun(t, fixture, olderCapture)).rejects.toThrow('Run did not start');
       }
@@ -2326,7 +2546,7 @@ describe('generic workflow dispatch and broker', () => {
         orgId: fixture.seed.orgId,
         createdAt: Date.now() + 1_000,
         status: 'processed',
-        disclosure: 3,
+        disclosure: 4,
       });
       const run = await startRun(t, fixture, capture);
       await expect(
@@ -2338,7 +2558,7 @@ describe('generic workflow dispatch and broker', () => {
         }),
       ).resolves.toBe(true);
 
-      const { fetchMock } = mockFetch({ frames: [], destructiveWrite: workspaceWrite });
+      const { fetchMock, calls } = mockFetch({ frames: [], destructiveWrite: workspaceWrite });
       vi.stubGlobal('fetch', fetchMock);
 
       const model = await broker(t, run.runId, run.permit, { op: 'model', input: {} });
@@ -2346,12 +2566,14 @@ describe('generic workflow dispatch and broker', () => {
 
       const judge = await broker(t, run.runId, run.permit, {
         op: 'judge',
-        input: { instruction: 'Continue?', text: 'A recording.', context: '' },
+        input: { stepId: 's1', instruction: 'Continue?', text: 'A recording.', context: '' },
       });
       expect(await judge.json()).toEqual({ ok: true, decision: { decision: true, reason: 'ok' } });
+      const judgeRequest = calls.find(({ url }) => url === 'https://api.openai.com/v1/responses');
+      expect(judgeRequest?.body).not.toHaveProperty('temperature');
       const secondJudge = await broker(t, run.runId, run.permit, {
         op: 'judge',
-        input: { instruction: 'Continue?', text: 'A recording.', context: '' },
+        input: { stepId: 's1', instruction: 'Continue?', text: 'A recording.', context: '' },
       });
       expect(secondJudge.status).toBe(200);
       expect(await secondJudge.json()).toEqual({
@@ -2385,8 +2607,177 @@ describe('generic workflow dispatch and broker', () => {
         args: { title: 'A title', body: 'A body' },
       });
       expect(await secondWrite.json()).toEqual({ ok: false, uncertain: false });
+      const stored = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run.runId));
+      expect(stored?.trace).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'judge',
+            stepId: 's1',
+            status: 'ok',
+            decision: true,
+            reason: 'ok',
+          }),
+          { kind: 'tool', stepId: 's0', status: 'ok', text: 'ok' },
+          { kind: 'tool', stepId: 's3', status: 'ok', text: 'ok' },
+        ]),
+      );
     },
   );
+
+  test('judge pulls recorded interactions and selected screenshots on demand', async () => {
+    const t = newTest();
+    const fixture = await enabledFixture(t, false);
+    const capture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: Date.now() + 1_000,
+      status: 'processed',
+      disclosure: 4,
+    });
+    const run = await startRun(t, fixture, capture);
+    await expect(
+      t.mutation(internal.sessionAutomation.grant, {
+        runId: run.runId,
+        permitHash: await automationDigest(run.permit),
+        tools: ['step.s0', 'step.s3'],
+        modes: { 'step.s0': 'read', 'step.s3': 'write' },
+      }),
+    ).resolves.toBe(true);
+    const sessionContext = {
+      schemaVersion: 1,
+      durationMs: 12_000,
+      page: { initialUrl: 'https://app.example.test/settings', title: 'Settings' },
+      environment: [],
+      context: [],
+      notes: [],
+      limitations: [],
+      actions: [
+        {
+          seq: 1,
+          atMs: 1_500,
+          kind: 'click',
+          action: 'Clicked button “Save”',
+          target: { role: 'button', label: 'Save', selector: '#save' },
+          frameIndexes: [1],
+        },
+      ],
+      narration: [],
+      annotations: [],
+      frames: [
+        {
+          index: 1,
+          timestampMs: 1_500,
+          caption: 'Clicked Save',
+          transcript: 'The save button does nothing.',
+        },
+      ],
+    };
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const markdown =
+      `## Summary\n\nThe save button does nothing.\n\n**Steps**\n\n1. Open settings.\n\n${'Additional recorded detail. '.repeat(20)}`.trim();
+    let providerCalls = 0;
+    const { fetchMock, calls } = mockFetch({
+      frames: [{ index: 1, caption: 'Clicked Save', transcript: 'The save button does nothing.' }],
+      sessionContext,
+      frameBytes: png,
+      provider: () => {
+        const callIndex = providerCalls++;
+        if (callIndex === 0) {
+          return Response.json({
+            status: 'completed',
+            output: [
+              {
+                type: 'reasoning',
+                id: 'rs_1',
+                encrypted_content: 'opaque-reasoning',
+                summary: [],
+              },
+              {
+                type: 'function_call',
+                id: 'fc_1',
+                call_id: 'call_ctx_1',
+                name: 'session_context',
+                arguments: JSON.stringify({
+                  section: 'actions',
+                  offset: 0,
+                  limit: 10,
+                }),
+              },
+            ],
+          });
+        }
+        if (callIndex === 1) {
+          return Response.json({
+            status: 'completed',
+            output: [
+              {
+                type: 'function_call',
+                id: 'fc_2',
+                call_id: 'call_img_1',
+                name: 'session_frame',
+                arguments: JSON.stringify({ index: 1 }),
+              },
+            ],
+          });
+        }
+        return Response.json({
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [
+                {
+                  type: 'output_text',
+                  text: JSON.stringify({ decision: true, reason: markdown }),
+                },
+              ],
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await broker(t, run.runId, run.permit, {
+      op: 'judge',
+      input: {
+        stepId: 's1',
+        instruction: 'Draft the issue details.',
+        text: 'A recording.',
+        context: '',
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      decision: { decision: true, reason: markdown },
+    });
+    const providerRequests = calls.filter(
+      ({ url }) => url === 'https://api.openai.com/v1/responses',
+    );
+    expect(providerRequests).toHaveLength(3);
+    expect(JSON.stringify(providerRequests[0]?.body)).toContain('session_context');
+    expect(JSON.stringify(providerRequests[0]?.body)).toContain('session_frame');
+    expect(JSON.stringify(providerRequests[0]?.body)).toContain('"instructions"');
+    expect(JSON.stringify(providerRequests[0]?.body)).not.toContain('"messages"');
+    const thirdRequest = JSON.stringify(providerRequests[2]?.body);
+    expect(thirdRequest).toContain('encrypted_content');
+    expect(thirdRequest).toContain('Clicked button');
+    expect(thirdRequest).toContain('data:image/png;base64,');
+    expect(
+      calls.some(({ url }) => url === `${ARTIFACT_ORIGIN}/recordings/${capture.sessionId}/context`),
+    ).toBe(true);
+    expect(calls.some(({ url }) => url.endsWith('/frames/1'))).toBe(true);
+    const stored = await t.run(async (ctx) => ctx.db.get('sessionAutomationRuns', run.runId));
+    expect(stored?.trace).toEqual([
+      expect.objectContaining({
+        kind: 'judge',
+        stepId: 's1',
+        status: 'ok',
+        decision: true,
+        reason: markdown,
+      }),
+    ]);
+  });
 
   test('broker mints, reuses, and refreshes a run-scoped OAuth token', async () => {
     const t = newTest();
@@ -2823,6 +3214,576 @@ describe('named automations', () => {
       status: 'processed',
     });
     expect(await runsFor(t, fixture.workspaceId)).toHaveLength(20);
+  });
+
+  test('creates and saves targeted drafts, clears or preserves targets, and rejects foreign sites', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'named-site-crud');
+    const siteA = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Site A',
+      origin: 'https://site-a.example.test',
+    });
+    const siteB = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Site B',
+      origin: 'https://site-b.example.test',
+    });
+    const removed = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Removed site',
+      origin: 'https://removed.example.test',
+    });
+    await t.run(async (ctx) => ctx.db.delete('embeds', removed));
+    const other = await setupPlan(t, 'named-site-crud-other');
+    const otherSite = await seedEmbed(t, other.workspaceId, {
+      name: 'Other tenant site',
+      origin: 'https://other-tenant.example.test',
+    });
+
+    const targeted = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Targeted automation',
+      prompt: PROMPT,
+      plan: fixture.plan,
+      embedId: siteA,
+    });
+    expect(targeted.embedId).toBe(siteA);
+    expect(targeted.planPreview?.approvalToken).toBeTruthy();
+    expect(targeted).not.toHaveProperty('activeEmbedId');
+    let detail = await namedDetail(t, fixture, targeted.id);
+    expect(detail?.draft.embedId).toBe(siteA);
+    let list = await fixture.caller.query(api.sessionAutomation.list, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(list?.automations.find((entry) => entry.id === targeted.id)).toMatchObject({
+      embedId: siteA,
+    });
+    expect(list?.automations.find((entry) => entry.id === targeted.id)).not.toHaveProperty(
+      'activeEmbedId',
+    );
+
+    const preserved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: targeted.id,
+      revision: targeted.revision,
+      plan: fixture.plan,
+    });
+    expect(preserved.revision).toBe(2);
+    expect(preserved.embedId).toBe(siteA);
+    expect(await t.run(async (ctx) => ctx.db.get('sessionAutomations', targeted.id))).toMatchObject(
+      { embedId: siteA, revision: 2 },
+    );
+
+    const cleared = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: targeted.id,
+      revision: preserved.revision,
+      plan: fixture.plan,
+      embedId: null,
+    });
+    expect(cleared.revision).toBe(3);
+    expect(cleared).not.toHaveProperty('embedId');
+    expect(
+      await t.run(async (ctx) => await ctx.db.get('sessionAutomations', targeted.id)),
+    ).not.toHaveProperty('embedId');
+    detail = await namedDetail(t, fixture, targeted.id);
+    expect(detail?.draft).not.toHaveProperty('embedId');
+    list = await fixture.caller.query(api.sessionAutomation.list, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(list?.automations.find((entry) => entry.id === targeted.id)).not.toHaveProperty(
+      'embedId',
+    );
+
+    const retargeted = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: targeted.id,
+      revision: cleared.revision,
+      plan: fixture.plan,
+      embedId: siteB,
+    });
+    expect(retargeted.revision).toBe(4);
+    expect(retargeted.embedId).toBe(siteB);
+    detail = await namedDetail(t, fixture, targeted.id);
+    expect(detail?.draft.embedId).toBe(siteB);
+
+    const untargeted = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'All sites automation',
+      prompt: PROMPT,
+      plan: fixture.plan,
+      embedId: null,
+    });
+    expect(untargeted).not.toHaveProperty('embedId');
+    expect(untargeted.planPreview?.approvalToken).toBeTruthy();
+
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.save, {
+        expectedOrgId: fixture.seed.orgId,
+        automationId: targeted.id,
+        revision: retargeted.revision,
+        plan: fixture.plan,
+        embedId: otherSite,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'not_found' } });
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.save, {
+        expectedOrgId: fixture.seed.orgId,
+        automationId: targeted.id,
+        revision: retargeted.revision,
+        plan: fixture.plan,
+        embedId: removed,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'not_found' } });
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.createDraft, {
+        expectedOrgId: fixture.seed.orgId,
+        name: 'Foreign site draft',
+        prompt: PROMPT,
+        plan: fixture.plan,
+        embedId: otherSite,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'not_found' } });
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.createDraft, {
+        expectedOrgId: fixture.seed.orgId,
+        name: 'Removed site draft',
+        prompt: PROMPT,
+        plan: fixture.plan,
+        embedId: removed,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'not_found' } });
+    const unchanged = await t.run(async (ctx) => ctx.db.get('sessionAutomations', targeted.id));
+    expect(unchanged?.revision).toBe(4);
+    expect(unchanged?.embedId).toBe(siteB);
+  });
+
+  test('binds approval tokens to the site target and requires fresh approval after retargeting', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'named-site-approval');
+    const siteA = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Approval site A',
+      origin: 'https://approval-a.example.test',
+    });
+    const siteB = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Approval site B',
+      origin: 'https://approval-b.example.test',
+    });
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Site-bound approval',
+      prompt: PROMPT,
+      plan: fixture.plan,
+      embedId: siteA,
+    });
+    const draftDetail = await namedDetail(t, fixture, draft.id);
+    const firstToken = draftDetail!.planPreview!.approvalToken;
+    expect(firstToken.startsWith('p3.')).toBe(true);
+
+    const saved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: draft.id,
+      revision: draft.revision,
+      plan: fixture.plan,
+      embedId: siteB,
+    });
+    expect(saved.revision).toBe(2);
+    const secondToken = saved.planPreview!.approvalToken;
+    expect(secondToken).not.toBe(firstToken);
+
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.enable, {
+        expectedOrgId: fixture.seed.orgId,
+        automationId: draft.id,
+        revision: saved.revision,
+        expectedActiveRevision: null,
+        approvalToken: firstToken,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'workflow_conflict' } });
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.enable, {
+        expectedOrgId: fixture.seed.orgId,
+        automationId: draft.id,
+        revision: draft.revision,
+        expectedActiveRevision: null,
+        approvalToken: firstToken,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'workflow_conflict' } });
+    await fixture.caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: draft.id,
+      revision: saved.revision,
+      expectedActiveRevision: null,
+      approvalToken: secondToken,
+    });
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', draft.id))
+        .unique(),
+    );
+    expect(activation?.embedId).toBe(siteB);
+
+    const base = {
+      orgId: fixture.seed.orgId,
+      workspaceId: fixture.workspaceId as string,
+      automationId: draft.id as string,
+      revision: 2,
+      planDigest: 'digest',
+      embedId: siteB as string,
+      connections: [],
+    };
+    const token = await mintWorkflowPlanApproval(base);
+    expect(token?.startsWith('p3.')).toBe(true);
+    expect(await verifyWorkflowPlanApproval(token!, base)).toBe(true);
+    expect(await verifyWorkflowPlanApproval(token!, { ...base, embedId: siteA })).toBe(false);
+    expect(await verifyWorkflowPlanApproval(token!, { ...base, embedId: null })).toBe(false);
+  });
+
+  test('keeps the active site snapshot until a new revision is explicitly enabled', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'named-site-snapshot');
+    const siteA = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Snapshot site A',
+      origin: 'https://snapshot-a.example.test',
+    });
+    const siteB = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Snapshot site B',
+      origin: 'https://snapshot-b.example.test',
+    });
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Active site snapshot',
+      prompt: PROMPT,
+      plan: fixture.plan,
+      embedId: siteA,
+    });
+    await enableNamed(t, fixture, draft.id, draft.revision);
+    let detail = await namedDetail(t, fixture, draft.id);
+    expect(detail).toMatchObject({ activeRevision: 1, activeEmbedId: siteA, ready: true });
+    expect(detail?.draft.embedId).toBe(siteA);
+    let list = await fixture.caller.query(api.sessionAutomation.list, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(list?.automations.find((entry) => entry.id === draft.id)).toMatchObject({
+      embedId: siteA,
+      activeEmbedId: siteA,
+      ready: true,
+    });
+    let activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', draft.id))
+        .unique(),
+    );
+    expect(activation?.embedId).toBe(siteA);
+
+    const saved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: draft.id,
+      revision: 1,
+      plan: fixture.plan,
+      embedId: siteB,
+    });
+    expect(saved.revision).toBe(2);
+    expect(saved.embedId).toBe(siteB);
+    activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', draft.id))
+        .unique(),
+    );
+    expect(activation?.embedId).toBe(siteA);
+    expect(activation?.revision).toBe(1);
+    detail = await namedDetail(t, fixture, draft.id);
+    expect(detail).toMatchObject({ activeRevision: 1, activeEmbedId: siteA });
+    expect(detail?.draft.embedId).toBe(siteB);
+
+    await fixture.caller.mutation(api.sessionAutomation.enable, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: draft.id,
+      revision: 2,
+      expectedActiveRevision: 1,
+      approvalToken: saved.planPreview!.approvalToken,
+    });
+    detail = await namedDetail(t, fixture, draft.id);
+    expect(detail).toMatchObject({ activeRevision: 2, activeEmbedId: siteB, ready: true });
+    expect(detail?.draft.embedId).toBe(siteB);
+    activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', draft.id))
+        .unique(),
+    );
+    expect(activation?.embedId).toBe(siteB);
+    expect(activation?.revision).toBe(2);
+  });
+
+  test('dispatches targeted automations only for captures from the exact live site', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'named-site-dispatch');
+    const siteA = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Dispatch site A',
+      origin: 'https://dispatch-a.example.test',
+    });
+    const siteB = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Dispatch site B',
+      origin: 'https://dispatch-b.example.test',
+    });
+    const targeted = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Targeted automation',
+      prompt: PROMPT,
+      plan: fixture.plan,
+      embedId: siteA,
+    });
+    const allSites = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'All sites automation',
+      prompt: PROMPT,
+      plan: fixture.plan,
+    });
+    await enableNamed(t, fixture, targeted.id, targeted.revision);
+    await enableNamed(t, fixture, allSites.id, allSites.revision);
+    const enabledAt = await t.run(async (ctx) => {
+      const targetedActivation = await ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', targeted.id))
+        .unique();
+      const allActivation = await ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', allSites.id))
+        .unique();
+      return Math.max(targetedActivation!.enabledAt, allActivation!.enabledAt);
+    });
+    const process = (capture: { sessionId: string }) =>
+      t.mutation(internal.captureUploads.recordProcessingOutcome, {
+        orgId: fixture.seed.orgId,
+        sessionId: capture.sessionId,
+        status: 'processed',
+      });
+
+    const fromA = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: enabledAt + 1_000,
+      embedId: siteA,
+    });
+    await process(fromA);
+    let runs = await runsFor(t, fixture.workspaceId);
+    expect(runs.map((run) => run.automationId).sort()).toEqual([targeted.id, allSites.id].sort());
+
+    const fromB = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: enabledAt + 2_000,
+      embedId: siteB,
+    });
+    await process(fromB);
+    const noSite = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: enabledAt + 3_000,
+    });
+    await process(noSite);
+
+    runs = await runsFor(t, fixture.workspaceId);
+    expect(runs.filter((run) => run.captureId === fromB.id).map((run) => run.automationId)).toEqual(
+      [allSites.id],
+    );
+    expect(
+      runs.filter((run) => run.captureId === noSite.id).map((run) => run.automationId),
+    ).toEqual([allSites.id]);
+    expect(
+      runs.filter((run) => run.automationId === targeted.id).map((run) => run.captureId),
+    ).toEqual([fromA.id]);
+    expect(
+      runs
+        .filter((run) => run.automationId === allSites.id)
+        .map((run) => run.captureId)
+        .sort(),
+    ).toEqual([fromA.id, fromB.id, noSite.id].sort());
+  });
+
+  test('fails closed when a targeted site is deleted for readiness, preview, dispatch, and live runs', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'named-site-deleted');
+    const siteA = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Deleted target site',
+      origin: 'https://deleted-target.example.test',
+    });
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Deleted target automation',
+      prompt: PROMPT,
+      plan: fixture.plan,
+      embedId: siteA,
+    });
+    let detail = await namedDetail(t, fixture, draft.id);
+    expect(detail?.draft.embedId).toBe(siteA);
+    expect(detail?.planPreview?.approvalToken).toBeTruthy();
+    expect(detail?.ready).toBe(false);
+    await enableNamed(t, fixture, draft.id, draft.revision);
+    detail = await namedDetail(t, fixture, draft.id);
+    expect(detail).toMatchObject({ activeRevision: 1, activeEmbedId: siteA, ready: true });
+    const activation = await t.run(async (ctx) =>
+      ctx.db
+        .query('sessionAutomationActivations')
+        .withIndex('by_automation', (q) => q.eq('automationId', draft.id))
+        .unique(),
+    );
+    expect(activation?.embedId).toBe(siteA);
+    const enabledAt = activation!.enabledAt;
+
+    const firstCapture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: enabledAt + 1_000,
+      embedId: siteA,
+    });
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: firstCapture.sessionId,
+      status: 'processed',
+    });
+    let runs = await runsFor(t, fixture.workspaceId);
+    expect(runs).toHaveLength(1);
+    const runningRunId = runs[0]!._id;
+    const runningPermit = crypto.randomUUID();
+    const runningPermitHash = await automationDigest(runningPermit);
+    expect(
+      await t.mutation(internal.sessionAutomation.start, {
+        runId: runningRunId,
+        permitHash: runningPermitHash,
+      }),
+    ).not.toBeNull();
+    expect(
+      await t.mutation(internal.sessionAutomation.grant, {
+        runId: runningRunId,
+        permitHash: runningPermitHash,
+        tools: ['step.s0', 'step.s3'],
+        modes: { 'step.s0': 'read', 'step.s3': 'write' },
+      }),
+    ).toBe(true);
+    expect(await (await broker(t, runningRunId, runningPermit, { op: 'live' })).json()).toEqual({
+      ok: true,
+    });
+
+    const secondCapture = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: enabledAt + 2_000,
+      embedId: siteA,
+    });
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: secondCapture.sessionId,
+      status: 'processed',
+    });
+    runs = await runsFor(t, fixture.workspaceId);
+    expect(runs).toHaveLength(2);
+    const queuedRunId = runs.find((run) => run.status === 'queued')!._id;
+
+    await fixture.caller.mutation(api.embeds.remove, {
+      id: siteA,
+      expectedOrgId: fixture.seed.orgId,
+    });
+    detail = await namedDetail(t, fixture, draft.id);
+    expect(detail?.draft.embedId).toBe(siteA);
+    expect(detail?.activeEmbedId).toBe(siteA);
+    expect(detail?.ready).toBe(false);
+    expect(detail?.planPreview).toBeUndefined();
+    const list = await fixture.caller.query(api.sessionAutomation.list, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(list?.automations.find((entry) => entry.id === draft.id)).toMatchObject({
+      embedId: siteA,
+      activeEmbedId: siteA,
+      ready: false,
+    });
+
+    expect(await (await broker(t, runningRunId, runningPermit, { op: 'live' })).json()).toEqual({
+      ok: false,
+    });
+    const queuedPermit = crypto.randomUUID();
+    expect(
+      await t.mutation(internal.sessionAutomation.start, {
+        runId: queuedRunId,
+        permitHash: await automationDigest(queuedPermit),
+      }),
+    ).toBeNull();
+    expect(
+      await t.run(async (ctx) => (await ctx.db.get('sessionAutomationRuns', queuedRunId))?.status),
+    ).toBe('stopped');
+
+    const afterDelete = await seedCapture(t, {
+      orgId: fixture.seed.orgId,
+      createdAt: enabledAt + 3_000,
+      embedId: siteA,
+    });
+    await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+      orgId: fixture.seed.orgId,
+      sessionId: afterDelete.sessionId,
+      status: 'processed',
+    });
+    expect(await runsFor(t, fixture.workspaceId)).toHaveLength(2);
+  });
+
+  test('omits overview and save previews for a removed target and clears only on explicit null', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'site-overview-removed');
+    const siteA = await seedEmbed(t, fixture.workspaceId, {
+      name: 'Overview target site',
+      origin: 'https://overview-target.example.test',
+    });
+    const saved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 0,
+      plan: fixture.plan,
+      embedId: siteA,
+    });
+    expect(saved.revision).toBe(1);
+    expect(saved.embedId).toBe(siteA);
+    expect(saved.planPreview?.approvalToken).toBeTruthy();
+    let overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(overview?.draft.embedId).toBe(siteA);
+    expect(overview?.planPreview?.approvalToken).toBeTruthy();
+
+    await fixture.caller.mutation(api.embeds.remove, {
+      id: siteA,
+      expectedOrgId: fixture.seed.orgId,
+    });
+    overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(overview?.draft.embedId).toBe(siteA);
+    expect(overview?.planPreview).toBeUndefined();
+    await expect(
+      fixture.caller.mutation(api.sessionAutomation.enable, {
+        expectedOrgId: fixture.seed.orgId,
+        revision: 1,
+        expectedActiveRevision: null,
+        approvalToken: saved.planPreview!.approvalToken,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'not_found' } });
+
+    const preserved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 1,
+      plan: fixture.plan,
+    });
+    expect(preserved.revision).toBe(2);
+    expect(preserved.embedId).toBe(siteA);
+    expect(preserved.planPreview).toBeUndefined();
+    const cleared = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      revision: 2,
+      plan: fixture.plan,
+      embedId: null,
+    });
+    expect(cleared.revision).toBe(3);
+    expect(cleared).not.toHaveProperty('embedId');
+    expect(cleared.planPreview?.approvalToken).toBeTruthy();
+    overview = await fixture.caller.query(api.sessionAutomation.overview, {
+      expectedOrgId: fixture.seed.orgId,
+    });
+    expect(overview?.draft).not.toHaveProperty('embedId');
+    expect(overview?.planPreview?.approvalToken).toBeTruthy();
   });
 });
 

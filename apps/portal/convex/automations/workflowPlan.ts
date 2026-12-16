@@ -43,9 +43,12 @@ export const WORKFLOW_PLAN_LIMITS = {
   argumentBindings: 8,
   instructionChars: 2_000,
   literalChars: 2_000,
+  /** Bounded stop reason text. */
   reasonChars: 300,
+  /** Bounded judge-generated content (including multiline Markdown). */
+  judgeReasonChars: 8_000,
   toolArgumentChars: 4_000,
-  maxArgumentChars: 9_000,
+  maxArgumentChars: 24_000,
   inputChars: 12_000,
   resultTextChars: 8_000,
   toolResultChars: 8_000,
@@ -66,7 +69,17 @@ export type WorkflowArgumentSource =
   | { kind: 'input' }
   | { kind: 'literal'; value: string | number | boolean }
   | { kind: 'judge_reason'; stepId: string }
-  | { kind: 'result_text'; stepId: string };
+  | { kind: 'result_text'; stepId: string }
+  | { kind: 'result_field'; stepId: string; field: string }
+  | { kind: 'session_frame'; index: number; part: 'base64' | 'sha256' | 'filename' };
+
+export const WORKFLOW_SESSION_FRAME_LIMIT = 24;
+const RESULT_FIELD_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/** Opaque argument token resolved server-side by the broker into selected-frame data. */
+export function workflowFrameSentinel(index: number, part: 'base64' | 'sha256'): string {
+  return `__highlite_frame_v1__:${index}:${part}`;
+}
 
 export type WorkflowArgumentBinding = {
   name: string;
@@ -216,6 +229,33 @@ function readSource(value: unknown):
     }
     return { ok: true, value: { kind: value.kind, stepId: value.stepId } };
   }
+  if (value.kind === 'result_field') {
+    if (!hasOnlyKeys(value, ['kind', 'stepId', 'field']))
+      return fail('Invalid result field source.');
+    if (typeof value.stepId !== 'string' || !STEP_ID_PATTERN.test(value.stepId)) {
+      return fail('A result field source needs a valid step id.');
+    }
+    if (typeof value.field !== 'string' || !RESULT_FIELD_PATTERN.test(value.field)) {
+      return fail('A result field source needs a valid field name.');
+    }
+    return { ok: true, value: { kind: 'result_field', stepId: value.stepId, field: value.field } };
+  }
+  if (value.kind === 'session_frame') {
+    if (!hasOnlyKeys(value, ['kind', 'index', 'part']))
+      return fail('Invalid session frame source.');
+    if (
+      typeof value.index !== 'number' ||
+      !Number.isSafeInteger(value.index) ||
+      value.index < 1 ||
+      value.index > WORKFLOW_SESSION_FRAME_LIMIT
+    ) {
+      return fail('A session frame source needs a selected frame index from 1 to 24.');
+    }
+    if (value.part !== 'base64' && value.part !== 'sha256' && value.part !== 'filename') {
+      return fail('A session frame source needs a supported part.');
+    }
+    return { ok: true, value: { kind: 'session_frame', index: value.index, part: value.part } };
+  }
   return fail('Unsupported argument source.');
 }
 
@@ -251,8 +291,12 @@ function readArgumentBindings(
           ? source.value.value.length
           : 32
         : source.value.kind === 'judge_reason'
-          ? WORKFLOW_PLAN_LIMITS.reasonChars
-          : WORKFLOW_PLAN_LIMITS.toolArgumentChars;
+          ? WORKFLOW_PLAN_LIMITS.judgeReasonChars
+          : source.value.kind === 'session_frame'
+            ? 0
+            : source.value.kind === 'result_field'
+              ? WORKFLOW_PLAN_LIMITS.toolResultChars
+              : WORKFLOW_PLAN_LIMITS.toolArgumentChars;
     if (maximumCharacters > WORKFLOW_PLAN_LIMITS.maxArgumentChars) {
       return fail('The combined tool arguments are too large.');
     }
@@ -534,7 +578,11 @@ export function validateWorkflowPlan(value: unknown): WorkflowPlanValidation {
   for (const step of steps) {
     if (step.type === 'mcp') {
       for (const binding of step.arguments) {
-        if (binding.source.kind !== 'judge_reason' && binding.source.kind !== 'result_text') {
+        if (
+          binding.source.kind !== 'judge_reason' &&
+          binding.source.kind !== 'result_text' &&
+          binding.source.kind !== 'result_field'
+        ) {
           continue;
         }
         const sourceIndex = indexById.get(binding.source.stepId);
@@ -555,6 +603,9 @@ export function validateWorkflowPlan(value: unknown): WorkflowPlanValidation {
             (steps[sourceIndex] as WorkflowMcpStep).mode !== 'read')
         ) {
           return fail('A result-text source must reference an earlier read step.');
+        }
+        if (binding.source.kind === 'result_field' && steps[sourceIndex]?.type !== 'mcp') {
+          return fail('A result-field source must reference an earlier MCP step.');
         }
       }
     }
@@ -740,6 +791,12 @@ export function workflowPlanToolName(stepId: string): string {
 function canonicalSource(source: WorkflowArgumentSource): unknown {
   if (source.kind === 'input') return { kind: 'input' };
   if (source.kind === 'literal') return { kind: 'literal', value: source.value };
+  if (source.kind === 'session_frame') {
+    return { kind: source.kind, index: source.index, part: source.part };
+  }
+  if (source.kind === 'result_field') {
+    return { kind: source.kind, stepId: source.stepId, field: source.field };
+  }
   return { kind: source.kind, stepId: source.stepId };
 }
 
@@ -909,9 +966,17 @@ function sourceExpression(source: WorkflowArgumentSource): string {
     case 'literal':
       return JSON.stringify(source.value);
     case 'judge_reason':
-      return `String((results[${JSON.stringify(source.stepId)}] || {}).reason || "").slice(0, ${WORKFLOW_PLAN_LIMITS.reasonChars})`;
+      return `String((results[${JSON.stringify(source.stepId)}] || {}).reason || "").slice(0, ${WORKFLOW_PLAN_LIMITS.judgeReasonChars})`;
     case 'result_text':
       return `String((results[${JSON.stringify(source.stepId)}] || {}).text || "").slice(0, ${WORKFLOW_PLAN_LIMITS.toolArgumentChars})`;
+    case 'result_field':
+      return `resultField(${JSON.stringify(source.stepId)}, ${JSON.stringify(source.field)})`;
+    case 'session_frame':
+      if (source.part === 'filename') {
+        const filename = `frame-${source.index < 10 ? `0${source.index}` : source.index}.png`;
+        return JSON.stringify(filename);
+      }
+      return JSON.stringify(workflowFrameSentinel(source.index, source.part));
   }
 }
 
@@ -943,6 +1008,9 @@ export function compileWorkflowPlanSource(plan: WorkflowPlan): string {
     `if (text.trim().length === 0) return { status: "skipped", reason: ${JSON.stringify(skipped?.reason || 'empty')} };`,
   );
   lines.push(`const results = {};`);
+  lines.push(
+    `function resultField(stepId, field) { const entry = results[stepId]; const raw = entry && typeof entry.text === "string" ? entry.text : ""; try { const parsed = JSON.parse(raw); if (!parsed || typeof parsed !== "object") return ""; const value = parsed[field]; return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : ""; } catch { return ""; } }`,
+  );
   lines.push(`let current = ${JSON.stringify(plan.start)};`);
   lines.push(`let visits = 0;`);
   lines.push(`while (visits <= ${plan.steps.length}) {`);
@@ -953,7 +1021,7 @@ export function compileWorkflowPlanSource(plan: WorkflowPlan): string {
     lines.push(`  ${index === 0 ? 'if' : 'else if'} (current === ${JSON.stringify(step.id)}) {`);
     if (step.type === 'stop') {
       lines.push(
-        `    return { status: ${JSON.stringify(step.outcome)}, reason: ${JSON.stringify(step.reason)} };`,
+        `    return { status: ${JSON.stringify(step.outcome)}, reason: ${JSON.stringify(step.reason)}, stepId: ${JSON.stringify(step.id)} };`,
       );
     } else if (step.type === 'mcp') {
       lines.push(`    const args${index} = ${argumentsObject(step.arguments)};`);
@@ -971,13 +1039,13 @@ export function compileWorkflowPlanSource(plan: WorkflowPlan): string {
       );
       lines.push(`    let judged${index};`);
       lines.push(
-        `    try { judged${index} = JSON.parse(raw${index}.text); } catch { return { status: "failed", reason: "invalid_judgment" }; }`,
+        `    try { judged${index} = JSON.parse(raw${index}.text); } catch { return { status: "failed", reason: "invalid_judgment", stepId: ${JSON.stringify(step.id)} }; }`,
       );
       lines.push(
-        `    if (!judged${index} || typeof judged${index}.decision !== "boolean") return { status: "failed", reason: "invalid_judgment" };`,
+        `    if (!judged${index} || typeof judged${index}.decision !== "boolean") return { status: "failed", reason: "invalid_judgment", stepId: ${JSON.stringify(step.id)} };`,
       );
       lines.push(
-        `    results[${JSON.stringify(step.id)}] = { decision: judged${index}.decision, reason: String(judged${index}.reason || "").slice(0, ${WORKFLOW_PLAN_LIMITS.reasonChars}) };`,
+        `    results[${JSON.stringify(step.id)}] = { decision: judged${index}.decision, reason: String(judged${index}.reason || "").slice(0, ${WORKFLOW_PLAN_LIMITS.judgeReasonChars}) };`,
       );
       lines.push(`    current = ${JSON.stringify(step.next)};`);
       lines.push(`    handled = true;`);
@@ -1072,5 +1140,11 @@ function sourceLabel(source: WorkflowArgumentSource): string {
   if (source.kind === 'input') return 'recording text';
   if (source.kind === 'literal') return `literal ${JSON.stringify(source.value)}`;
   if (source.kind === 'judge_reason') return `reason from ${source.stepId}`;
+  if (source.kind === 'result_field') return `field ${source.field} from ${source.stepId}`;
+  if (source.kind === 'session_frame') {
+    return source.part === 'filename'
+      ? `frame ${source.index} filename`
+      : `frame ${source.index} ${source.part}`;
+  }
   return `text from ${source.stepId}`;
 }

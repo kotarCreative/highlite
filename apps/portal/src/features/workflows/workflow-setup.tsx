@@ -17,7 +17,7 @@ import {
 } from './automation-model';
 import type { ConnectionChoice } from './automation-model';
 
-const SELECT_CLASS =
+export const SELECT_CLASS =
   'h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground shadow-xs transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60';
 
 function ModelSelect({
@@ -146,7 +146,7 @@ export function ModelsAndToolsFields({
   }
 
   return (
-    <>
+    <div className="space-y-5">
       <div className="grid gap-5 sm:grid-cols-2">
         <ModelSelect
           id={authoringId}
@@ -173,7 +173,7 @@ export function ModelsAndToolsFields({
         ) : null}
       </div>
 
-      <div className="space-y-2 border-t px-4 py-4">
+      <div className="space-y-2">
         <h3 className="text-sm font-medium">MCP connections</h3>
         <p className="text-xs leading-5 text-muted-foreground">
           Choose the servers the plan may call. Only tools allowed by each server’s configured
@@ -235,7 +235,7 @@ export function ModelsAndToolsFields({
           {limitReached ? ' Remove one to choose another.' : ''}
         </p>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -321,7 +321,7 @@ export function WorkflowSetupPanel({
           </p>
         </div>
 
-        <div className="border-t px-0 py-0">
+        <div className="border-t px-4 py-4">
           <ModelsAndToolsFields
             modelId={modelId}
             onModelChange={onModelChange}

@@ -49,6 +49,31 @@ describe('capture capability format', () => {
     expect(new Set([base, otherKey, otherOrigin, otherOrg, otherSecret]).size).toBe(5);
   });
 
+  test('canonicalizes and binds an HTTPS wildcard site pattern', async () => {
+    const token = await mint({ origin: 'https://*.example.com' });
+    expect(
+      await verifyCaptureCapability(SECRET, token, {
+        publicKey: KEY,
+        origin: 'https://*.example.com',
+        orgId: ORG,
+      }),
+    ).toBe(true);
+    expect(
+      await verifyCaptureCapability(SECRET, token, {
+        publicKey: KEY,
+        origin: 'https://app.example.com',
+        orgId: ORG,
+      }),
+    ).toBe(false);
+    expect(
+      await createCaptureCapability(SECRET, {
+        publicKey: KEY,
+        origin: 'http://*.example.com',
+        orgId: ORG,
+      }),
+    ).toBeNull();
+  });
+
   test('has the strict versioned shape and a fixed 43-character MAC', async () => {
     const token = await mint();
     expect(token).toMatch(/^s1_pk_[A-Za-z0-9_-]{20,64}_[A-Za-z0-9_-]{43}$/);

@@ -13,7 +13,7 @@ export const WIZARD_STEPS: readonly WizardStep[] = [
     id: 'basics',
     title: 'Name & prompt',
     description:
-      'Give this automation a clear name and describe the outcome the generated plan should produce. The authoring model sees this prompt, not a recording.',
+      'Give this automation a clear name, describe the outcome the generated plan should produce, and choose which registered site may start it (or all sites). The authoring model sees this prompt, not a recording.',
   },
   {
     id: 'tools',
@@ -49,6 +49,8 @@ export const MAX_AUTOMATION_NAME = 80;
 export type BasicsValues = {
   name: string;
   prompt: string;
+  /** Saved site target. Absent or null means all sites. */
+  embedId?: string | null;
 };
 
 export type FieldError = string | null;
@@ -57,9 +59,13 @@ export type BasicsValidation = {
   ok: boolean;
   nameError: FieldError;
   promptError: FieldError;
+  siteError: FieldError;
 };
 
-export function validateBasics(values: BasicsValues): BasicsValidation {
+export function validateBasics(
+  values: BasicsValues,
+  availableSiteIds?: readonly string[],
+): BasicsValidation {
   const name = values.name.trim();
   let nameError: FieldError = null;
   if (name.length === 0) nameError = 'Enter a name for this automation.';
@@ -77,7 +83,19 @@ export function validateBasics(values: BasicsValues): BasicsValidation {
 
   const promptError =
     values.prompt.trim().length === 0 ? 'Describe what this automation should do.' : null;
-  return { ok: nameError === null && promptError === null, nameError, promptError };
+
+  const targetId = typeof values.embedId === 'string' ? values.embedId : null;
+  const siteError =
+    targetId !== null && availableSiteIds !== undefined && !availableSiteIds.includes(targetId)
+      ? 'Choose an available site.'
+      : null;
+
+  return {
+    ok: nameError === null && promptError === null && siteError === null,
+    nameError,
+    promptError,
+    siteError,
+  };
 }
 
 export type ToolsValues = {
@@ -101,6 +119,7 @@ export type WizardContext = {
   basics: BasicsValues;
   builder: BuilderState;
   availableConnectionIds: readonly string[];
+  availableSiteIds: readonly string[];
   generated: boolean;
   generatedCurrent: boolean;
 };
@@ -109,14 +128,18 @@ export type WizardContext = {
 export function canContinue(step: WizardStepId, context: WizardContext): boolean {
   switch (step) {
     case 'basics':
-      return validateBasics(context.basics).ok;
+      return validateBasics(context.basics, context.availableSiteIds).ok;
     case 'tools':
       return validateTools({
         builder: context.builder,
         availableConnectionIds: context.availableConnectionIds,
       });
     case 'review':
-      return validateBasics(context.basics).ok && context.generated && context.generatedCurrent;
+      return (
+        validateBasics(context.basics, context.availableSiteIds).ok &&
+        context.generated &&
+        context.generatedCurrent
+      );
   }
 }
 

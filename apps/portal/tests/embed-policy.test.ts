@@ -6,8 +6,10 @@ import {
   EMBED_METADATA_MAX_TEXT_LENGTH,
   EMBED_METADATA_MAX_VALUE_LENGTH,
   isValidPublicKey,
+  matchingSiteOrigins,
   normalizeEmbedOrigin,
   normalizeRequestOrigin,
+  normalizeSiteOriginPattern,
   parseEmbedMetadataText,
   validateEmbedMetadata,
   type EmbedPolicyResult,
@@ -63,6 +65,7 @@ describe('shared embed origin policy', () => {
       'https://example.com#fragment',
       'https://user:password@example.com',
       'https://*.example.com',
+      'https://app.*.example.com',
       'ftp://example.com',
       ' https://example.com',
       '',
@@ -70,6 +73,46 @@ describe('shared embed origin policy', () => {
     ]) {
       expect(normalizeEmbedOrigin(origin).ok).toBe(false);
     }
+  });
+
+  it('accepts HTTPS direct subdomain wildcards only for site configuration', () => {
+    expect(normalizeSiteOriginPattern('HTTPS://*.Example.COM:443/')).toEqual({
+      ok: true,
+      value: 'https://*.example.com',
+    });
+    expect(normalizeSiteOriginPattern('https://*.example.com:8443')).toEqual({
+      ok: true,
+      value: 'https://*.example.com:8443',
+    });
+    expect(normalizeSiteOriginPattern('https://app.example.com')).toEqual({
+      ok: true,
+      value: 'https://app.example.com',
+    });
+
+    for (const origin of [
+      'http://*.example.com',
+      'https://*.*.example.com',
+      'https://app.*.example.com',
+      'https://*.com',
+      'https://*',
+      'https://*.localhost',
+      'https://*.127.0.0.1',
+      'https://*.example.com/path',
+      'https://user@*.example.com',
+    ]) {
+      expect(failureCode(normalizeSiteOriginPattern(origin))).toBe('invalid_origin');
+    }
+
+    expect(matchingSiteOrigins('https://app.example.com')).toEqual([
+      'https://app.example.com',
+      'https://*.example.com',
+    ]);
+    expect(matchingSiteOrigins('https://a.b.example.com')).toEqual([
+      'https://a.b.example.com',
+      'https://*.b.example.com',
+    ]);
+    expect(matchingSiteOrigins('https://example.com')).toEqual(['https://example.com']);
+    expect(matchingSiteOrigins('https://*.example.com')).toEqual([]);
   });
 
   it('keeps the public request origin permissive enough for the documented null result', () => {
@@ -90,6 +133,7 @@ describe('shared embed origin policy', () => {
       'https://example.com?query=1',
       'https://example.com#fragment',
       'https://user:password@example.com',
+      'https://*.example.com',
       'javascript:alert(1)',
       'null',
       '',
@@ -189,6 +233,7 @@ describe('shared embed metadata policy', () => {
 describe('embed policy adapters', () => {
   it('backs the backend normalizers with the shared policy', () => {
     expect(normalizeWebsiteOrigin('HTTPS://Example.com/')).toBe('https://example.com');
+    expect(normalizeWebsiteOrigin('HTTPS://*.Example.com/')).toBe('https://*.example.com');
     expect(convexErrorCode(() => normalizeWebsiteOrigin('http://example.com'))).toBe(
       'invalid_origin',
     );

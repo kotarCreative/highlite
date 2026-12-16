@@ -1,4 +1,7 @@
-import { EMBED_NAME_MAX_LENGTH, normalizeEmbedOrigin } from '../../../convex/captures/embedPolicy';
+import {
+  EMBED_NAME_MAX_LENGTH,
+  normalizeSiteOriginPattern,
+} from '../../../convex/captures/embedPolicy';
 import { createWorkspaceSlug } from './slug';
 import { activateWorkspace } from './workspace-activation';
 
@@ -45,10 +48,12 @@ function firstSiteName(hostname: string, workspaceName: string): string {
 /**
  * Validate the workspace form before any organization is created.
  *
- * The website uses the shared exact-origin policy: HTTPS anywhere, plain HTTP
- * only for loopback development, and no paths, queries, fragments, credentials,
- * or wildcards. The first site's display name defaults to the normalized
- * hostname, with the workspace name as a bounded fallback.
+ * The website uses the shared site origin policy: HTTPS anywhere, plain HTTP
+ * only for loopback development, and no paths, queries, fragments, or
+ * credentials. An HTTPS direct one-label wildcard such as
+ * `https://*.example.com` is allowed for subdomains. The first site's display
+ * name defaults to the normalized hostname, with the workspace name as a
+ * bounded fallback.
  */
 export function prepareWorkspaceSetup(
   input: WorkspaceSetupInput,
@@ -64,7 +69,7 @@ export function prepareWorkspaceSetup(
     return { ok: false, field: 'website', message: 'Enter the website URL for your first site.' };
   }
 
-  const originResult = normalizeEmbedOrigin(website);
+  const originResult = normalizeSiteOriginPattern(website);
   if (!originResult.ok) {
     return { ok: false, field: 'website', message: originResult.message };
   }

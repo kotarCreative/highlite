@@ -425,9 +425,8 @@ function SetupSuccess({ state }: { state: Extract<WorkspaceSetupState, { status:
 
       <CardContent className="space-y-4">
         <p className="text-sm leading-6 text-muted-foreground">
-          Next, open Admin → Sites and copy the ready-to-paste install snippet. It already carries
-          this site’s upload capability, so there is nothing to edit before installing it on the
-          site.
+          Next, open Admin → Sites and copy the install snippet. It already carries this site’s
+          upload capability, so there is nothing to edit before installing it on the site.
         </p>
 
         <Button

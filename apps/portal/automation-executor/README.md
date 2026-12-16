@@ -20,7 +20,7 @@ deployment.
   ceilings. The sandbox bundle comes from `sandbox/codemode.ts` and the
   installed `@opencode/codemode`.
 - The sandbox receives only logical tool names (`step.sX`), bounded recording
-  text, and a tool-free `agent.judge` pseudo-tool. It has no executor key,
+  text, and a broker-backed `agent.judge` pseudo-tool with fixed read-only session-context tools. It has no executor key,
   broker URL, permit, provider credential, MCP token, or general network access.
 - The only child capability is `env.BROKER` (`tool`, `judge`, `live`). Its
   props carry the run id, permit, plan, and grant. The broker posts to the fixed
@@ -42,7 +42,7 @@ workspace MCP tools allowed by the connection's permission preset:
 - workspace custom/OAuth endpoints follow their preset: Read-only allows reads only, legacy
   non-destructive write allows reads and non-destructive writes, and Full access allows all
   discovered tools including destructive ones;
-- each argument is a typed source: recording text, literal, read result text, or judgment reason.
+- each argument is a typed source: recording text, literal, read result text, judgment reason, an earlier MCP result field, or a selected-frame attachment part (`base64`, `sha256`, `filename`). Frame bytes/checksums are resolved by the Convex broker, not the sandbox.
 
 A plan with no judgment step is deterministic and makes no model call at runtime. Convex
 independently revalidates the live connection, plan step, argument key/type shape, and write budget

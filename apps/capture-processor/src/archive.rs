@@ -17,8 +17,8 @@ use tempfile::TempDir;
 use zip::read::ZipFile;
 use zip::{CompressionMethod, ZipArchive};
 
-/// The Convex source route bounds the stored ZIP to 12 MiB.
-pub const MAX_COMPRESSED_BYTES: u64 = 12 * 1024 * 1024;
+/// The Convex source route bounds the stored ZIP to 50 MiB.
+pub const MAX_COMPRESSED_BYTES: u64 = 50 * 1024 * 1024;
 /// Selected frames, a few raw candidates, narration, and JSON stay well below
 /// this. It is a decompression-bomb ceiling, not a product target.
 pub const MAX_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;

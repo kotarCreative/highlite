@@ -9,8 +9,10 @@ import { findWorkspaceByOrgId } from '../lib/workspaces';
 import {
   MODEL_AUTOMATION_DISCLOSURE_VERSION,
   REVIEWED_ISSUE_DISCLOSURE_VERSION,
+  SESSION_CONTEXT_DISCLOSURE_VERSION,
   workflowDisclosureAllows,
 } from './workflowDisclosure';
+import type { WorkflowDisclosureVersion } from './workflowDisclosure';
 
 type ReadCtx = QueryCtx | MutationCtx;
 type Activation = Doc<'sessionAutomationActivations'>;
@@ -76,8 +78,10 @@ export function isWorkflowPlanActivation(
 
 export function automationDisclosureRequirement(
   activation: Pick<Activation, 'reviewedIssue' | 'plan'>,
-): typeof MODEL_AUTOMATION_DISCLOSURE_VERSION | typeof REVIEWED_ISSUE_DISCLOSURE_VERSION {
+): WorkflowDisclosureVersion {
   if (activation.plan) {
+    const judges = activation.plan.steps.some((step) => step.type === 'judge');
+    if (judges) return SESSION_CONTEXT_DISCLOSURE_VERSION;
     const writes = activation.plan.steps.some(
       (step) => step.type === 'mcp' && step.mode === 'write',
     );
@@ -291,6 +295,33 @@ export async function automationConnections(ctx: ReadCtx, activation: Activation
   return null;
 }
 
+export async function liveWorkspaceEmbed(
+  ctx: ReadCtx,
+  workspaceId: Id<'workspaces'>,
+  embedId: Id<'embeds'>,
+): Promise<Doc<'embeds'> | null> {
+  const embed = await ctx.db.get('embeds', embedId);
+  return embed !== null && embed.workspaceId === workspaceId ? embed : null;
+}
+
+/**
+ * Match one activation target against a capture in the same live workspace.
+ *
+ * Legacy activations without a target stay workspace-wide. A targeted
+ * activation only matches a capture carrying the exact same site id while that
+ * site still exists in the workspace, and never matches a legacy capture.
+ */
+export async function automationTargetMatches(
+  ctx: ReadCtx,
+  workspaceId: Id<'workspaces'>,
+  activation: Pick<Activation, 'embedId'>,
+  capture: Pick<Doc<'captureUploads'>, 'embedId'>,
+): Promise<boolean> {
+  if (activation.embedId === undefined) return true;
+  if (capture.embedId === undefined || capture.embedId !== activation.embedId) return false;
+  return (await liveWorkspaceEmbed(ctx, workspaceId, activation.embedId)) !== null;
+}
+
 export async function liveAutomation(ctx: ReadCtx, run: Doc<'sessionAutomationRuns'>) {
   if (Date.now() >= run.expiresAt || Date.now() - run.createdAt >= AUTOMATION_DEADLINE_MS)
     return null;
@@ -317,6 +348,7 @@ export async function liveAutomation(ctx: ReadCtx, run: Doc<'sessionAutomationRu
     }))
   )
     return null;
+  if (!(await automationTargetMatches(ctx, run.workspaceId, activation, capture))) return null;
   // The run, activation, and named automation must all identify the same owner.
   const automation = await automationForActivation(ctx, activation);
   if (!automation || automation._id !== run.automationId) return null;
@@ -372,6 +404,7 @@ export async function enqueueSessionAutomation(ctx: MutationCtx, capture: Doc<'c
       capture.createdAt <= activation.enabledAt
     )
       continue;
+    if (!(await automationTargetMatches(ctx, workspace._id, activation, capture))) continue;
     const automation = await automationForActivation(ctx, activation);
     if (!automation) continue;
     const existing = await ctx.db

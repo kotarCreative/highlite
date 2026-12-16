@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RecordingFetch } from '../captures/recordingArtifacts';
 import {
   readWorkflowRecording,
+  readWorkflowSessionContext,
+  readWorkflowSessionFrame,
+  WORKFLOW_FRAME_MAX_BYTES,
   WORKFLOW_RECORDING_MAX_BYTES,
   WORKFLOW_RECORDING_MAX_CHARACTERS,
   workflowRecordingConfig,
@@ -155,6 +158,70 @@ describe('readWorkflowRecording', () => {
     stubEnv();
     expect(await readWorkflowRecording(ORG, '../secret', configured)).toBeNull();
     expect(configured).not.toHaveBeenCalled();
+  });
+
+  it('reads bounded session context and one signature-checked screenshot', async () => {
+    stubEnv();
+    const context = {
+      schemaVersion: 1,
+      durationMs: 12_000,
+      page: { initialUrl: 'https://app.example.test/settings', title: 'Settings' },
+      environment: [],
+      context: [],
+      notes: [],
+      limitations: [],
+      actions: [
+        {
+          seq: 1,
+          atMs: 1_500,
+          kind: 'click',
+          action: 'Clicked button “Save”',
+          frameIndexes: [1],
+        },
+      ],
+      narration: [],
+      annotations: [],
+      frames: [
+        {
+          index: 1,
+          timestampMs: 1_500,
+          caption: 'Clicked Save',
+          transcript: 'The save button does nothing.',
+        },
+      ],
+    };
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const fetchMock = vi.fn<RecordingFetch>(async (input) => {
+      if (input.endsWith('/context')) return artifactResponse(context);
+      if (input.endsWith('/frames/1'))
+        return new Response(png, { status: 200, headers: { 'Content-Type': 'image/png' } });
+      return new Response(null, { status: 404 });
+    });
+    expect(await readWorkflowSessionContext(ORG, SESSION, fetchMock)).toEqual(context);
+    expect(await readWorkflowSessionFrame(ORG, SESSION, 1, fetchMock)).toEqual(png);
+    expect(
+      fetchMock.mock.calls.map(([url]) => url).filter((url) => url.endsWith('/context')),
+    ).toHaveLength(1);
+    expect(await readWorkflowSessionFrame(ORG, SESSION, 2, fetchMock)).toBeNull();
+  });
+
+  it('rejects oversized or non-PNG frames without sending them to a model', async () => {
+    stubEnv();
+    const oversized = new Uint8Array(WORKFLOW_FRAME_MAX_BYTES + 1);
+    const fetchMock = vi.fn<RecordingFetch>(
+      async () =>
+        new Response(oversized, { status: 200, headers: { 'Content-Type': 'image/png' } }),
+    );
+    expect(await readWorkflowSessionFrame(ORG, SESSION, 1, fetchMock)).toBeNull();
+
+    const notPng = vi.fn<RecordingFetch>(
+      async () =>
+        new Response(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        }),
+    );
+    expect(await readWorkflowSessionFrame(ORG, SESSION, 1, notPng)).toBeNull();
   });
 
   it('bounds the concatenated text by characters and bytes without splitting a character', async () => {

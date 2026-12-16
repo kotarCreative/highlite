@@ -29,23 +29,22 @@ function render(overrides: RenderOverrides = {}): string {
 }
 
 describe('EmbedSnippet', () => {
-  it('shows a ready-to-paste tag with this site capability and nothing to edit', () => {
+  it('shows the install snippet with this site capability and no success banner', () => {
     const markup = render();
 
     expect(markup).toContain(
       'data-highlite-upload-endpoint=&quot;https://project.convex.site/api/capture-upload&quot;',
     );
     expect(markup).toContain(`data-highlite-upload-token=&quot;${TOKEN}&quot;`);
-    expect(markup).toContain('Ready to paste');
     expect(markup).toContain('Copy snippet');
     expect(markup).toContain('Ask visitors for microphone access when they start recording');
     expect(markup).not.toContain('data-highlite-microphone');
-    expect(markup).toContain('already carries this site’s upload capability');
-    expect(markup).toContain('Copy it as-is');
+    expect(markup).not.toContain('Ready to paste');
+    expect(markup).not.toContain('already carries this site’s upload capability');
+    expect(markup).not.toContain('Copy it as-is');
     expect(markup).not.toContain('REPLACE_WITH_YOUR_INGEST_TOKEN');
     expect(markup).not.toContain('Replace the ingest token');
     expect(markup).not.toContain('HIGHLITE_CAPTURE_INGEST_TOKEN');
-    expect(markup).toContain('Stop &amp; upload');
     expect(markup).not.toContain('Send capture');
     expect(markup).not.toContain('data-highlite-relay-endpoint');
     expect(markup).not.toContain('data-highlite-relay-token');

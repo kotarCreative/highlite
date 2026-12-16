@@ -1,3 +1,5 @@
+import type { AutomationRunOutcome } from '../../../convex/automations/runOutcome';
+import type { WorkflowPlanFlowStep } from '../../../convex/automations/workflowPlan';
 import type { IntegrationConnection, IntegrationProvider } from '@/features/integrations/types';
 import type { SessionAutomationRunStatus } from './types';
 
@@ -27,6 +29,63 @@ export const RUN_STATUS: Record<SessionAutomationRunStatus, RunStatusPresentatio
   stopped: { label: 'Stopped', tone: 'neutral' },
   skipped: { label: 'Skipped', tone: 'neutral' },
 };
+
+const RUN_OUTCOME_MESSAGES: Record<AutomationRunOutcome['code'], string> = {
+  stop: 'The workflow reached a stop step.',
+  empty_input: 'The processed recording had no text to evaluate.',
+  invalid_judgment: 'The model judgment returned an invalid response.',
+  unknown_step: 'The workflow referenced a step that is not in the plan.',
+  step_limit: 'The workflow exceeded its step limit.',
+  tool_failed: 'A tool call failed.',
+  tool_uncertain: 'A tool call may have run, but its result is uncertain.',
+  judge_failed: 'The model judgment call failed.',
+  limit_exceeded: 'The run hit a sandbox limit before finishing.',
+  script_error: 'The workflow stopped with a script error.',
+  host_error: 'The executor could not start the workflow.',
+  executor_timeout: 'The executor timed out.',
+  executor_unavailable: 'The executor could not be reached or rejected the request.',
+  compile_failed: 'The workflow plan could not be compiled.',
+  recording_unavailable: 'The processed recording text was unavailable.',
+  connection_unavailable: 'A selected connection or tool was unavailable.',
+  plan_unavailable: 'The saved workflow plan could not be used.',
+  inactive: 'The automation or capture was no longer active when the run started.',
+  interrupted: 'The run was interrupted before it finished.',
+  invalid_outcome: 'The executor returned an unrecognized result.',
+  execution_failed: 'The run failed without a more specific reason.',
+};
+
+export type RunOutcomeDetail = {
+  description: string;
+  reason: string | null;
+  code: AutomationRunOutcome['code'];
+  step: { id: string; title: string; detail: string | null } | null;
+};
+
+export function runOutcomeDetail(
+  outcome: AutomationRunOutcome,
+  steps: readonly WorkflowPlanFlowStep[] = [],
+): RunOutcomeDetail {
+  const reason = outcome.reason?.trim() || null;
+  const description =
+    outcome.code === 'stop'
+      ? (reason ?? RUN_OUTCOME_MESSAGES.stop)
+      : RUN_OUTCOME_MESSAGES[outcome.code];
+  let step: RunOutcomeDetail['step'] = null;
+  if (outcome.stepId) {
+    const match = steps.find((entry) => entry.id === outcome.stepId);
+    step = {
+      id: outcome.stepId,
+      title: match?.title ?? `Step ${outcome.stepId}`,
+      detail: match?.detail ?? null,
+    };
+  }
+  return {
+    description,
+    reason: outcome.code === 'stop' ? null : reason,
+    code: outcome.code,
+    step,
+  };
+}
 
 export function isAiProviderId(providerId: string): boolean {
   return (AI_PROVIDER_IDS as readonly string[]).includes(providerId);

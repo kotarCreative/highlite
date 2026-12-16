@@ -8,7 +8,9 @@
  * the site's configured integrations. Version 3 adds the explicit reviewed
  * issue-create disclosure: an approved automation can create an issue
  * containing that captions/narration-derived text in an external issue tracker,
- * where it may be retained.
+ * where it may be retained. Version 4 adds on-demand judge access to recorded
+ * browser interaction details and selected screenshots sent to the configured
+ * model provider, and permits created issues to contain that recorded context.
  *
  * A marker is a compatibility marker, not proof of disclosure or authorization.
  * A workspace administrator must also enable the matching automation, and it
@@ -22,23 +24,25 @@
  * existing upload is never rejected because of this header.
  */
 
-export type WorkflowDisclosureVersion = 1 | 2 | 3;
+export type WorkflowDisclosureVersion = 1 | 2 | 3 | 4;
 
 export const WORKFLOW_DISCLOSURE_HEADER_NAME = 'X-Highlite-Workflow-Disclosure';
 export const WORKFLOW_DISCLOSURE_HEADER_NAME_LOWER = 'x-highlite-workflow-disclosure';
 
-/** The minimum marker for model-driven session automation. */
+/** The minimum marker for model-driven session automation without context tools. */
 export const MODEL_AUTOMATION_DISCLOSURE_VERSION: WorkflowDisclosureVersion = 2;
 /** The minimum marker for the reviewed issue-create write. */
 export const REVIEWED_ISSUE_DISCLOSURE_VERSION: WorkflowDisclosureVersion = 3;
+/** The minimum marker for judge access to recorded interactions and screenshots. */
+export const SESSION_CONTEXT_DISCLOSURE_VERSION: WorkflowDisclosureVersion = 4;
 
 /** The marker version the current embed sends. */
-export const WORKFLOW_DISCLOSURE_VERSION: WorkflowDisclosureVersion = 3;
+export const WORKFLOW_DISCLOSURE_VERSION: WorkflowDisclosureVersion = 4;
 /** Exact header value the current embed sends. */
-export const WORKFLOW_DISCLOSURE_HEADER_VALUE = '3';
+export const WORKFLOW_DISCLOSURE_HEADER_VALUE = '4';
 
 /** Every marker version this deployment understands and persists. */
-export const WORKFLOW_DISCLOSURE_VERSIONS: readonly WorkflowDisclosureVersion[] = [1, 2, 3];
+export const WORKFLOW_DISCLOSURE_VERSIONS: readonly WorkflowDisclosureVersion[] = [1, 2, 3, 4];
 
 /**
  * Parse the marker without repairing it. Only an exact understood version
@@ -51,6 +55,7 @@ export function parseWorkflowDisclosureHeader(
   if (value === '1') return 1;
   if (value === '2') return 2;
   if (value === '3') return 3;
+  if (value === '4') return 4;
   return undefined;
 }
 

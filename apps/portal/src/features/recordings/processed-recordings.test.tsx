@@ -2,12 +2,15 @@ import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  ProcessedRecordingsList,
-  ProcessedRecordingsSection,
-  RecordingLabels,
-} from '@/features/recordings/processed-recordings';
-import type { ProcessedRecording } from '@/features/recordings/use-processed-recordings';
+import { RecordingLabels } from '@/features/recordings/processed-recordings';
+import type {
+  ProcessedRecording,
+  ProcessedRecordingsState,
+} from '@/features/recordings/use-processed-recordings';
+import type { SessionList as SessionListDto } from '@/features/sessions/session-contract';
+import { UnifiedSessionsList } from '@/features/sessions/session-list';
+import type { QueuedRecordingsState } from '@/features/sessions/queued-recordings';
+import type { SessionsResource } from '@/features/sessions/use-sessions';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
@@ -34,6 +37,17 @@ vi.mock('@tanstack/react-router', () => ({
     ),
 }));
 
+const EMPTY_SESSIONS: SessionsResource<SessionListDto> = {
+  status: 'ready',
+  data: { sessions: [], truncated: false },
+  retry: () => undefined,
+};
+
+const EMPTY_QUEUED: QueuedRecordingsState = {
+  status: 'ready',
+  recordings: [],
+};
+
 const RECORDING: ProcessedRecording = {
   sessionId: `cap_${'a'.repeat(24)}`,
   createdAt: new Date(2026, 0, 15, 10, 30).getTime(),
@@ -42,30 +56,35 @@ const RECORDING: ProcessedRecording = {
   metadata: {},
 };
 
-function render(state: Parameters<typeof ProcessedRecordingsSection>[0]['state']): string {
+function render(state: ProcessedRecordingsState): string {
   return renderToStaticMarkup(
-    createElement(ProcessedRecordingsSection, { state, onRetry: () => undefined }),
+    createElement(UnifiedSessionsList, {
+      sessions: EMPTY_SESSIONS,
+      processedRecordings: state,
+      queuedRecordings: EMPTY_QUEUED,
+      onRetryProcessedRecordings: () => undefined,
+      onRetryQueuedRecordings: () => undefined,
+    }),
   );
 }
 
 function renderList(recordings: readonly ProcessedRecording[]): string {
-  return renderToStaticMarkup(createElement(ProcessedRecordingsList, { recordings }));
+  return render({ status: 'ready', recordings });
 }
 
-describe('processed recordings section', () => {
+describe('processed recordings in the unified sessions list', () => {
   it('announces its loading state without tenant data', () => {
     const markup = render({ status: 'loading' });
 
-    expect(markup).toContain('Processed recordings');
-    expect(markup).not.toContain('Open a recording to review its selected frames and narration');
-    expect(markup).toContain('Checking processed recordings');
+    expect(markup).toContain('Loading sessions');
     expect(markup).toContain('role="status"');
+    expect(markup).not.toContain(RECORDING.sessionId);
   });
 
   it('shows an empty state that does not claim a recording was processed', () => {
-    const markup = render({ status: 'ready', recordings: [] });
+    const markup = renderList([]);
 
-    expect(markup).toContain('No processed recordings yet');
+    expect(markup).toContain('No sessions yet');
     expect(markup).toContain('workspace processor');
     expect(markup).not.toContain('Compiled');
   });
@@ -80,10 +99,13 @@ describe('processed recordings section', () => {
     expect(markup).not.toContain('Retry processing');
   });
 
-  it('links a processed recording to its artifact detail', () => {
+  it('links a processed recording to its artifact detail with an icon-only state indicator', () => {
     const markup = renderList([RECORDING]);
 
-    expect(markup).toContain('Processed');
+    expect(markup).toContain('aria-label="Processed"');
+    expect(markup).toContain('title="Processed"');
+    expect(markup).toContain('sr-only">Processed</span>');
+    expect(markup).not.toContain('data-slot="badge"');
     expect(markup).toContain(RECORDING.sessionId);
     expect(markup).toContain(`href="/sessions/recordings/${RECORDING.sessionId}"`);
     expect(markup).not.toContain('download=');
@@ -97,12 +119,17 @@ describe('processed recordings section', () => {
 
     expect(markup).toContain('<ul role="list"');
     expect(markup.match(/<li\b/g)).toHaveLength(2);
+    expect(markup).toContain('title="Processed"');
+    expect(markup).toContain('title="Processing failed"');
   });
 
-  it('lists a visible failure state without a link or retry', () => {
+  it('lists a visible failure state without a link, status badge, or retry', () => {
     const markup = renderList([{ ...RECORDING, status: 'failed' }]);
 
-    expect(markup).toContain('Processing failed');
+    expect(markup).toContain('aria-label="Processing failed"');
+    expect(markup).toContain('title="Processing failed"');
+    expect(markup).toContain('sr-only">Processing failed</span>');
+    expect(markup).not.toContain('data-slot="badge"');
     expect(markup).toContain('couldn’t be processed');
     expect(markup).toContain('Processing isn’t retried from the portal');
     expect(markup).not.toContain('<a ');

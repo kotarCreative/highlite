@@ -8,6 +8,12 @@ const workflowArgumentSource = v.union(
   }),
   v.object({ kind: v.literal('judge_reason'), stepId: v.string() }),
   v.object({ kind: v.literal('result_text'), stepId: v.string() }),
+  v.object({ kind: v.literal('result_field'), stepId: v.string(), field: v.string() }),
+  v.object({
+    kind: v.literal('session_frame'),
+    index: v.number(),
+    part: v.union(v.literal('base64'), v.literal('sha256'), v.literal('filename')),
+  }),
 );
 
 const workflowArgumentBinding = v.object({
@@ -107,6 +113,8 @@ export const automationDraftFields = {
   prompt: v.string(),
   modelId: v.union(v.id('integrations'), v.null()),
   toolIds: v.array(v.id('integrations')),
+  /** Target site for this draft; absent means all workspace sites. */
+  embedId: v.optional(v.id('embeds')),
   /** Canonical, versioned plan for the current generic workflow draft. */
   plan: v.optional(workflowPlanValidator),
   /** Explicit legacy reviewed issue-create mode. Not authored by the new UI. */
@@ -133,6 +141,59 @@ export const automationRunStatus = v.union(
   v.literal('running'),
   automationRunResult,
 );
+export const automationRunOutcomeCode = v.union(
+  v.literal('stop'),
+  v.literal('empty_input'),
+  v.literal('invalid_judgment'),
+  v.literal('unknown_step'),
+  v.literal('step_limit'),
+  v.literal('tool_failed'),
+  v.literal('tool_uncertain'),
+  v.literal('judge_failed'),
+  v.literal('limit_exceeded'),
+  v.literal('script_error'),
+  v.literal('host_error'),
+  v.literal('executor_timeout'),
+  v.literal('executor_unavailable'),
+  v.literal('compile_failed'),
+  v.literal('recording_unavailable'),
+  v.literal('connection_unavailable'),
+  v.literal('plan_unavailable'),
+  v.literal('inactive'),
+  v.literal('interrupted'),
+  v.literal('invalid_outcome'),
+  v.literal('execution_failed'),
+);
+/** Bounded result metadata; never tool output, judge text, or provider bodies. */
+export const automationRunOutcome = v.object({
+  code: automationRunOutcomeCode,
+  reason: v.optional(v.string()),
+  stepId: v.optional(v.string()),
+});
+export const automationRunTraceStatus = v.union(
+  v.literal('ok'),
+  v.literal('failed'),
+  v.literal('uncertain'),
+);
+export const automationRunTraceEntry = v.object({
+  kind: v.union(v.literal('tool'), v.literal('judge')),
+  stepId: v.string(),
+  status: automationRunTraceStatus,
+  text: v.optional(v.string()),
+  truncated: v.optional(v.boolean()),
+  decision: v.optional(v.boolean()),
+  reason: v.optional(v.string()),
+});
+
+const sessionAutomationRun = v.object({
+  id: v.id('sessionAutomationRuns'),
+  sessionId: v.string(),
+  status: automationRunStatus,
+  toolCalls: v.number(),
+  createdAt: v.number(),
+  outcome: v.optional(automationRunOutcome),
+  trace: v.optional(v.array(automationRunTraceEntry)),
+});
 
 export const sessionAutomationSummary = v.object({
   id: v.id('sessionAutomations'),
@@ -140,6 +201,10 @@ export const sessionAutomationSummary = v.object({
   status: automationState,
   activeRevision: v.union(v.number(), v.null()),
   ready: v.boolean(),
+  /** Draft target site; absent means all workspace sites. */
+  embedId: v.optional(v.id('embeds')),
+  /** Active activation's site snapshot; absent for workspace-wide or inactive rows. */
+  activeEmbedId: v.optional(v.id('embeds')),
   /** A queued or running run for this automation, distinct from its lifecycle state. */
   runInProgress: v.boolean(),
   lastRunAt: v.union(v.number(), v.null()),
@@ -163,6 +228,8 @@ export const sessionAutomationDetail = v.object({
   status: automationState,
   activeRevision: v.union(v.number(), v.null()),
   ready: v.boolean(),
+  /** Active activation's site snapshot; absent for workspace-wide or inactive rows. */
+  activeEmbedId: v.optional(v.id('embeds')),
   rateLimited: v.boolean(),
   runInProgress: v.boolean(),
   updatedAt: v.union(v.number(), v.null()),
@@ -173,15 +240,7 @@ export const sessionAutomationDetail = v.object({
   planConnections: v.array(workflowPlanConnectionToolsValidator),
   /** The enabled plan when available, otherwise the latest saved draft plan. */
   canvas: v.optional(sessionAutomationCanvas),
-  runs: v.array(
-    v.object({
-      id: v.id('sessionAutomationRuns'),
-      sessionId: v.string(),
-      status: automationRunStatus,
-      toolCalls: v.number(),
-      createdAt: v.number(),
-    }),
-  ),
+  runs: v.array(sessionAutomationRun),
 });
 
 export const sessionAutomationSaved = v.object({
@@ -189,8 +248,10 @@ export const sessionAutomationSaved = v.object({
   name: v.string(),
   status: automationState,
   revision: v.number(),
+  /** Draft target site; absent means all workspace sites. */
+  embedId: v.optional(v.id('embeds')),
   plan: v.optional(workflowPlanValidator),
-  /** Fresh server approval bound to this automation, revision, and plan. */
+  /** Fresh server approval bound to this automation, revision, plan, and site target. */
   planPreview: v.optional(workflowPlanPreviewValidator),
 });
 
@@ -247,13 +308,5 @@ export const automationOverview = v.object({
   planPreview: v.optional(workflowPlanPreviewValidator),
   /** Catalog connections and tools the builder may select. */
   planConnections: v.array(workflowPlanConnectionToolsValidator),
-  runs: v.array(
-    v.object({
-      id: v.id('sessionAutomationRuns'),
-      sessionId: v.string(),
-      status: automationRunStatus,
-      toolCalls: v.number(),
-      createdAt: v.number(),
-    }),
-  ),
+  runs: v.array(sessionAutomationRun),
 });

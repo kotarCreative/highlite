@@ -3,8 +3,9 @@
 `apps/capture-processor` is the optional, private, workspace-pinned processor for portal
 recordings. It polls the Convex raw-source queue, treats every uploaded ZIP as untrusted,
 compiles it with the canonical [`highlite-compiler`](../../crates/highlite-compiler), and
-publishes only selected frame PNGs and their captions/narration to a persistent private
-directory. A separate read surface serves those artifacts to the portal Worker.
+publishes only selected frame PNGs, bounded sanitized session-context JSON, and their
+captions/narration to a persistent private directory. A separate read surface serves those
+artifacts to the portal Worker and the server-side judge context broker.
 
 It is not the portal, not the legacy relay, and not a browser path. The queue processor does not
 receive raw uploads from browsers, does not expose Convex storage, and does not publish raw
@@ -23,8 +24,8 @@ and one Better Auth organization.
 3. Extracts it under hard limits with no symlinks, traversal, duplicates, or encrypted entries.
 4. Transcribes recorded narration locally with Parakeet when the source has microphone audio but no
    transcript. Empty ASR output remains empty; the processor never invents narration.
-5. Compiles with the canonical compiler and atomically publishes only `frames/` plus
-   `processor.json`.
+5. Compiles with the canonical compiler and atomically publishes only `frames/`,
+   `processor.json`, and bounded sanitized `context.json`.
 6. Acknowledges the terminal `processed` or `failed` outcome with the lease token only after
    publication (or a definitive input rejection). A transient failure is reported as `retry`
    with a bounded class, and Convex persists the next-attempt deadline.
@@ -101,10 +102,11 @@ response shape needs a new fixture version and a two-sided rollout.
 
 The read surface is served by the processor, normally behind an operator's TLS reverse proxy.
 
-| Route                                 | Response                                                                                                              |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `GET /recordings/{id}`                | `{"frames":[{"index":1,"timestampMs":12000,"caption":"marked","transcript":"Look here"}],"transcriptAvailable":true}` |
-| `GET /recordings/{id}/frames/{index}` | `image/png` bytes for that exact index                                                                                |
+| Route                                 | Response                                                                                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /recordings/{id}`                | `{"frames":[{"index":1,"timestampMs":12000,"caption":"marked","transcript":"Look here"}],"transcriptAvailable":true}`                       |
+| `GET /recordings/{id}/context`        | bounded sanitized session context (`page`, `durationMs`, `environment`/`context`, `notes`, `actions`, `narration`, `annotations`, `frames`) |
+| `GET /recordings/{id}/frames/{index}` | `image/png` bytes for that exact index                                                                                                      |
 
 `{id}` must match `^cap_[A-Za-z0-9_-]{20,64}$`. Frame indexes are **one-based** and match the
 compiler's frame numbering and the existing relay convention. Unknown or expired recordings
@@ -148,7 +150,7 @@ directory that is removed before the response is written.
   per image data URL, 18 MiB across all frame data, 500 caption characters, 40,000 transcript
   characters, and 24 MiB of serialized response. Oversized output fails with
   `response_too_large` instead of returning partial data.
-- The request body is bounded to 12 MiB by default (configurable down to 1 KiB, never above the
+- The request body is bounded to 50 MiB by default (configurable down to 1 KiB, never above the
   archive limit). The archive is treated as anonymous, untrusted browser output and goes through
   the same traversal, entry-type, decompressed-size, file-count, and manifest-media checks as the
   queue path.
@@ -229,7 +231,7 @@ The ephemeral render binary uses the shared compiler/ASR variables above plus:
 | `HIGHLITE_EPHEMERAL_ALLOW_NON_LOOPBACK` | no       | Set to `1` to bind a non-loopback address                               |
 | `HIGHLITE_EPHEMERAL_MAX_CONCURRENCY`    | no       | Default `2`, 1-32                                                       |
 | `HIGHLITE_EPHEMERAL_TIMEOUT_SECONDS`    | no       | Default `600`, 1-3600                                                   |
-| `HIGHLITE_EPHEMERAL_MAX_REQUEST_BYTES`  | no       | Default 12 MiB, 1 KiB up to the archive's compressed-source bound       |
+| `HIGHLITE_EPHEMERAL_MAX_REQUEST_BYTES`  | no       | Default 50 MiB, 1 KiB up to the archive's compressed-source bound       |
 | `HIGHLITE_EPHEMERAL_PORTAL_ORIGIN`      | no       | One exact browser origin allowed by CORS; unset rejects browser origins |
 | `HIGHLITE_EPHEMERAL_WORK_DIR`           | no       | Absolute existing temp root; defaults to the OS temporary directory     |
 
@@ -295,7 +297,7 @@ environments. Do not point the processor at the legacy relay.
 ## Safety properties
 
 - **Untrusted archive.** The source must be a real ZIP starting at offset 0. It is bounded to
-  12 MiB compressed, 256 MiB decompressed, 2,048 files, 4,096 entries, and 64 MiB per file.
+  50 MiB compressed, 256 MiB decompressed, 2,048 files, 4,096 entries, and 64 MiB per file.
   Absolute paths, `..`, backslashes, control characters, duplicate names, symlinks, devices,
   encryption, and unsupported compression methods are rejected.
 - **No arbitrary executable.** Uploaded content is never executed. The only child process is
@@ -306,13 +308,14 @@ environments. Do not point the processor at the legacy relay.
   extracted capture before the compiler reads them. Extracted trees and published trees are
   checked for symlinks and non-regular entries.
 - **Atomic publication.** Output is assembled in a hidden temporary directory under the
-  artifact root, reduced to `frames/` plus `processor.json`, permission-hardened, fsynced, and
-  renamed into place. A published directory is never modified in place. Re-processing the same
-  session ID reuses a complete unexpired directory and only repeats the acknowledgement.
+  artifact root, reduced to `frames/` plus `processor.json` and `context.json`,
+  permission-hardened, fsynced, and renamed into place. A published directory is never modified
+  in place. Re-processing the same session ID reuses a complete unexpired directory and only
+  repeats the acknowledgement.
 - **Single sequential instance.** Startup takes an exclusive lock on
   `<artifact-dir>/.processor.lock`; a second instance on the same directory fails. One job is
   downloaded, compiled, published, and acknowledged at a time.
-- **Bounded read surface.** Only the two routes above exist. There is no directory listing,
+- **Bounded read surface.** Only the three routes above exist. There is no directory listing,
   health route, raw export, bundle download, or public URL. The read handler maps a numeric
   index to a validated stored path instead of joining user input into the filesystem.
 - **No sensitive logs.** The processor logs only the opaque session ID and a generic failure

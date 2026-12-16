@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useConvexAuth, useQuery_experimental } from 'convex/react';
 
 import { api } from '@/features/backend/api';
@@ -27,6 +27,10 @@ export type ProcessedRecordingsState =
   | { status: 'ready'; recordings: readonly ProcessedRecording[] }
   | { status: 'unavailable' };
 
+export type ProcessedRecordingsResource = ProcessedRecordingsState & {
+  retry: () => void;
+};
+
 /**
  * Read terminal processing outcomes for the active workspace.
  *
@@ -34,24 +38,35 @@ export type ProcessedRecordingsState =
  * active organization. This hook repeats the readiness guard so a query is
  * never sent while the signed session is still settling, and passes only the
  * stale-UI `expectedOrgId` assertion. The backend derives the tenant from live
- * Better Auth membership and returns only that tenant's results.
+ * Better Auth membership and returns only that tenant's results. Retry
+ * resubscribes only this query; sibling reads keep their own subscriptions.
  */
-export function useProcessedRecordings(orgId: string): ProcessedRecordingsState {
+export function useProcessedRecordings(orgId: string): ProcessedRecordingsResource {
   const { isLoading, isAuthenticated } = useConvexAuth();
+  const [retryState, setRetryState] = useState({ skip: false, attempt: 0 });
+  const retry = useCallback(() => {
+    setRetryState((current) => ({ skip: true, attempt: current.attempt + 1 }));
+  }, []);
+
+  useEffect(() => {
+    if (!retryState.skip) return;
+    setRetryState((current) => (current.skip ? { ...current, skip: false } : current));
+  }, [retryState]);
+
   const result = useQuery_experimental({
     query: api.captureUploads.listProcessingResults,
-    args: isLoading || !isAuthenticated ? 'skip' : { expectedOrgId: orgId },
+    args: isLoading || !isAuthenticated || retryState.skip ? 'skip' : { expectedOrgId: orgId },
   });
 
   if (result.status === 'success') {
-    return { status: 'ready', recordings: result.data };
+    return { status: 'ready', recordings: result.data, retry };
   }
 
   if (result.status === 'error') {
-    return { status: 'unavailable' };
+    return { status: 'unavailable', retry };
   }
 
-  return { status: 'loading' };
+  return { status: 'loading', retry };
 }
 
 export type RecordingResourceState = ReadResourceState<RecordingArtifact, RecordingsFailureCode>;

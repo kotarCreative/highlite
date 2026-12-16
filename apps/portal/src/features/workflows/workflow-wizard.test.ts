@@ -16,6 +16,7 @@ import type { WizardContext } from './workflow-wizard';
 
 const modelId = 'model-1' as Id<'integrations'>;
 const toolId = 'tool-1' as Id<'integrations'>;
+const siteId = 'site-1' as Id<'embeds'>;
 
 function context(overrides: Partial<WizardContext> = {}): WizardContext {
   return {
@@ -27,6 +28,7 @@ function context(overrides: Partial<WizardContext> = {}): WizardContext {
       connectionIds: [toolId],
     },
     availableConnectionIds: [toolId],
+    availableSiteIds: [siteId],
     generated: true,
     generatedCurrent: true,
     ...overrides,
@@ -57,6 +59,35 @@ describe('guided automation wizard', () => {
     expect(invalid).toEqual({ step: 'basics', advanced: false });
     const valid = advanceWizard('basics', context());
     expect(valid).toEqual({ step: 'tools', advanced: true });
+  });
+
+  it('validates an optional site assignment against the available sites', () => {
+    const base = { name: 'Triage follow-up', prompt: 'Do the thing.' };
+    expect(validateBasics(base).ok).toBe(true);
+    expect(validateBasics({ ...base, embedId: null }, []).ok).toBe(true);
+    expect(validateBasics({ ...base, embedId: undefined }, []).ok).toBe(true);
+
+    // Without a supplied option list, any non-empty saved id is left to the backend.
+    expect(validateBasics({ ...base, embedId: siteId }).ok).toBe(true);
+
+    const valid = validateBasics({ ...base, embedId: siteId }, [siteId]);
+    expect(valid).toMatchObject({ ok: true, siteError: null });
+    expect(validateBasics({ ...base, embedId: null }, [siteId])).toMatchObject({
+      ok: true,
+      siteError: null,
+    });
+
+    const missing = validateBasics({ ...base, embedId: 'removed-site' }, [siteId]);
+    expect(missing.ok).toBe(false);
+    expect(missing.siteError).toBe('Choose an available site.');
+    expect(
+      advanceWizard('basics', context({ basics: { ...base, embedId: 'removed-site' } })),
+    ).toEqual({ step: 'basics', advanced: false });
+    expect(canContinue('review', context({ basics: { ...base, embedId: 'removed-site' } }))).toBe(
+      false,
+    );
+    expect(canContinue('basics', context({ basics: { ...base, embedId: siteId } }))).toBe(true);
+    expect(canContinue('review', context({ basics: { ...base, embedId: siteId } }))).toBe(true);
   });
 
   it('requires a connected model and at least one connected MCP tool', () => {

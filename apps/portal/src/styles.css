@@ -237,6 +237,27 @@
   }
 }
 
+@keyframes recent-run-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(-0.35rem);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(0);
+    background-color: color-mix(in srgb, var(--highlight) 14%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .recent-run-enter {
+    animation: recent-run-enter 520ms cubic-bezier(0.2, 0.8, 0.25, 1) both;
+  }
+}
+
 @keyframes landing-swipe {
   from {
     scale: 0 1;

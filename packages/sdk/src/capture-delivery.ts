@@ -292,7 +292,7 @@ export class CaptureDelivery {
     if (estimateRawCaptureEntries(entries).phase === 'over_limit') {
       throw new RawCaptureUploadError(
         'oversized',
-        'The raw capture exceeds the 12 MiB upload limit.',
+        `The raw capture exceeds the ${RAW_CAPTURE_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB upload limit.`,
       );
     }
 
@@ -309,7 +309,7 @@ export class CaptureDelivery {
     if (archive.size > RAW_CAPTURE_UPLOAD_MAX_BYTES) {
       throw new RawCaptureUploadError(
         'oversized',
-        'The raw capture exceeds the 12 MiB upload limit.',
+        `The raw capture exceeds the ${RAW_CAPTURE_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB upload limit.`,
       );
     }
 

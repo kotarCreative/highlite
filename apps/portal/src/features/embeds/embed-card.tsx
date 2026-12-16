@@ -32,6 +32,7 @@ export function EmbedCard({
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isWildcard = embed.origin.includes('*');
 
   useEffect(() => {
     if (highlighted) {
@@ -77,17 +78,24 @@ export function EmbedCard({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <a
-            href={embed.origin}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex max-w-full items-center gap-1.5 rounded-sm underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
-            aria-label={`Open ${embed.origin} in a new tab`}
-          >
-            <Globe2 aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className="truncate font-mono">{embedHostname(embed.origin)}</span>
-            <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
-          </a>
+          {isWildcard ? (
+            <span className="inline-flex max-w-full items-center gap-1.5" title={embed.origin}>
+              <Globe2 aria-hidden="true" className="size-3.5 shrink-0" />
+              <span className="truncate font-mono">{embedHostname(embed.origin)}</span>
+            </span>
+          ) : (
+            <a
+              href={embed.origin}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-sm underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+              aria-label={`Open ${embed.origin} in a new tab`}
+            >
+              <Globe2 aria-hidden="true" className="size-3.5 shrink-0" />
+              <span className="truncate font-mono">{embedHostname(embed.origin)}</span>
+              <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
+            </a>
+          )}
           <span aria-hidden="true">·</span>
           <span>Added {formatEmbedDate(embed.createdAt)}</span>
         </div>

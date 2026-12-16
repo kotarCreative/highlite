@@ -116,7 +116,9 @@ export type McpAutomationTool = {
   mode: McpToolAccess;
 };
 
-export type McpCallResult = { ok: true; text: string } | { ok: false; uncertain: boolean };
+export type McpCallResult =
+  | { ok: true; text: string }
+  | { ok: false; uncertain: boolean; error?: string };
 
 export type McpAutomationSession = {
   tools: readonly McpAutomationTool[];
@@ -147,7 +149,8 @@ export const MCP_LIMITS = {
   listedToolPages: 64,
   /** Maximum opaque `nextCursor` length accepted between pages. */
   listedToolCursorLength: 2_048,
-  requestBytes: 65_536,
+  /** Bounded MCP request size; selected screenshot attachments use base64 PNG bytes. */
+  requestBytes: 6 * 1024 * 1024,
   responseBytes: 524_288,
   callTextBytes: 65_536,
   requestTimeoutMs: 10_000,
@@ -865,7 +868,14 @@ async function openSession(input: {
       };
     }
 
-    if (response.isError === true) return { ok: false, uncertain: false };
+    if (response.isError === true) {
+      const error = toolText(response as unknown as Record<string, unknown>);
+      return {
+        ok: false,
+        uncertain: false,
+        ...(error && error.length > 0 ? { error } : {}),
+      };
+    }
     const text = toolText(response as unknown as Record<string, unknown>);
     if (text === null) return { ok: false, uncertain: true };
     return { ok: true, text };

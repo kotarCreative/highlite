@@ -1,6 +1,6 @@
 import {
   EMBED_NAME_MAX_LENGTH,
-  normalizeEmbedOrigin,
+  normalizeSiteOriginPattern,
   validateEmbedMetadata,
 } from '../captures/embedPolicy';
 import { appError } from './errors';
@@ -36,25 +36,13 @@ function hasDisallowedControlCharacters(value: string): boolean {
   return false;
 }
 
-/**
- * Normalize a browser `Origin` value and enforce the embed origin policy:
- * HTTPS anywhere, plain HTTP only for loopback development origins.
- *
- * The returned value is the canonical `URL.origin` that gets stored and later
- * compared exactly by the public bootstrap query.
- */
+/** Normalize the configured site origin or HTTPS subdomain pattern. */
 export function normalizeWebsiteOrigin(input: string): string {
-  const result = normalizeEmbedOrigin(input);
+  const result = normalizeSiteOriginPattern(input);
   if (!result.ok) {
     return appError(result.code, result.message);
   }
   return result.value;
-}
-
-/** Variant for the public query: malformed or unsupported input is "no config". */
-export function tryNormalizeWebsiteOrigin(input: string): string | null {
-  const result = normalizeEmbedOrigin(input);
-  return result.ok ? result.value : null;
 }
 
 export function normalizeEmbedName(input: string): string {

@@ -348,7 +348,7 @@ afterEach(() => {
 });
 
 describe('capture upload CORS preflight', () => {
-  test('allows only an exact registered origin, method, and request headers', async () => {
+  test('allows only a registered origin, method, and request headers', async () => {
     const t = newTest();
     const { site } = await setupCapture(t, { slug: 'preflight', role: 'admin' });
 
@@ -406,6 +406,40 @@ describe('capture upload CORS preflight', () => {
       },
     });
     expect(wrongMethod.status).toBe(403);
+  });
+
+  test('matches a wildcard site and echoes only the concrete subdomain', async () => {
+    const t = newTest();
+    const { site } = await setupCapture(t, {
+      slug: 'preflight-wildcard',
+      role: 'admin',
+      origin: 'https://*.example.test',
+    });
+    const direct = await t.fetch('/api/capture-upload', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://app.example.test', 'Access-Control-Request-Method': 'POST' },
+    });
+    expect(direct.status).toBe(204);
+    expect(direct.headers.get('Access-Control-Allow-Origin')).toBe('https://app.example.test');
+
+    for (const origin of ['https://example.test', 'https://a.b.example.test']) {
+      const rejected = await t.fetch('/api/capture-upload', {
+        method: 'OPTIONS',
+        headers: { Origin: origin, 'Access-Control-Request-Method': 'POST' },
+      });
+      expect(rejected.status).toBe(403);
+      expect(rejected.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    }
+
+    expect(
+      (await upload(t, site, { origin: 'https://app.example.test', uploadId: uuid(90) })).status,
+    ).toBe(201);
+    expect(
+      (await upload(t, site, { origin: 'https://example.test', uploadId: uuid(91) })).status,
+    ).toBe(401);
+    expect(
+      (await upload(t, site, { origin: 'https://a.b.example.test', uploadId: uuid(92) })).status,
+    ).toBe(401);
   });
 
   test('scopes loopback HTTP to a registered site and rejects plain HTTP elsewhere', async () => {
@@ -600,7 +634,7 @@ describe('capture upload POST', () => {
     const current = await upload(t, site, {
       uploadId: uuid(731),
       body: zipBytes(16),
-      workflowDisclosure: '3',
+      workflowDisclosure: '4',
     });
     expect(current.status).toBe(201);
     const currentPayload = await current.json();
@@ -638,7 +672,7 @@ describe('capture upload POST', () => {
     const unknown = await upload(t, site, {
       uploadId: uuid(733),
       body: zipBytes(16),
-      workflowDisclosure: '4',
+      workflowDisclosure: '5',
     });
     expect(unknown.status).toBe(201);
     const unknownPayload = await unknown.json();
@@ -646,7 +680,7 @@ describe('capture upload POST', () => {
     const rows = await t.run(async (ctx) => await ctx.db.query('captureUploads').collect());
     const bySession = new Map(rows.map((row) => [row.sessionId, row]));
     expect(bySession.get(legacyPayload.sessionId)?.workflowDisclosure).toBe(1);
-    expect(bySession.get(currentPayload.sessionId)?.workflowDisclosure).toBe(3);
+    expect(bySession.get(currentPayload.sessionId)?.workflowDisclosure).toBe(4);
     expect(bySession.get(modelPayload.sessionId)?.workflowDisclosure).toBe(2);
     expect(bySession.get(unmarkedPayload.sessionId)?.workflowDisclosure).toBeUndefined();
     expect(bySession.get(unknownPayload.sessionId)?.workflowDisclosure).toBeUndefined();
@@ -756,7 +790,7 @@ describe('capture upload POST', () => {
     expect((await upload(t, revived, { uploadId: uuid(502) })).status).toBe(401);
   });
 
-  test('enforces the 12 MiB cap for a declared or streamed body', async () => {
+  test('enforces the upload cap for a declared or streamed body', async () => {
     const t = newTest();
     const { seed, site } = await setupCapture(t, { slug: 'capture-size', role: 'admin' });
 
@@ -1115,6 +1149,220 @@ describe('capture upload POST', () => {
       }),
     ).toEqual({ kind: 'retry' });
     expect(await storedFileCount(t)).toBe(0);
+  });
+
+  test('records the resolved site on capture rows through finalize and processing', async () => {
+    const t = newTest();
+    const { seed, site } = await setupCapture(t, {
+      slug: 'capture-site-persist',
+      role: 'admin',
+    });
+    const reservation = await t.mutation(internal.captureUploads.reserveUpload, {
+      orgId: seed.orgId,
+      embedId: site.embedId,
+      origin: site.origin,
+      uploadId: uuid(610),
+      sizeBytes: 16,
+    });
+    if (reservation.kind !== 'reserved') {
+      throw new Error('expected a reservation');
+    }
+    const reserved = await t.run(
+      async (ctx) => await ctx.db.get('captureUploads', reservation.reservationId),
+    );
+    expect(reserved?.embedId).toBe(site.embedId);
+
+    const storageId = await t.run(
+      async (ctx) => await ctx.storage.store(new Blob([zipBytes(16)], { type: 'application/zip' })),
+    );
+    expect(
+      await t.mutation(internal.captureUploads.finalizeUpload, {
+        orgId: seed.orgId,
+        embedId: site.embedId,
+        origin: site.origin,
+        reservationId: reservation.reservationId,
+        storageId,
+      }),
+    ).toEqual({ kind: 'created', sessionId: reservation.sessionId });
+    const queued = await t.run(
+      async (ctx) => await ctx.db.get('captureUploads', reservation.reservationId),
+    );
+    expect(queued?.embedId).toBe(site.embedId);
+    expect(queued?.status).toBe('queued');
+
+    expect(
+      await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+        orgId: seed.orgId,
+        sessionId: reservation.sessionId,
+        status: 'processed',
+      }),
+    ).toEqual({ kind: 'recorded' });
+    const processed = await t.run(
+      async (ctx) => await ctx.db.get('captureUploads', reservation.reservationId),
+    );
+    expect(processed?.embedId).toBe(site.embedId);
+    expect(processed?.status).toBe('processed');
+  });
+
+  test('persists the site for a wildcard-origin upload', async () => {
+    const t = newTest();
+    const { site } = await setupCapture(t, {
+      slug: 'capture-site-wildcard',
+      role: 'admin',
+      origin: 'https://*.example.test',
+    });
+    const response = await upload(t, site, {
+      uploadId: uuid(620),
+      origin: 'https://app.example.test',
+    });
+    expect(response.status).toBe(201);
+    const { sessionId } = await response.json();
+    const row = await t.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      return rows.find((candidate) => candidate.sessionId === sessionId) ?? null;
+    });
+    expect(row?.embedId).toBe(site.embedId);
+    expect(row?.status).toBe('queued');
+  });
+
+  test('finalizes a legacy reservation with the verified site and processes legacy rows', async () => {
+    const t = newTest();
+    const { seed, site } = await setupCapture(t, {
+      slug: 'capture-site-legacy',
+      role: 'admin',
+    });
+    const sessionId = 'cap_legacy_reserved_00000001';
+    const now = Date.now();
+    const reservationId = await t.run(async (ctx) =>
+      ctx.db.insert('captureUploads', {
+        orgId: seed.orgId,
+        uploadId: uuid(630),
+        sessionId,
+        status: 'reserved',
+        sizeBytes: 16,
+        createdAt: now,
+        expiresAt: now + 60_000,
+      }),
+    );
+    const storageId = await t.run(
+      async (ctx) => await ctx.storage.store(new Blob([zipBytes(16)], { type: 'application/zip' })),
+    );
+    expect(
+      await t.mutation(internal.captureUploads.finalizeUpload, {
+        orgId: seed.orgId,
+        embedId: site.embedId,
+        origin: site.origin,
+        reservationId,
+        storageId,
+      }),
+    ).toEqual({ kind: 'created', sessionId });
+    const finalized = await t.run(async (ctx) => await ctx.db.get('captureUploads', reservationId));
+    expect(finalized?.embedId).toBe(site.embedId);
+    expect(finalized?.status).toBe('queued');
+    expect(
+      await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+        orgId: seed.orgId,
+        sessionId,
+        status: 'processed',
+      }),
+    ).toEqual({ kind: 'recorded' });
+
+    const legacyUploadId = uuid(631);
+    const legacySessionId = 'cap_legacy_queued_00000001';
+    await seedQueuedRow(t, {
+      orgId: seed.orgId,
+      uploadId: legacyUploadId,
+      sessionId: legacySessionId,
+      createdAt: now,
+      expiresAt: now + 60_000,
+      sizeBytes: 8,
+    });
+    // Legacy duplicate idempotency is unchanged: an old row has no site key.
+    expect(
+      await t.mutation(internal.captureUploads.reserveUpload, {
+        orgId: seed.orgId,
+        embedId: site.embedId,
+        origin: site.origin,
+        uploadId: legacyUploadId,
+        sizeBytes: 8,
+      }),
+    ).toEqual({ kind: 'duplicate', sessionId: legacySessionId });
+    expect(
+      await t.mutation(internal.captureUploads.recordProcessingOutcome, {
+        orgId: seed.orgId,
+        sessionId: legacySessionId,
+        status: 'processed',
+      }),
+    ).toEqual({ kind: 'recorded' });
+    const legacy = await t.run(async (ctx) => {
+      const rows = await ctx.db.query('captureUploads').collect();
+      return rows.find((candidate) => candidate.sessionId === legacySessionId) ?? null;
+    });
+    expect(legacy?.status).toBe('processed');
+    expect(legacy?.embedId).toBeUndefined();
+  });
+
+  test('fails closed on duplicate and finalize site mismatches', async () => {
+    const t = newTest();
+    const { seed, site } = await setupCapture(t, {
+      slug: 'capture-site-mismatch',
+      role: 'admin',
+    });
+    const other = await setupSite(t, seed, { origin: 'https://other-site.example.test' });
+    const uploadId = uuid(640);
+    const first = await upload(t, site, { uploadId, body: zipBytes(24) });
+    expect(first.status).toBe(201);
+    const { sessionId } = await first.json();
+
+    expect(
+      await t.mutation(internal.captureUploads.reserveUpload, {
+        orgId: seed.orgId,
+        embedId: site.embedId,
+        origin: site.origin,
+        uploadId,
+        sizeBytes: 24,
+      }),
+    ).toEqual({ kind: 'duplicate', sessionId });
+    expect(
+      await t.mutation(internal.captureUploads.reserveUpload, {
+        orgId: seed.orgId,
+        embedId: other.embedId,
+        origin: other.origin,
+        uploadId,
+        sizeBytes: 24,
+      }),
+    ).toEqual({ kind: 'rejected' });
+
+    const reservation = await t.mutation(internal.captureUploads.reserveUpload, {
+      orgId: seed.orgId,
+      embedId: site.embedId,
+      origin: site.origin,
+      uploadId: uuid(641),
+      sizeBytes: 16,
+    });
+    if (reservation.kind !== 'reserved') {
+      throw new Error('expected a reservation');
+    }
+    const storageId = await t.run(
+      async (ctx) => await ctx.storage.store(new Blob([zipBytes(16)], { type: 'application/zip' })),
+    );
+    const beforeFiles = await storedFileCount(t);
+    expect(
+      await t.mutation(internal.captureUploads.finalizeUpload, {
+        orgId: seed.orgId,
+        embedId: other.embedId,
+        origin: other.origin,
+        reservationId: reservation.reservationId,
+        storageId,
+      }),
+    ).toEqual({ kind: 'retry' });
+    expect(await storedFileCount(t)).toBe(beforeFiles - 1);
+    const row = await t.run(
+      async (ctx) => await ctx.db.get('captureUploads', reservation.reservationId),
+    );
+    expect(row?.status).toBe('reserved');
+    expect(row?.embedId).toBe(site.embedId);
+    expect(row?.storageId).toBeUndefined();
   });
 
   test('compensates failed storage and reaps a file that outlived its reservation', async () => {

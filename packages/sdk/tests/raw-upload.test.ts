@@ -394,7 +394,7 @@ describe('SDK raw capture upload', () => {
         name: 'RawCaptureUploadError',
         code: 'oversized',
         retryable: false,
-        message: 'The raw capture exceeds the 12 MiB upload limit.',
+        message: 'The raw capture exceeds the 50 MiB upload limit.',
       });
       expect(generate).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();

@@ -53,7 +53,11 @@ export type AuthoringArgumentSource =
   | { kind: 'input' }
   | { kind: 'literal'; value: string | number | boolean }
   | { kind: 'read_result'; stepId: string }
-  | { kind: 'judge_reason'; stepId: string };
+  | { kind: 'judge_reason'; stepId: string }
+  | { kind: 'result_field'; stepId: string; field: string }
+  | { kind: 'session_frame'; index: number; part: 'base64' | 'sha256' | 'filename' };
+
+const RESULT_FIELD_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 export type AuthoringArgumentBinding = {
   name: string;
@@ -179,6 +183,35 @@ function readSource(value: unknown): AuthoringValidation<AuthoringArgumentSource
       return { ok: false, message: 'A step source needs a valid step id.' };
     }
     return { ok: true, value: { kind: value.kind, stepId: value.stepId } };
+  }
+  if (value.kind === 'result_field') {
+    if (!hasOnlyKeys(value, ['kind', 'stepId', 'field'])) {
+      return { ok: false, message: 'Invalid result field source.' };
+    }
+    if (typeof value.stepId !== 'string' || !STEP_ID_PATTERN.test(value.stepId)) {
+      return { ok: false, message: 'A result field source needs a valid step id.' };
+    }
+    if (typeof value.field !== 'string' || !RESULT_FIELD_PATTERN.test(value.field)) {
+      return { ok: false, message: 'A result field source needs a valid field name.' };
+    }
+    return { ok: true, value: { kind: 'result_field', stepId: value.stepId, field: value.field } };
+  }
+  if (value.kind === 'session_frame') {
+    if (!hasOnlyKeys(value, ['kind', 'index', 'part'])) {
+      return { ok: false, message: 'Invalid session frame source.' };
+    }
+    if (
+      typeof value.index !== 'number' ||
+      !Number.isSafeInteger(value.index) ||
+      value.index < 1 ||
+      value.index > 24
+    ) {
+      return { ok: false, message: 'A session frame source needs a frame index from 1 to 24.' };
+    }
+    if (value.part !== 'base64' && value.part !== 'sha256' && value.part !== 'filename') {
+      return { ok: false, message: 'A session frame source needs a supported part.' };
+    }
+    return { ok: true, value: { kind: 'session_frame', index: value.index, part: value.part } };
   }
   return { ok: false, message: 'Unsupported argument source.' };
 }
@@ -432,9 +465,38 @@ function parseAuthoringGraph(
   return { ok: true, value: { version: 1, start: start.value, steps, reason: reason.value } };
 }
 
-function argumentType(source: AuthoringArgumentSource): string {
-  if (source.kind === 'literal') return typeof source.value;
+function argumentType(source: AuthoringArgumentSource): 'string' | 'number' | 'boolean' {
+  if (source.kind === 'literal') {
+    if (typeof source.value === 'number') return 'number';
+    if (typeof source.value === 'boolean') return 'boolean';
+  }
   return 'string';
+}
+
+/** Scalar JSON Schema types accepted by workflow literals; nullable scalars stay scalar. */
+function declaredScalarTypes(
+  property: Record<string, unknown>,
+): Array<'string' | 'number' | 'boolean'> | null {
+  const declared = property.type;
+  if (declared === undefined) return ['string'];
+  const raw =
+    typeof declared === 'string'
+      ? [declared]
+      : Array.isArray(declared) &&
+          declared.length > 0 &&
+          declared.every((entry) => typeof entry === 'string')
+        ? declared
+        : null;
+  if (!raw) return null;
+  const types = new Set<'string' | 'number' | 'boolean'>();
+  for (const entry of raw) {
+    if (entry === 'null') continue;
+    if (entry === 'string') types.add('string');
+    else if (entry === 'number' || entry === 'integer') types.add('number');
+    else if (entry === 'boolean') types.add('boolean');
+    else return null;
+  }
+  return types.size > 0 ? [...types] : null;
 }
 
 /**
@@ -499,6 +561,12 @@ export function validateAuthoringDraftTools(
           return { ok: false, message: 'A judge reason must reference a judge step.' };
         }
       }
+      if (binding.source.kind === 'result_field') {
+        const source = stepById.get(binding.source.stepId);
+        if (!source || source.type !== 'mcp') {
+          return { ok: false, message: 'A result field must reference an earlier MCP step.' };
+        }
+      }
       const property = properties[binding.name];
       if (property === undefined) {
         if (!additionalAllowed) {
@@ -509,27 +577,18 @@ export function validateAuthoringDraftTools(
       if (!isRecord(property)) {
         return { ok: false, message: `Unsupported schema for ${binding.name}.` };
       }
-      const declaredType = property.type;
-      if (
-        declaredType !== undefined &&
-        declaredType !== 'string' &&
-        declaredType !== 'number' &&
-        declaredType !== 'integer' &&
-        declaredType !== 'boolean'
-      ) {
+      const allowedTypes = declaredScalarTypes(property);
+      if (allowedTypes === null) {
         return {
           ok: false,
           message: `Argument ${binding.name} has a type this workflow cannot supply safely.`,
         };
       }
-      const expected =
-        declaredType === 'integer' || declaredType === 'number'
-          ? 'number'
-          : declaredType === 'boolean'
-            ? 'boolean'
-            : 'string';
-      if (argumentType(binding.source) !== expected) {
-        return { ok: false, message: `Argument ${binding.name} needs a ${expected} value.` };
+      if (!allowedTypes.includes(argumentType(binding.source))) {
+        return {
+          ok: false,
+          message: `Argument ${binding.name} needs a ${allowedTypes.join(' or ')} value.`,
+        };
       }
       if (binding.source.kind === 'literal' && Array.isArray(property.enum)) {
         if (!property.enum.includes(binding.source.value)) {
@@ -818,13 +877,14 @@ export function authoringPayload(input: {
     'Every next/trueNext/falseNext id must be a later step. Every path must end at a stop. Every step must be reachable from start.',
     'A valid workflow must include at least one relevant MCP step. Judge-only and stop-only drafts cannot run.',
     'A completed stop means the requested outcome was achieved on that path; its reason briefly names what was achieved. Use a skipped stop when a condition prevents that outcome, and say what prevented it.',
-    'A source is {"kind":"input"}, {"kind":"literal","value":...}, {"kind":"read_result","stepId"}, or {"kind":"judge_reason","stepId"}.',
-    'read_result must reference an earlier read MCP step; judge_reason must reference an earlier judge step. A referenced node must be guaranteed on every path to the node that uses it.',
+    'A source is {"kind":"input"}, {"kind":"literal","value":...}, {"kind":"read_result","stepId"}, {"kind":"judge_reason","stepId"}, {"kind":"result_field","stepId","field":"id"}, or {"kind":"session_frame","index":1,"part":"base64"|"sha256"|"filename"}.',
+    'read_result must reference an earlier read MCP step; judge_reason must reference an earlier judge step; result_field extracts a top-level string/number/boolean field from an earlier MCP result JSON. session_frame binds a selected recording frame part (base64, sha256, or filename) for tools that accept screenshot data. A referenced node must be guaranteed on every path to the node that uses it.',
+    'When the prompt asks to attach screenshots to a created issue and the eligible tools include an attachment tool accepting base64 content plus a checksum, filename, and issue reference, create the issue first, then add one write step per selected frame (usually frame 1 and frame 2 when available) using result_field for the created issue id, session_frame base64/sha256/filename arguments, and a literal content type. Do not invent attachment tools or frame indexes that are not supported.',
     'Copy each connectionId and toolName from the same listing and bind required arguments using that tool’s inputSchema. Treat tool mode as a capability limit: a read cannot create or update anything.',
     'Argument bindings support scalar strings, numbers, and booleans, not objects or arrays. Omit unsupported optional fields if the remaining arguments still achieve the requested outcome.',
     'If the requested outcome cannot be achieved with the listed capabilities and available inputs, return a single skipped stop with a short reason. That draft will be rejected as not runnable. Do not invent tools, guess required values, add an unrelated MCP step, or claim success for a partial result.',
     'Include judge nodes only when runtime judgment is selected and genuinely needed. Every judge uses the same admin-selected runtime judgment model.',
-    'A judge already receives the recording text. Set contextStepId to JSON null when judging the recording alone. Never set contextStepId to the start, an input guard, a judge, a write, or a later step. Only use a non-null contextStepId for an earlier read MCP step whose result the judge needs.',
+    'A judge already receives the recording text and can call built-in read-only session context tools on demand for recorded browser interactions, narration, page context, and selected screenshots. Tool calls do not add plan steps or writes, and you cannot invoke those tools while authoring. Set contextStepId to JSON null when judging the recording alone. Never set contextStepId to the start, an input guard, a judge, a write, or a later step. Only use a non-null contextStepId for an earlier read MCP step whose result the judge needs.',
     'For a request to create something only when the recording shows a condition, use a recording-only judge (contextStepId: null), then a condition on its decision, then a creation step on the true path and a skipped stop on the false path. The true path must end in a completed stop after creating it.',
     'The shared per-run budget is 20 MCP/judge calls, at most 8 judges, and at most 10 write steps. Prefer the smallest useful graph.',
     'The top-level reason briefly explains how the steps lead to the outcome or why no supported plan exists.',

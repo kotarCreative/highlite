@@ -11,10 +11,10 @@ import { readIntegrationSecretKeyBytes } from '../integrations/integrationSecret
 
 export const MAX_WORKFLOW_PLAN_APPROVAL_TOKEN = 16_384;
 
-const APPROVAL_VERSION = 'p2';
-const APPROVAL_DOMAIN = 'highlite.workflow-plan.approval.v2';
-const APPROVAL_SALT = 'highlite.workflow-plan.approval.salt.v2';
-const APPROVAL_TOKEN_PATTERN = /^p2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const APPROVAL_VERSION = 'p3';
+const APPROVAL_DOMAIN = 'highlite.workflow-plan.approval.v3';
+const APPROVAL_SALT = 'highlite.workflow-plan.approval.salt.v3';
+const APPROVAL_TOKEN_PATTERN = /^p3\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
 export type WorkflowPlanApprovalConnection = {
   id: string;
@@ -30,6 +30,8 @@ export type WorkflowPlanApprovalInput = {
   automationId: string;
   revision: number;
   planDigest: string;
+  /** Registered site target for the approved revision; null means all sites. */
+  embedId: string | null;
   connections: readonly WorkflowPlanApprovalConnection[];
 };
 
@@ -52,12 +54,13 @@ function canonicalConnections(
 
 export function workflowPlanApprovalBasis(input: WorkflowPlanApprovalInput): string {
   return JSON.stringify({
-    version: 2,
+    version: 3,
     orgId: input.orgId,
     workspaceId: input.workspaceId,
     automationId: input.automationId,
     revision: input.revision,
     planDigest: input.planDigest,
+    embedId: input.embedId,
     connections: canonicalConnections(input.connections),
   });
 }

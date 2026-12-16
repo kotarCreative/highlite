@@ -1536,7 +1536,8 @@ describe('embeds', () => {
       'https://example.com?query=1',
       'https://example.com#fragment',
       'https://user:password@example.com',
-      'https://*.example.com',
+      'http://*.example.com',
+      'https://*.*.example.com',
       'ftp://example.com',
       ' https://example.com',
       'not a url',
@@ -1558,6 +1559,7 @@ describe('embeds', () => {
 
     for (const origin of [
       'https://example.com',
+      'https://*.Example.com/',
       'http://localhost:5173',
       'http://127.0.0.1:3000',
       'http://[::1]:3000',
@@ -1572,12 +1574,45 @@ describe('embeds', () => {
     }
 
     const stored = asList(await admin.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }));
-    expect(stored.map((embed) => embed.origin)).toEqual([
-      'http://[::1]:3000',
-      'http://127.0.0.1:3000',
-      'http://localhost:5173',
+    expect(stored.map((embed) => embed.origin).sort()).toEqual(
+      [
+        'https://*.example.com',
+        'http://[::1]:3000',
+        'http://127.0.0.1:3000',
+        'http://localhost:5173',
+        'https://example.com',
+      ].sort(),
+    );
+  });
+
+  test('matches a wildcard site only for concrete HTTPS direct subdomains', async () => {
+    vi.stubEnv('HIGHLITE_CAPTURE_SIGNING_SECRET', CAPTURE_SIGNING_SECRET);
+    const { t, admin, adminSeed } = await alphaAdminFixture();
+    await admin.mutation(api.embeds.create, {
+      expectedOrgId: adminSeed.orgId,
+      name: 'Wildcard',
+      origin: 'https://*.example.com',
+      metadata: { plan: 'team' },
+    });
+    const [embed] = asList(await admin.query(api.embeds.list, { expectedOrgId: adminSeed.orgId }));
+
+    for (const origin of ['https://app.example.com', 'https://checkout.example.com']) {
+      expect(
+        await t.query(api.embeds.publicConfig, { publicKey: embed.publicKey, origin }),
+      ).toEqual({ metadata: { plan: 'team' } });
+    }
+    for (const origin of [
       'https://example.com',
-    ]);
+      'https://a.b.example.com',
+      'http://app.example.com',
+      'https://app.example.com:8443',
+      'https://*.example.com',
+    ]) {
+      expect(
+        await t.query(api.embeds.publicConfig, { publicKey: embed.publicKey, origin }),
+      ).toBeNull();
+    }
+    expect(embed.installToken).toMatch(/^s1_/);
   });
 
   test('validates metadata bounds and shape', async () => {

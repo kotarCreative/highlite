@@ -148,6 +148,72 @@ describe('workflow authoring prompt', () => {
     },
   );
 
+  it('accepts nullable scalar schema properties such as Linear project', () => {
+    const descriptor = {
+      connectionId: 'linear-conn',
+      connectionName: 'Linear',
+      toolName: 'save_issue',
+      description: 'Create an issue.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          team: { type: 'string' },
+          title: { type: 'string' },
+          project: { type: ['string', 'null'] },
+          labels: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['team', 'title'],
+        additionalProperties: false,
+      },
+      mode: 'write' as const,
+    };
+    const draft = {
+      version: 1,
+      start: 's0',
+      reason: 'Target a specific Linear project.',
+      steps: [
+        {
+          id: 's0',
+          type: 'mcp',
+          connectionId: 'linear-conn',
+          toolName: 'save_issue',
+          arguments: [
+            { name: 'team', source: { kind: 'literal', value: 'Engineering' } },
+            { name: 'title', source: { kind: 'input' } },
+            { name: 'project', source: { kind: 'literal', value: 'New project' } },
+          ],
+          next: 's1',
+        },
+        { id: 's1', type: 'stop', outcome: 'completed', reason: 'Done.' },
+      ],
+    };
+    const parsed = parseAuthoringDraft(JSON.stringify(draft), { judgeAvailable: false });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(validateAuthoringDraftTools(parsed.value, [descriptor]).ok).toBe(true);
+    const built = buildWorkflowPlanFromDraft(parsed.value, [descriptor], null);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.value.steps[0]).toMatchObject({
+      type: 'mcp',
+      arguments: expect.arrayContaining([
+        { name: 'project', source: { kind: 'literal', value: 'New project' } },
+      ]),
+    });
+
+    const objectProject = {
+      ...descriptor,
+      inputSchema: {
+        ...descriptor.inputSchema,
+        properties: { ...descriptor.inputSchema.properties, project: { type: 'object' } },
+      },
+    };
+    expect(validateAuthoringDraftTools(parsed.value, [objectProject])).toEqual({
+      ok: false,
+      message: 'Argument project has a type this workflow cannot supply safely.',
+    });
+  });
+
   it('returns schemas only for matching eligible metadata', () => {
     const search = readAuthoringSearch('{"action":"search_tools","query":"search_records"}');
     expect(search).toBeTruthy();

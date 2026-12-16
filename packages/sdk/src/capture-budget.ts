@@ -14,7 +14,7 @@
 import type { HighliteBundle } from '@highlite/core';
 
 /** Hard ceiling for one raw source ZIP, shared with the Convex intake. */
-export const RAW_CAPTURE_UPLOAD_MAX_BYTES = 12 * 1024 * 1024;
+export const RAW_CAPTURE_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 
 /** Show approaching-limit feedback at 90% of the hard raw-upload ceiling. */
 export const RAW_CAPTURE_UPLOAD_WARNING_BYTES = Math.floor(RAW_CAPTURE_UPLOAD_MAX_BYTES * 0.9);

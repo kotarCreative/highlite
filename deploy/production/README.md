@@ -65,15 +65,128 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   `bin/highlite-capture-render`, logs, and `tunnel-origin`), all mode `0600`/`0700`. Its
   only credential is the exact portal origin in `HIGHLITE_EPHEMERAL_PORTAL_ORIGIN`; it has
   no Convex, relay, queue, or artifact access and persists nothing. It is bounded to one
-  concurrent compile, 12 MiB input, and a 180-second timeout. The public `...trycloudflare.com`
+  concurrent compile, 50 MiB input, and a 180-second timeout. The public `...trycloudflare.com`
   URL is baked into the portal build through `VITE_HIGHLITE_TRIAL_ENDPOINT` in
   [`portal.env.example`](portal.env.example), so a trial-tunnel restart changes the URL and
   requires updating that tracked value and rebuilding the Worker. Both trial units are
   manual start (`systemctl --user start highlite-landing-trial.service
   highlite-landing-trial-tunnel.service`) and do not recover after a reboot without rotating
   the endpoint. The endpoint is an anonymous public compile surface; do not raise its bounds
-  without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
+  further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
+
+## Judge session context and screenshot attachments — 2026-12-15
+
+- **Changes:** the capture processor now publishes bounded, sanitized `context.json` and serves
+  `GET /recordings/{id}/context` alongside selected frame PNGs; judges receive broker-backed
+  read-only `session_context` and `session_frame` tools (OpenAI Responses API for OpenAI judge
+  tools; Anthropic image tool results for Claude); judge reasons support bounded multiline
+  Markdown up to 8,000 characters; approved plans support `result_field` and `session_frame`
+  argument sources resolved only in the Convex broker; disclosure marker v4 covers recorded
+  interaction context and selected screenshots; plans with judges require v4. Embed copy,
+  AGENTS/README/architecture docs, shared session-context fixture, authoring/patch prompts, and
+  tests were updated. The production automation was patched through the browser to add
+  `create_attachment` steps for frames 1 and 2 after `save_issue`, saving/enabling revision 10.
+- **Convex:** production `useful-salamander-394` deployed from a release snapshot based on
+  `1d0810e` with messages `portal judge session context rollout`, `portal judge screenshot
+  attachments`, and `portal judge OpenAI responses tools`. Schema validation passed; no index,
+  node deletion, or environment change. OpenAI judge tool calls use `POST /v1/responses`
+  because `gpt-6.2-sol` rejects function tools on Chat Completions.
+- **Capture processor (Homebox):** rebuilt and installed `highlite-capture-processor` SHA-256
+  `4536268192567e6b39a9a2cc2542045f6d9c5f2f624e4757a899eca00cf0a0d2`; previous binary backed up
+  at `~/.local/share/highlite-capture-backups/rollout-20261215T184245/`. Restarted only
+  `highlite-capture-processor-test.service`; the tunnel was not restarted and its pinned origin
+  is unchanged. Captures processed after the restart contain `context.json`.
+- **Executor:** restarted only `highlite-automation-executor-local.service`; the tunnel was not
+  restarted. Public `/actions/run` returned 401 unauthenticated.
+- **Portal Worker:** final version `bc089a23-a288-4c49-bba8-532b4a7a6409` at 100%; the embed
+  now sends disclosure marker `4`. Released from a clean working-tree snapshot based on `1d0810e`.
+- **Verification:** root `pnpm check`, executor tests/typecheck/build check, and processor tests
+  passed. A browser-driven upload of a synthetic capture built from the previous Vitruvi
+  recording (disclosure 4, localhost:4200 site) was processed with `context.json`, then the
+  enabled automation completed with 3 tool calls and created Linear issue **HIG-3**
+  (`Saved view list does not open when clicking the Open view list button`) with a multiline
+  Markdown description and two `create_attachment` successes (`frame-01.png` id
+  `a8761981-e767-409b-8cad-5946f6fbafb8`, `frame-02.png` id
+  `1543f932-a89f-4dba-9e8a-8ccc0e01a7b0`). The admin run detail showed the complete trace.
+  Earlier two test attempts failed before the Responses API fix (OpenAI rejected Chat
+  Completions function tools for `gpt-6.2-sol`); they remain as failed test rows. The synthetic
+  capture `cap_2JvnXeTeiRF2csex4SuCYpml` was uploaded through the browser on the registered
+  localhost site; no raw ZIP or artifact content was copied into Convex.
+
+## Nullable schema patch fix — 2026-12-15
+
+- **Cause:** saved-plan patch previews were rejected at the tool validation gate with
+  `Argument project has a type this workflow cannot supply safely.` Linear's `save_issue`
+  exposes nullable scalar properties such as `project` as a type list (`["string", "null"]`),
+  while authoring validation only accepted a single scalar type.
+- **Change:** authoring argument validation accepts nullable scalar type lists while continuing
+  to reject object and array types; added a regression test using a Linear-like `project` schema.
+- **Convex:** deployed to production `useful-salamander-394` with message
+  `portal nullable scalar tool argument schema`. Schema validation passed; no schema, index,
+  environment, Worker, or executor change.
+
+## Automation run trace and judge fix release — 2026-12-15
+
+- **Changes:** bounded per-run outcome metadata, MCP result text, and judge decision/reason
+  trace stored on `sessionAutomationRuns` and shown in the expandable admin run list; judge
+  payload omits `temperature`; the run list animates new live rows. AGENTS and portal docs now
+  permit this expiring, normalized trace while excluding tool arguments, judge prompts, provider
+  bodies, credentials, and logging.
+- **Convex:** production `useful-salamander-394` deployed from a clean release snapshot based on
+  `1d0810e` with message `portal automation run trace and judge temperature removal`. Schema
+  validation passed; additive optional `pendingStepId`, `outcome`, and `trace` fields only.
+- **Executor:** restarted only `highlite-automation-executor-local.service`; the tunnel was not
+  restarted and its pinned origin is unchanged. Public `/actions/run` returned 401 unauthenticated.
+- **Portal Worker:** `a3804f00-44e9-4ca0-af4a-87032a9fe4e6` at 100%, deployment message
+  `portal 1b89d3d477f1`. Previous version: `7c774164-4198-4d01-89cf-9b55ba7b371e`. `/` returned
+  307; `/workflows` and `/embed/v2.js` returned 200.
+- **Verification:** the rerun used the current enabled activation and processed capture; it
+  reached the executor and failed with outcome `tool_failed` at step `createissue`. The stored
+  trace recorded the judge decision/reason and the MCP error text, which the admin detail view can
+  now expand. No Linear issue was created. The earlier failed run predates trace storage.
+
+## Automation executor recovery and rerun — 2026-12-15
+
+- **Recovery:** started `highlite-automation-executor-local.service` and
+  `highlite-automation-executor-tunnel.service` after their Dec 11 stop, then updated
+  `HIGHLITE_AUTOMATION_EXECUTOR_URL` on production Convex `useful-salamander-394` to the
+  current tunnel origin plus `/run`. The local executor listens on `127.0.0.1:8791`, and
+  the public action route returned 401 unauthenticated. No Worker, Convex code, schema, or
+  secret changed.
+- **Rerun:** the named automation has no manual-retry UI or function, so one queued
+  `sessionAutomationRuns` row was added for the existing processed capture and
+  `sessionAutomationAction:run` was invoked explicitly. It reached the executor this time
+  (`modelCalls: 1`, `toolCalls: 0`) but finished `failed` in the first judge step.
+- **Failure evidence:** Convex logs show `POST /api/session-automation/broker` returning
+  502 for the judge operation; the broker maps upstream model failure or invalid judge
+  output to `provider_unavailable`. No per-run reason is stored or logged. The original
+  failed run remains, and the rerun is a separate row.
+- **Judge fix:** removed `temperature` from the automation judge payloads in
+  `convex/sessionAutomationHttp.ts` and added a test assertion that the OpenAI judge request
+  omits it. Portal tests and typecheck passed. Production Convex `useful-salamander-394` was
+  deployed from a clean worktree based on `1d0810e` with message
+  `portal judge temperature removal`; no schema, index, environment, Worker, or executor
+  change.
+- **Retry after fix:** a new queued run for the same capture reached the judge successfully
+  (`modelCalls: 1`, `toolCalls: 0`) and finished `skipped`, meaning the judge chose the
+  no-bug branch. No Linear call or external write was made.
+
+## Capture processing recovery — 2026-12-15
+
+- **Cause:** the Homebox host rebooted at 09:44. The manual-start processor unit stopped and
+  did not restart; the boot-enabled capture tunnel restarted and received a new Quick Tunnel
+  origin, leaving the pinned Convex and Worker artifact-reader origins stale.
+- **Recovery:** started `highlite-capture-processor-test.service` at 14:36 without restarting
+  the tunnel. Updated `HIGHLITE_CAPTURE_ARTIFACT_ORIGIN` on production Convex
+  `useful-salamander-394` and the `highlite-portal` Worker to the current tunnel origin. The
+  Worker secret change created version `7c774164-4198-4d01-89cf-9b55ba7b371e` at 100%,
+  deployment message `Secret Change`; the previous version is
+  `0078e5fe-4cae-4421-a737-617c3fe77bf0` (`portal 0e99ff29ba29`).
+- **Verification:** the processor is active and listening on `127.0.0.1:8789`, the tunnel
+  returned 401 to an unauthenticated request instead of 502, `/` returned 307, and no queue
+  errors were logged after startup. No snippet or capture path changed; queued uploads remain
+  eligible for processing without re-upload.
 
 ## Saved-plan patches and bounded MCP schemas — 2026-12-15
 

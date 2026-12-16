@@ -863,8 +863,8 @@ try {
     'The upload must carry the UTF-8 host labels from window.highlite.',
   );
   assert.ok(
-    uploaded.body.length <= 12 * 1024 * 1024,
-    'The raw source ZIP must stay within the 12 MiB cap.',
+    uploaded.body.length <= 50 * 1024 * 1024,
+    'The raw source ZIP must stay within the 50 MiB cap.',
   );
   await writeFile(join(runDir, 'stop-and-upload.zip'), uploaded.body);
 

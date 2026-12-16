@@ -264,11 +264,13 @@ const PLAN_STATUSES = new Set<WorkflowPlanStatus>([
   'uncertain',
   'stopped',
 ]);
+const STEP_ID_PATTERN = /^[a-z][a-z0-9]{0,31}$/;
+const OUTCOME_REASON_MAX = 300;
 
 /** Accept only the sandbox's small, closed outcome shape. */
 export function parseCodeModeOutcome(value: unknown): CodeModeSandboxOutcome | null {
   if (!isPlainRecord(value)) return null;
-  const { ok, kind, uncertain, toolCalls, status } = value;
+  const { ok, kind, uncertain, toolCalls, status, reason, stepId, operation } = value;
   if (
     typeof toolCalls !== 'number' ||
     !Number.isInteger(toolCalls) ||
@@ -277,6 +279,19 @@ export function parseCodeModeOutcome(value: unknown): CodeModeSandboxOutcome | n
   ) {
     return null;
   }
+  if (
+    reason !== undefined &&
+    (typeof reason !== 'string' ||
+      reason.length === 0 ||
+      reason.length > OUTCOME_REASON_MAX ||
+      hasUnsupportedControlCharacters(reason, false))
+  ) {
+    return null;
+  }
+  if (stepId !== undefined && (typeof stepId !== 'string' || !STEP_ID_PATTERN.test(stepId))) {
+    return null;
+  }
+  if (operation !== undefined && operation !== 'tool' && operation !== 'judge') return null;
   if (ok === true) {
     if (
       status !== undefined &&
@@ -287,10 +302,19 @@ export function parseCodeModeOutcome(value: unknown): CodeModeSandboxOutcome | n
       ok: true,
       toolCalls,
       ...(status === undefined ? {} : { status: status as WorkflowPlanStatus }),
+      ...(reason === undefined ? {} : { reason }),
+      ...(stepId === undefined ? {} : { stepId }),
     };
   }
   if (ok !== false) return null;
   if (kind !== 'script' && kind !== 'tool' && kind !== 'limit' && kind !== 'host') return null;
   if (typeof uncertain !== 'boolean') return null;
-  return { ok: false, kind, uncertain, toolCalls };
+  return {
+    ok: false,
+    kind,
+    uncertain,
+    toolCalls,
+    ...(operation === undefined ? {} : { operation }),
+    ...(stepId === undefined ? {} : { stepId }),
+  };
 }

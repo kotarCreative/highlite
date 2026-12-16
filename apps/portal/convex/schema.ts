@@ -8,7 +8,9 @@ import {
   automationDraftFields,
   automationOAuthToken,
   automationPendingTool,
+  automationRunOutcome,
   automationRunStatus,
+  automationRunTraceEntry,
   automationState,
   automationToolAccess,
   reviewedIssueActivation,
@@ -47,9 +49,8 @@ export const embeds = defineTable({
 })
   .index('by_workspace_created', ['workspaceId', 'createdAt'])
   .index('by_public_key_origin', ['publicKey', 'origin'])
-  // Bounded exact-origin lookup for the browser upload preflight. The preflight
-  // learns only the Origin header, so it checks that some registered site owns
-  // that exact origin before echoing it in CORS; POST authorization still
+  // Bounded lookup for upload preflight by exact origin or its one possible
+  // wildcard rule. CORS echoes the concrete Origin; POST authorization still
   // resolves and verifies the full site capability independently.
   .index('by_origin', ['origin']);
 
@@ -76,6 +77,11 @@ export const captureUploads = defineTable({
   orgId: v.string(),
   uploadId: v.string(),
   sessionId: v.string(),
+  /**
+   * Server-resolved site that accepted this upload. Absent only on legacy rows
+   * written before uploads recorded their registered site.
+   */
+  embedId: v.optional(v.id('embeds')),
   status: v.union(
     v.literal('reserved'),
     v.literal('queued'),
@@ -85,7 +91,7 @@ export const captureUploads = defineTable({
   sizeBytes: v.number(),
   /** Bounded host labels captured once at deliberate Stop & upload. */
   metadata: v.optional(v.record(v.string(), v.string())),
-  workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2), v.literal(3))),
+  workflowDisclosure: v.optional(v.union(v.literal(1), v.literal(2), v.literal(3), v.literal(4))),
   storageId: v.optional(v.id('_storage')),
   /**
    * Durable processor lifecycle. All fields are optional so rows written by an
@@ -218,6 +224,8 @@ const sessionAutomationActivations = defineTable({
   automationId: v.optional(v.id('sessionAutomations')),
   revision: v.number(),
   prompt: v.string(),
+  /** Snapshot of the approved target site; absent for workspace-wide legacy rows. */
+  embedId: v.optional(v.id('embeds')),
   /** Present for a generic plan activation; absent on retired legacy rows. */
   plan: v.optional(workflowPlanValidator),
   planConnections: v.optional(v.array(workflowPlanConnectionPin)),
@@ -257,6 +265,11 @@ const sessionAutomationRuns = defineTable({
   toolCalls: v.number(),
   pendingTool: v.optional(automationPendingTool),
   pendingConnectionId: v.optional(v.id('integrations')),
+  pendingStepId: v.optional(v.string()),
+  /** Bounded result detail for the expandable run list. */
+  outcome: v.optional(automationRunOutcome),
+  /** Bounded normalized MCP results and judge decisions/reasons; expires with the run. */
+  trace: v.optional(v.array(automationRunTraceEntry)),
   automaticAttempted: v.boolean(),
   createdAt: v.number(),
   expiresAt: v.number(),

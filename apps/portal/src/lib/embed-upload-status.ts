@@ -1,5 +1,6 @@
 import {
   estimateRawCaptureSize,
+  RAW_CAPTURE_UPLOAD_MAX_BYTES,
   type HighliteBundle,
   type HighliteController,
   type HighliteEventHandler,
@@ -7,6 +8,8 @@ import {
 import { encodeSessionMetadataHeader } from '../../convex/captures/sessionMetadata';
 
 export const EMBED_UPLOAD_UI_ATTRIBUTE = 'data-highlite-embed-upload';
+
+const UPLOAD_LIMIT_LABEL = `${RAW_CAPTURE_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB`;
 
 export const EMBED_UPLOAD_STATUS_COPY = {
   title: 'Highlite upload',
@@ -19,9 +22,8 @@ export const EMBED_UPLOAD_STATUS_COPY = {
   missingVideo: 'No source video was recorded, so this capture cannot be uploaded.',
   interrupted:
     'Recording stopped before Stop & upload, so nothing was uploaded. Dismiss to discard this capture.',
-  approachingLimit: 'The capture is close to the 12 MiB upload limit.',
-  oversized:
-    'The capture exceeds the 12 MiB upload limit, so nothing was uploaded. This capture cannot be retried.',
+  approachingLimit: `The capture is close to the ${UPLOAD_LIMIT_LABEL} upload limit.`,
+  oversized: `The capture exceeds the ${UPLOAD_LIMIT_LABEL} upload limit, so nothing was uploaded. This capture cannot be retried.`,
   videoTruncated:
     'Source video reached its recording cap and was truncated. The captured portion will be uploaded.',
 } as const;

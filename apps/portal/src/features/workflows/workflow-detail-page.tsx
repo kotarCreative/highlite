@@ -14,7 +14,8 @@ import { api } from '@/features/backend/api';
 import type { Id } from '@/features/backend/api';
 import { toPortalError } from '@/features/backend/errors';
 import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
-import { projectAutomationDetail } from './workflow-detail-model';
+import type { SiteOption } from './types';
+import { automationDetailSiteTargets, projectAutomationDetail } from './workflow-detail-model';
 import { WorkflowCanvas } from './workflow-canvas';
 import { RecentRuns } from './workflow-runs';
 
@@ -51,19 +52,29 @@ function AutomationDetailData({
     query: api.sessionAutomation.detail,
     args: { expectedOrgId, automationId },
   });
+  const siteOptions = useQuery_experimental({
+    query: api.embeds.siteOptions,
+    args: { expectedOrgId },
+  });
   const enableMutation = useMutation(api.sessionAutomation.enable);
   const pauseMutation = useMutation(api.sessionAutomation.pause);
   const [confirmedToken, setConfirmedToken] = useState<string | null>(null);
   const [pending, setPending] = useState<'enable' | 'pause' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  if (result.status === 'error') {
-    const problem = toPortalError(result.error);
+  if (result.status === 'error' || siteOptions.status === 'error') {
+    const problem = toPortalError(
+      result.status === 'error'
+        ? result.error
+        : siteOptions.status === 'error'
+          ? siteOptions.error
+          : null,
+    );
     return problem.code === 'workspace_changed' ? (
       <WorkspaceSwitching />
     ) : (
       <ErrorNotice
-        title="Couldn’t load this automation"
+        title={result.status === 'error' ? 'Couldn’t load this automation' : 'Couldn’t load sites'}
         description={
           problem.code === 'forbidden'
             ? 'Only workspace owners and admins can manage automations.'
@@ -74,7 +85,7 @@ function AutomationDetailData({
     );
   }
 
-  if (result.status === 'pending') {
+  if (result.status === 'pending' || siteOptions.status === 'pending') {
     return (
       <div role="status" aria-busy="true" aria-live="polite" className="space-y-4">
         <span className="sr-only">Loading automation</span>
@@ -84,6 +95,8 @@ function AutomationDetailData({
       </div>
     );
   }
+
+  if (!siteOptions.data) return <WorkspaceSwitching />;
 
   const detail = result.data;
   if (!detail) {
@@ -107,6 +120,20 @@ function AutomationDetailData({
   const preview = detail.planPreview;
   const approvalConfirmed = preview !== undefined && confirmedToken === preview.approvalToken;
   const legacyDraft = detail.draft.revision > 0 && detail.draft.plan === undefined;
+  const sites: SiteOption[] = siteOptions.data.map((site) => ({
+    id: site._id,
+    name: site.name,
+    origin: site.origin,
+  }));
+  const siteTargets = automationDetailSiteTargets(detail, sites);
+  const draftSite = siteTargets.draft;
+  const activeSite = siteTargets.active;
+  const approvalSiteLabel =
+    detail.draft.embedId == null
+      ? 'all sites'
+      : draftSite.site
+        ? draftSite.site.name
+        : 'the selected site';
 
   async function enableRevision() {
     if (!preview || !approvalConfirmed || pending) return;
@@ -165,6 +192,16 @@ function AutomationDetailData({
           ) : (
             <span className="text-xs text-muted-foreground">No revision enabled</span>
           )}
+          <span className="text-xs text-muted-foreground">
+            {draftSite.missing ? 'Assigned site removed' : `Assigned site: ${draftSite.label}`}
+          </span>
+          {siteTargets.active && siteTargets.activeDiffers ? (
+            <span className="text-xs text-muted-foreground">
+              {siteTargets.active.missing
+                ? 'Active site removed'
+                : `Active site: ${siteTargets.active.label}`}
+            </span>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="highlight" size="sm" asChild>
@@ -192,8 +229,31 @@ function AutomationDetailData({
         <Alert variant="warning">
           <AlertTitle>This automation needs attention</AlertTitle>
           <AlertDescription>
-            An enabled connection or its credential changed. Edit this automation, regenerate the
-            plan, and approve the new revision.
+            An enabled connection, its credential, or the assigned site changed. Edit this
+            automation, choose an available site if needed, regenerate the plan, and approve the new
+            revision.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {draftSite.missing || activeSite?.missing ? (
+        <Alert variant="warning">
+          <AlertTitle>Assigned site removed</AlertTitle>
+          <AlertDescription>
+            {draftSite.missing ? (
+              <p>
+                Saved revision {detail.draft.revision} targets a site that no longer exists, so its
+                preview is unavailable and it cannot be approved or run. Edit this automation to
+                choose an available site or All sites.
+              </p>
+            ) : null}
+            {activeSite?.missing ? (
+              <p>
+                Enabled revision {detail.activeRevision ?? ''} targets a site that no longer exists
+                and no longer dispatches captures. Edit this automation to choose an available site
+                or All sites and approve a new revision.
+              </p>
+            ) : null}
           </AlertDescription>
         </Alert>
       ) : null}
@@ -222,8 +282,9 @@ function AutomationDetailData({
         <div className="space-y-2 rounded-xl border border-highlight/40 bg-highlight/10 px-4 py-3">
           <p className="text-sm font-medium">Approve this exact saved revision</p>
           <p className="text-xs leading-5 text-muted-foreground">
-            Enabling publishes revision {preview.revision} with its current connection pins. A
-            changed plan, connection, or credential requires a fresh review.
+            Enabling publishes revision {preview.revision} for {approvalSiteLabel} with its current
+            connection pins. A changed plan, connection, credential, or site requires a fresh
+            review.
             {detail.activeRevision !== null && detail.activeRevision !== preview.revision
               ? ` Revision ${detail.activeRevision} stays enabled until this succeeds.`
               : ''}
@@ -238,7 +299,10 @@ function AutomationDetailData({
               }
               className="mt-0.5 size-4 accent-primary"
             />
-            <span>I approve running exactly the steps shown for revision {preview.revision}.</span>
+            <span>
+              I approve running exactly the steps shown for revision {preview.revision} for{' '}
+              {approvalSiteLabel}.
+            </span>
           </label>
           <Button
             type="button"
@@ -293,7 +357,7 @@ function AutomationDetailData({
         )}
       </section>
 
-      <RecentRuns runs={projection.runs} defaultOpen />
+      <RecentRuns runs={projection.runs} steps={detail.canvas?.steps ?? []} defaultOpen />
     </div>
   );
 }

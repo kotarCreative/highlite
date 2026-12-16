@@ -13,7 +13,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { api } from '@/features/backend/api';
 import { toPortalError } from '@/features/backend/errors';
 import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
-import { automationSummaryStatus } from './workflow-detail-model';
+import type { SiteOption } from './types';
+import { automationSummarySiteTarget, automationSummaryStatus } from './workflow-detail-model';
 
 const dateFormatter = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
@@ -31,14 +32,24 @@ function AutomationListData({
     query: api.sessionAutomation.list,
     args: { expectedOrgId },
   });
+  const siteOptions = useQuery_experimental({
+    query: api.embeds.siteOptions,
+    args: { expectedOrgId },
+  });
 
-  if (result.status === 'error') {
-    const error = toPortalError(result.error);
+  if (result.status === 'error' || siteOptions.status === 'error') {
+    const error = toPortalError(
+      result.status === 'error'
+        ? result.error
+        : siteOptions.status === 'error'
+          ? siteOptions.error
+          : null,
+    );
     return error.code === 'workspace_changed' ? (
       <WorkspaceSwitching />
     ) : (
       <ErrorNotice
-        title="Couldn’t load automations"
+        title={result.status === 'error' ? 'Couldn’t load automations' : 'Couldn’t load sites'}
         description={
           error.code === 'forbidden'
             ? 'Only workspace owners and admins can manage automations.'
@@ -49,7 +60,7 @@ function AutomationListData({
     );
   }
 
-  if (result.status === 'pending') {
+  if (result.status === 'pending' || siteOptions.status === 'pending') {
     return (
       <div role="status" aria-busy="true" aria-live="polite" className="space-y-3">
         <span className="sr-only">Loading automations</span>
@@ -59,7 +70,13 @@ function AutomationListData({
     );
   }
 
-  if (!result.data) return <WorkspaceSwitching />;
+  if (!result.data || !siteOptions.data) return <WorkspaceSwitching />;
+
+  const sites: SiteOption[] = siteOptions.data.map((site) => ({
+    id: site._id,
+    name: site.name,
+    origin: site.origin,
+  }));
 
   if (result.data.automations.length === 0) {
     return (
@@ -93,6 +110,7 @@ function AutomationListData({
       <ul className="divide-y overflow-hidden rounded-xl border bg-card">
         {result.data.automations.map((automation) => {
           const { status, operation } = automationSummaryStatus(automation);
+          const site = automationSummarySiteTarget(automation, sites);
           return (
             <li key={automation.id}>
               <Link
@@ -126,6 +144,9 @@ function AutomationListData({
                       {automation.lastRunAt !== null
                         ? ` · Last run ${dateFormatter.format(new Date(automation.lastRunAt))}`
                         : ' · No runs yet'}
+                    </span>
+                    <span className="block text-xs leading-5 text-muted-foreground">
+                      {site.missing ? 'Site removed' : `Site: ${site.label}`}
                     </span>
                   </span>
                 </span>

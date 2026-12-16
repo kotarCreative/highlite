@@ -12,6 +12,8 @@ import { mcpPlanMode } from './integrations/mcp';
 import { withMcpConnection } from './integrations/mcpConnection';
 import { readWorkflowRecording } from './automations/workflowRecording';
 import { runtimeToolInputSchema } from './automations/toolInputSchema';
+import { normalizeAutomationRunOutcome } from './automations/runOutcome';
+import type { AutomationRunOutcome } from './automations/runOutcome';
 import {
   WORKFLOW_PLAN_ACTION,
   signWorkflowPlanGrant,
@@ -23,9 +25,9 @@ export function automationActionsUrl(runUrl: string): string {
   return new URL('/actions/run', runUrl).toString();
 }
 
-function actionStatus(
-  value: unknown,
-): 'completed' | 'failed' | 'uncertain' | 'stopped' | 'skipped' {
+type RunStatus = 'completed' | 'failed' | 'uncertain' | 'stopped' | 'skipped';
+
+function actionStatus(value: unknown): RunStatus {
   const status = automationObject(value)?.status;
   if (
     status === 'completed' ||
@@ -38,6 +40,26 @@ function actionStatus(
   return 'failed';
 }
 
+function fallbackOutcome(status: RunStatus): AutomationRunOutcome {
+  switch (status) {
+    case 'completed':
+    case 'skipped':
+      return { code: 'stop' };
+    case 'stopped':
+      return { code: 'inactive' };
+    case 'uncertain':
+      return { code: 'invalid_outcome' };
+    case 'failed':
+      return { code: 'execution_failed' };
+  }
+}
+
+function parsedOutcome(value: unknown, status: RunStatus): AutomationRunOutcome {
+  const body = automationObject(value);
+  if (!body || body.outcome === undefined) return fallbackOutcome(status);
+  return normalizeAutomationRunOutcome(body.outcome) ?? { code: 'invalid_outcome' };
+}
+
 export const run = internalAction({
   args: { runId: v.id('sessionAutomationRuns') },
   returns: v.null(),
@@ -46,10 +68,14 @@ export const run = internalAction({
     const permitHash = await automationDigest(permit);
     const work = await ctx.runMutation(internal.sessionAutomation.start, { runId, permitHash });
     if (!work) return null;
-    let status: 'completed' | 'failed' | 'uncertain' | 'stopped' | 'skipped' = 'failed';
+    let status: RunStatus = 'failed';
+    let outcome: AutomationRunOutcome = { code: 'execution_failed' };
     try {
       const executor = automationExecutorConfig();
-      if (!executor) return null;
+      if (!executor) {
+        outcome = { code: 'executor_unavailable' };
+        return null;
+      }
       const recordingText = await readWorkflowRecording(
         work.orgId,
         work.sessionId,
@@ -57,10 +83,14 @@ export const run = internalAction({
         undefined,
         true,
       );
-      if (recordingText === null) return null;
+      if (recordingText === null) {
+        outcome = { code: 'recording_unavailable' };
+        return null;
+      }
       // Empty input is a deterministic guard: no model turn, no tool call.
       if (recordingText.trim().length === 0) {
         status = 'skipped';
+        outcome = { code: 'empty_input' };
         return null;
       }
 
@@ -92,7 +122,10 @@ export const run = internalAction({
           return opened.ok ? opened.value : null;
         }),
       );
-      if (discovered.some((entry) => !entry)) return null;
+      if (discovered.some((entry) => !entry)) {
+        outcome = { code: 'connection_unavailable' };
+        return null;
+      }
 
       const grantTools: Array<{
         name: string;
@@ -105,12 +138,24 @@ export const run = internalAction({
       for (const step of work.plan.steps) {
         if (step.type !== 'mcp') continue;
         const entry = discovered.find((candidate) => candidate?.connectionId === step.connectionId);
-        if (!entry) return null;
+        if (!entry) {
+          outcome = { code: 'connection_unavailable' };
+          return null;
+        }
         const tool = entry.tools.find((candidate) => candidate.name === step.toolName);
-        if (!tool) return null;
+        if (!tool) {
+          outcome = { code: 'connection_unavailable' };
+          return null;
+        }
         const runtimeSchema = runtimeToolInputSchema(tool.inputSchema);
-        if (runtimeSchema === null) return null;
-        if (step.mode !== mcpPlanMode(tool.mode)) return null;
+        if (runtimeSchema === null) {
+          outcome = { code: 'plan_unavailable' };
+          return null;
+        }
+        if (step.mode !== mcpPlanMode(tool.mode)) {
+          outcome = { code: 'plan_unavailable' };
+          return null;
+        }
         const logical = workflowPlanToolName(step.id);
         grantTools.push({
           name: logical,
@@ -131,6 +176,7 @@ export const run = internalAction({
         }))
       ) {
         status = 'stopped';
+        outcome = { code: 'inactive' };
         return null;
       }
 
@@ -151,7 +197,10 @@ export const run = internalAction({
         plan: work.plan,
         grant: { version: 1, tools: grantTools, ...signed },
       });
-      if (new TextEncoder().encode(body).length > 524_288) return null;
+      if (new TextEncoder().encode(body).length > 524_288) {
+        outcome = { code: 'plan_unavailable' };
+        return null;
+      }
       const response = await fetch(automationActionsUrl(executor.url), {
         method: 'POST',
         redirect: 'error',
@@ -159,12 +208,32 @@ export const run = internalAction({
         headers: { Authorization: `Bearer ${executor.key}`, 'Content-Type': 'application/json' },
         body,
       });
-      const outcome = response.ok && automationObject(await automationJson(response, 1_024));
-      status = actionStatus(outcome);
-    } catch {
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        outcome = { code: 'executor_unavailable' };
+        return null;
+      }
+      const parsed = automationObject(await automationJson(response, 1_024));
+      if (!parsed) {
+        outcome = { code: 'invalid_outcome' };
+        return null;
+      }
+      status = actionStatus(parsed);
+      outcome = parsedOutcome(parsed, status);
+    } catch (error) {
+      status = 'failed';
+      outcome =
+        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+          ? { code: 'executor_timeout' }
+          : { code: 'executor_unavailable' };
       // Never log an envelope, upstream body, or credential, and never retry dispatch.
     } finally {
-      await ctx.runMutation(internal.sessionAutomation.finish, { runId, permitHash, status });
+      await ctx.runMutation(internal.sessionAutomation.finish, {
+        runId,
+        permitHash,
+        status,
+        outcome,
+      });
     }
     return null;
   },

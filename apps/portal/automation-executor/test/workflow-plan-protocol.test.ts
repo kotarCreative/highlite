@@ -116,13 +116,59 @@ test('rejects oversized input and invalid plans', async () => {
   assert.equal(parseCodeModeRunInput(await body({ mode: undefined })), null);
 });
 
-test('outcomes keep only the closed status and call shape', () => {
+test('outcomes keep only the closed status, bounded reason, and step shape', () => {
   assert.deepEqual(parseCodeModeOutcome({ ok: true, toolCalls: 2, status: 'skipped' }), {
     ok: true,
     toolCalls: 2,
     status: 'skipped',
   });
+  assert.deepEqual(
+    parseCodeModeOutcome({
+      ok: true,
+      toolCalls: 2,
+      status: 'skipped',
+      reason: 'Recording did not show a bug.',
+      stepId: 's4',
+    }),
+    {
+      ok: true,
+      toolCalls: 2,
+      status: 'skipped',
+      reason: 'Recording did not show a bug.',
+      stepId: 's4',
+    },
+  );
+  assert.deepEqual(
+    parseCodeModeOutcome({
+      ok: false,
+      kind: 'tool',
+      uncertain: false,
+      toolCalls: 1,
+      operation: 'tool',
+      stepId: 's3',
+    }),
+    {
+      ok: false,
+      kind: 'tool',
+      uncertain: false,
+      toolCalls: 1,
+      operation: 'tool',
+      stepId: 's3',
+    },
+  );
   assert.deepEqual(parseCodeModeOutcome({ ok: true, toolCalls: 0 }), { ok: true, toolCalls: 0 });
   assert.equal(parseCodeModeOutcome({ ok: true, toolCalls: 0, status: 'made-up' }), null);
   assert.equal(parseCodeModeOutcome({ ok: true, toolCalls: -1 }), null);
+  assert.equal(parseCodeModeOutcome({ ok: true, toolCalls: 0, reason: 'x'.repeat(301) }), null);
+  assert.equal(parseCodeModeOutcome({ ok: true, toolCalls: 0, stepId: 'bad step' }), null);
+  assert.equal(
+    parseCodeModeOutcome({
+      ok: false,
+      kind: 'tool',
+      uncertain: false,
+      toolCalls: 0,
+      operation: 'other',
+    }),
+    null,
+  );
 });

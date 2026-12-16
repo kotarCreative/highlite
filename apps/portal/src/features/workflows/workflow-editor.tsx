@@ -39,10 +39,11 @@ import type {
   AutomationLifecycle,
   SessionAutomationDraft,
   SessionAutomationSaved,
+  SiteOption,
   WorkflowPlanPreview,
 } from './types';
 import { WorkflowCanvas } from './workflow-canvas';
-import { ModelsAndToolsFields } from './workflow-setup';
+import { ModelsAndToolsFields, SELECT_CLASS } from './workflow-setup';
 import {
   advanceWizard,
   canContinue,
@@ -54,7 +55,7 @@ import {
   wizardStepIndex,
 } from './workflow-wizard';
 import type { WizardContext, WizardStepId } from './workflow-wizard';
-import { automationStatusPresentation } from './workflow-detail-model';
+import { automationStatusPresentation, resolveSiteTarget } from './workflow-detail-model';
 
 const stepEntrance =
   'motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-out';
@@ -102,10 +103,12 @@ function describeFailure(failure: unknown): string {
 export function AutomationEditor({
   expectedOrgId,
   integrations,
+  sites,
   initial,
 }: {
   expectedOrgId: string;
   integrations: IntegrationsOverview;
+  sites: readonly SiteOption[];
   initial: AutomationEditorInitial | null;
 }) {
   const navigate = useNavigate();
@@ -121,6 +124,7 @@ export function AutomationEditor({
     initial?.id ?? null,
   );
   const [name, setName] = useState(initial?.name ?? '');
+  const [embedId, setEmbedId] = useState<Id<'embeds'> | null>(initial?.draft.embedId ?? null);
   const [builder, setBuilder] = useState<BuilderState>(() =>
     initial ? builderFromDraft(initial.draft) : emptyBuilder(),
   );
@@ -156,8 +160,17 @@ export function AutomationEditor({
   );
   const [error, setError] = useState<string | null>(null);
 
-  const basics = { name, prompt: builder.prompt };
-  const basicsValidation = validateBasics(basics);
+  const availableSiteIds = sites.map((site) => site.id);
+  const basics = { name, prompt: builder.prompt, embedId };
+  const basicsValidation = validateBasics(basics, availableSiteIds);
+  const siteResolution = resolveSiteTarget(embedId, sites);
+  const siteMissing = embedId !== null && siteResolution.missing;
+  const chosenSiteLabel =
+    embedId === null
+      ? 'all sites'
+      : siteResolution.site
+        ? siteResolution.site.name
+        : 'an unavailable site';
   const chosenMcp = mcpConnectionChoices(integrations.connections, integrations.providers);
   const availableConnectionIds = chosenMcp
     .filter(({ connection }) => isConnected(connection))
@@ -167,6 +180,7 @@ export function AutomationEditor({
     basics,
     builder,
     availableConnectionIds,
+    availableSiteIds,
     generated: generated !== null,
     generatedCurrent,
   };
@@ -300,12 +314,14 @@ export function AutomationEditor({
             prompt: builder.prompt,
             revision: savedRevision,
             plan: generated.plan,
+            embedId,
           })
         : await createDraft({
             expectedOrgId,
             name: name.trim(),
             prompt: builder.prompt,
             plan: generated.plan,
+            embedId,
           });
       setAutomationId(result.id);
       setSavedRevision(result.revision);
@@ -456,7 +472,8 @@ export function AutomationEditor({
             <CardHeader>
               <CardTitle>Name this automation</CardTitle>
               <CardDescription>
-                The name is yours alone. It never replaces a connection label.
+                The name is yours alone. It never replaces a connection label. Choose whether every
+                registered site or one specific site can start this automation.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
@@ -511,19 +528,70 @@ export function AutomationEditor({
                   recording. {attempted && basicsValidation.promptError}
                 </p>
               </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="automation-site">Assigned site</Label>
+                <select
+                  id="automation-site"
+                  value={embedId ?? ''}
+                  disabled={pending !== null}
+                  aria-invalid={(attempted || siteMissing) && basicsValidation.siteError !== null}
+                  aria-describedby="automation-site-help automation-site-error"
+                  className={SELECT_CLASS}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setEmbedId(next === '' ? null : (next as Id<'embeds'>));
+                    markEdited();
+                  }}
+                >
+                  <option value="">All sites</option>
+                  {siteMissing && embedId !== null ? (
+                    <option value={embedId} disabled>
+                      Site removed — choose another
+                    </option>
+                  ) : null}
+                  {sites.map((site) => (
+                    <option key={site.id} value={site.id}>
+                      {site.name} — {site.origin}
+                    </option>
+                  ))}
+                </select>
+                <p id="automation-site-help" className="text-xs leading-5 text-muted-foreground">
+                  Only processed captures from the assigned site start this automation. All sites
+                  allows any registered site.
+                  {sites.length === 0 ? (
+                    <>
+                      {' '}
+                      No sites are registered yet.{' '}
+                      <Link
+                        to="/admin"
+                        className="font-medium text-foreground underline underline-offset-4"
+                      >
+                        Register a site in Admin → Sites
+                      </Link>
+                      .
+                    </>
+                  ) : null}
+                </p>
+                <p id="automation-site-error" role="alert" className="text-xs text-destructive">
+                  {(attempted || siteMissing) && basicsValidation.siteError
+                    ? basicsValidation.siteError
+                    : ''}
+                </p>
+              </div>
             </CardContent>
           </Card>
         ) : null}
 
         {step === 'tools' ? (
-          <Card className={cn('border-t-4 border-t-highlight py-0', stepEntrance)}>
-            <CardHeader className="pt-6">
+          <Card className={cn('border-t-4 border-t-highlight', stepEntrance)}>
+            <CardHeader>
               <CardTitle>Choose models and tools</CardTitle>
               <CardDescription>
                 Runtime judgment is optional. MCP labels stay exactly as the admin saved them.
               </CardDescription>
             </CardHeader>
-            <CardContent className="px-0 pb-6">
+            <CardContent>
               <ModelsAndToolsFields
                 idPrefix="wizard"
                 modelId={builder.modelId}
@@ -556,7 +624,11 @@ export function AutomationEditor({
                 <div className="space-y-1">
                   <CardTitle>Exact executable flow</CardTitle>
                   <CardDescription>
-                    Session processed starts this plan. No step is inferred at runtime.
+                    {embedId === null
+                      ? 'A processed capture from any site is eligible for this plan (All sites). No step is inferred at runtime.'
+                      : siteResolution.site
+                        ? `A processed capture from ${siteResolution.site.name} starts this plan. No step is inferred at runtime.`
+                        : 'The assigned site is no longer available. Choose an available site or All sites before saving. No step is inferred at runtime.'}
                   </CardDescription>
                 </div>
                 <Badge variant="outline" className="font-normal">
@@ -564,237 +636,246 @@ export function AutomationEditor({
                 </Badge>
               </div>
             </CardHeader>
-            <CardContent className="space-y-4">
-              {automationId && savedRevision > 0 ? (
-                <div className="space-y-3 rounded-lg border p-4">
-                  <div className="space-y-1">
-                    <Label htmlFor={patchId}>Patch plan</Label>
-                    <p id={`${patchId}-help`} className="text-xs leading-5 text-muted-foreground">
-                      The authoring model sees your change request and saved plan, not recordings.
-                      Review the result before saving. Your original prompt and any enabled revision
-                      stay unchanged.
-                      {patchBase ? ' Previewing again replaces this unsaved patch.' : ''}
+            <CardContent className="space-y-6">
+              <div className="space-y-4">
+                {automationId && savedRevision > 0 ? (
+                  <section className="space-y-3">
+                    <div className="space-y-1">
+                      <Label htmlFor={patchId}>Patch plan</Label>
+                      <p id={`${patchId}-help`} className="text-xs leading-5 text-muted-foreground">
+                        The authoring model sees your change request and saved plan, not recordings.
+                        Review the result before saving. Your original prompt and any enabled
+                        revision stay unchanged.
+                        {patchBase ? ' Previewing again replaces this unsaved patch.' : ''}
+                      </p>
+                    </div>
+                    <Textarea
+                      id={patchId}
+                      aria-describedby={`${patchId}-help`}
+                      rows={2}
+                      value={patchInstruction}
+                      maxLength={MAX_AUTOMATION_PROMPT}
+                      placeholder="Use a specific issue title based on what failed in the recording."
+                      disabled={pending !== null || !canPatch}
+                      onChange={(event) => setPatchInstruction(event.target.value)}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="highlight"
+                        disabled={pending !== null || !canPatch || !patchInstruction.trim()}
+                        onClick={() => void patchPlan()}
+                      >
+                        <WandSparkles aria-hidden="true" />
+                        Preview patch
+                      </Button>
+                      {!canPatch ? (
+                        <p className="text-xs text-muted-foreground">
+                          {!generatedFromSaved && !patchBase
+                            ? 'Save or discard the regenerated plan before patching.'
+                            : builder.prompt !== generatedBuilder?.prompt
+                              ? 'Restore the saved prompt to patch the current plan.'
+                              : !patchKeepsRuntimeModel
+                                ? 'Restore the saved runtime model to patch the current plan.'
+                                : 'Choose an authoring model and connected tools to patch this plan.'}
+                        </p>
+                      ) : null}
+                    </div>
+                    {patchedSteps ? (
+                      <div role="status" className="space-y-1 text-sm">
+                        <p className="font-medium">Unsaved patch</p>
+                        {Object.entries(patchedSteps).map(([change, ids]) =>
+                          ids.length ? (
+                            <p key={change} className="break-words text-xs text-muted-foreground">
+                              <span className="capitalize">{change}</span>: {ids.join(', ')}
+                            </p>
+                          ) : null,
+                        )}
+                      </div>
+                    ) : null}
+                  </section>
+                ) : null}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={generated ? 'outline' : 'highlight'}
+                    disabled={pending !== null || !canContinue('tools', context)}
+                    onClick={() => void generatePlan()}
+                  >
+                    <Workflow aria-hidden="true" />
+                    {generated ? 'Regenerate full plan' : 'Generate plan'}
+                  </Button>
+                  {generated ? (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {generatedCurrent
+                        ? generated.steps.length > 0
+                          ? patchedSteps
+                            ? 'Review the patched plan.'
+                            : 'Plan ready for review.'
+                          : 'Saved plan loaded. Patch it or regenerate the full plan to refresh the preview.'
+                        : 'Inputs changed. Preview a patch or regenerate before saving.'}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Generation is one-time authoring; it does not run the plan.
+                    </p>
+                  )}
+                </div>
+
+                {flowPlan && flowSteps.length > 0 ? (
+                  <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">
+                    <WorkflowCanvas plan={flowPlan} steps={flowSteps} />
+                  </div>
+                ) : (
+                  <div className="py-10 text-center">
+                    <span className="mx-auto grid size-12 place-items-center rounded-xl bg-highlight text-highlight-foreground">
+                      <ListChecks aria-hidden="true" className="size-5" />
+                    </span>
+                    <p className="mt-4 font-serif text-xl font-semibold">No preview yet</p>
+                    <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
+                      Generate to see every exact step, branch, argument, and approved write before
+                      anything is saved.
                     </p>
                   </div>
-                  <Textarea
-                    id={patchId}
-                    aria-describedby={`${patchId}-help`}
-                    rows={2}
-                    value={patchInstruction}
-                    maxLength={MAX_AUTOMATION_PROMPT}
-                    placeholder="Use a specific issue title based on what failed in the recording."
-                    disabled={pending !== null || !canPatch}
-                    onChange={(event) => setPatchInstruction(event.target.value)}
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="highlight"
-                      disabled={pending !== null || !canPatch || !patchInstruction.trim()}
-                      onClick={() => void patchPlan()}
-                    >
-                      <WandSparkles aria-hidden="true" />
-                      Preview patch
-                    </Button>
-                    {!canPatch ? (
-                      <p className="text-xs text-muted-foreground">
-                        {!generatedFromSaved && !patchBase
-                          ? 'Save or discard the regenerated plan before patching.'
-                          : builder.prompt !== generatedBuilder?.prompt
-                            ? 'Restore the saved prompt to patch the current plan.'
-                            : !patchKeepsRuntimeModel
-                              ? 'Restore the saved runtime model to patch the current plan.'
-                              : 'Choose an authoring model and connected tools to patch this plan.'}
-                      </p>
-                    ) : null}
-                  </div>
-                  {patchedSteps ? (
-                    <div role="status" className="space-y-1 text-sm">
-                      <p className="font-medium">Unsaved patch</p>
-                      {Object.entries(patchedSteps).map(([change, ids]) =>
-                        ids.length ? (
-                          <p key={change} className="break-words text-xs text-muted-foreground">
-                            <span className="capitalize">{change}</span>: {ids.join(', ')}
-                          </p>
-                        ) : null,
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={generated ? 'outline' : 'highlight'}
-                  disabled={pending !== null || !canContinue('tools', context)}
-                  onClick={() => void generatePlan()}
-                >
-                  <Workflow aria-hidden="true" />
-                  {generated ? 'Regenerate full plan' : 'Generate plan'}
-                </Button>
-                {generated ? (
-                  <p role="status" className="text-xs text-muted-foreground">
-                    {generatedCurrent
-                      ? generated.steps.length > 0
-                        ? patchedSteps
-                          ? 'Review the patched plan.'
-                          : 'Plan ready for review.'
-                        : 'Saved plan loaded. Patch it or regenerate the full plan to refresh the preview.'
-                      : 'Inputs changed. Preview a patch or regenerate before saving.'}
-                  </p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    Generation is one-time authoring; it does not run the plan.
-                  </p>
                 )}
               </div>
 
-              {flowPlan && flowSteps.length > 0 ? (
-                <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">
-                  <WorkflowCanvas plan={flowPlan} steps={flowSteps} />
-                </div>
-              ) : (
-                <div className="rounded-2xl border border-dashed bg-muted/10 px-6 py-14 text-center">
-                  <span className="mx-auto grid size-12 place-items-center rounded-xl bg-highlight text-highlight-foreground">
-                    <ListChecks aria-hidden="true" className="size-5" />
-                  </span>
-                  <p className="mt-4 font-serif text-xl font-semibold">No preview yet</p>
-                  <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
-                    Generate to see every exact step, branch, argument, and approved write before
-                    anything is saved.
+              <section className="space-y-4 border-t pt-5">
+                <div className="space-y-1">
+                  <h3 className="font-serif text-lg font-semibold">Save or enable</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Saving creates an inactive draft. Enabling is a separate, explicit approval of
+                    the exact saved revision.
                   </p>
                 </div>
-              )}
-            </CardContent>
-
-            <CardContent className="space-y-4 border-t pt-5">
-              <div className="space-y-1">
-                <h3 className="font-serif text-lg font-semibold">Save or enable</h3>
-                <p className="text-sm text-muted-foreground">
-                  Saving creates an inactive draft. Enabling is a separate, explicit approval of the
-                  exact saved revision.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="highlight"
-                  disabled={
-                    pending !== null || !generated || !generatedCurrent || !basicsValidation.ok
-                  }
-                  onClick={() => void saveDraft()}
-                >
-                  <Save aria-hidden="true" />
-                  {automationId ? 'Save changes' : 'Create inactive draft'}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={
-                    pending !== null || !generated || !generatedCurrent || !basicsValidation.ok
-                  }
-                  onClick={() => void saveAndOpen()}
-                >
-                  Save &amp; open
-                </Button>
-                {activeRevision !== null ? (
+                {basicsValidation.siteError ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {basicsValidation.siteError}
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="highlight"
+                    disabled={
+                      pending !== null || !generated || !generatedCurrent || !basicsValidation.ok
+                    }
+                    onClick={() => void saveDraft()}
+                  >
+                    <Save aria-hidden="true" />
+                    {automationId ? 'Save changes' : 'Create inactive draft'}
+                  </Button>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={pending !== null}
-                    onClick={() => void pauseAutomation()}
-                  >
-                    <Pause aria-hidden="true" /> Pause enabled
-                  </Button>
-                ) : null}
-              </div>
-
-              <p
-                role="status"
-                aria-live="polite"
-                className="text-xs leading-5 text-muted-foreground"
-              >
-                {pending === 'generate' || pending === 'patch'
-                  ? pending === 'patch'
-                    ? 'Preparing patch…'
-                    : 'Generating…'
-                  : pending === 'save'
-                    ? 'Saving…'
-                    : pending === 'enable'
-                      ? 'Enabling…'
-                      : pending === 'pause'
-                        ? 'Pausing…'
-                        : dirty
-                          ? 'Unsaved changes. Save the exact generated plan to issue approval.'
-                          : automationId
-                            ? `Draft revision ${savedRevision} is saved.${
-                                activeSame ? ' This revision is enabled.' : ''
-                              }`
-                            : 'Not saved yet.'}
-              </p>
-
-              {preview ? (
-                <div className="space-y-2 rounded-lg border border-highlight/40 bg-highlight/10 px-3 py-3">
-                  <label className="flex items-start gap-2.5 text-xs leading-5">
-                    <input
-                      type="checkbox"
-                      checked={approvalConfirmed}
-                      disabled={pending !== null}
-                      onChange={(event) =>
-                        setConfirmedToken(event.target.checked ? preview.approvalToken : null)
-                      }
-                      className="mt-0.5 size-4 accent-primary"
-                    />
-                    <span>
-                      I approve running exactly the steps shown for revision {preview.revision}.
-                      {activeRevision !== null && !activeSame
-                        ? ` Revision ${activeRevision} stays enabled until this succeeds.`
-                        : ''}
-                    </span>
-                  </label>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={pending !== null || !approvalConfirmed}
-                    onClick={() => void enableRevision()}
-                  >
-                    <Play aria-hidden="true" /> Approve &amp; enable
-                  </Button>
-                </div>
-              ) : automationId && savedRevision > 0 && !dirty ? (
-                <p className="text-xs leading-5 text-muted-foreground">
-                  Approval is unavailable until the saved plan and its connections validate.
-                  Generate again after reconnecting.
-                </p>
-              ) : null}
-
-              {automationId ? (
-                <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-                  <CircleDot aria-hidden="true" className="size-4 text-muted-foreground" />
-                  <p className="text-xs text-muted-foreground">
-                    The draft is isolated from every other automation.
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="ml-auto"
-                    onClick={() =>
-                      void navigate({
-                        to: '/workflows/$automationId',
-                        params: { automationId },
-                      })
+                    disabled={
+                      pending !== null || !generated || !generatedCurrent || !basicsValidation.ok
                     }
+                    onClick={() => void saveAndOpen()}
                   >
-                    Open automation <ArrowRight aria-hidden="true" />
+                    Save &amp; open
                   </Button>
+                  {activeRevision !== null ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={pending !== null}
+                      onClick={() => void pauseAutomation()}
+                    >
+                      <Pause aria-hidden="true" /> Pause enabled
+                    </Button>
+                  ) : null}
                 </div>
-              ) : null}
+
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="text-xs leading-5 text-muted-foreground"
+                >
+                  {pending === 'generate' || pending === 'patch'
+                    ? pending === 'patch'
+                      ? 'Preparing patch…'
+                      : 'Generating…'
+                    : pending === 'save'
+                      ? 'Saving…'
+                      : pending === 'enable'
+                        ? 'Enabling…'
+                        : pending === 'pause'
+                          ? 'Pausing…'
+                          : dirty
+                            ? 'Unsaved changes. Save the exact generated plan to issue approval.'
+                            : automationId
+                              ? `Draft revision ${savedRevision} is saved.${
+                                  activeSame ? ' This revision is enabled.' : ''
+                                }`
+                              : 'Not saved yet.'}
+                </p>
+
+                {preview ? (
+                  <div className="space-y-2 rounded-lg border border-highlight/40 bg-highlight/10 p-3">
+                    <label className="flex items-start gap-2.5 text-xs leading-5">
+                      <input
+                        type="checkbox"
+                        checked={approvalConfirmed}
+                        disabled={pending !== null}
+                        onChange={(event) =>
+                          setConfirmedToken(event.target.checked ? preview.approvalToken : null)
+                        }
+                        className="mt-0.5 size-4 accent-primary"
+                      />
+                      <span>
+                        I approve running exactly the steps shown for revision {preview.revision}{' '}
+                        for {chosenSiteLabel}.
+                        {activeRevision !== null && !activeSame
+                          ? ` Revision ${activeRevision} stays enabled until this succeeds.`
+                          : ''}
+                      </span>
+                    </label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={pending !== null || !approvalConfirmed}
+                      onClick={() => void enableRevision()}
+                    >
+                      <Play aria-hidden="true" /> Approve &amp; enable
+                    </Button>
+                  </div>
+                ) : automationId && savedRevision > 0 && !dirty ? (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    Approval is unavailable until the saved plan and its connections validate.
+                    Generate again after reconnecting.
+                  </p>
+                ) : null}
+
+                {automationId ? (
+                  <div className="flex flex-wrap items-center gap-2 border-t pt-4">
+                    <CircleDot aria-hidden="true" className="size-4 text-muted-foreground" />
+                    <p className="text-xs text-muted-foreground">
+                      The draft is isolated from every other automation.
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="ml-auto"
+                      onClick={() =>
+                        void navigate({
+                          to: '/workflows/$automationId',
+                          params: { automationId },
+                        })
+                      }
+                    >
+                      Open automation <ArrowRight aria-hidden="true" />
+                    </Button>
+                  </div>
+                ) : null}
+              </section>
             </CardContent>
           </Card>
         ) : null}

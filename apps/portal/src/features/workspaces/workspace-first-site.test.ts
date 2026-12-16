@@ -52,13 +52,27 @@ describe('prepareWorkspaceSetup', () => {
     });
   });
 
+  it('allows an HTTPS direct one-label wildcard', () => {
+    const result = prepareWorkspaceSetup(
+      { name: 'Acme', website: 'https://*.Example.com/' },
+      { slugSuffix: 'abc123' },
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: { site: { name: '*.example.com', origin: 'https://*.example.com' } },
+    });
+  });
+
   it.each([
     ['non-loopback HTTP', 'http://example.com'],
     ['a path', 'https://example.com/app'],
     ['a query string', 'https://example.com?env=prod'],
     ['a fragment', 'https://example.com#top'],
     ['credentials', 'https://user:secret@example.com'],
-    ['a wildcard', 'https://*.example.com'],
+    ['a plain HTTP wildcard', 'http://*.example.com'],
+    ['a nested wildcard', 'https://*.*.example.com'],
+    ['a wildcard path', 'https://*.example.com/app'],
     ['a non-http scheme', 'ftp://example.com'],
   ])('rejects %s', (_label, website) => {
     const result = prepareWorkspaceSetup({ name: 'Acme', website });

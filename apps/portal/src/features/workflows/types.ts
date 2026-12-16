@@ -1,4 +1,6 @@
 import type { Id } from '@/features/backend/api';
+import type { AutomationRunOutcome } from '../../../convex/automations/runOutcome';
+import type { AutomationRunTraceEntry } from '../../../convex/automations/runTrace';
 import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/automations/workflowPlan';
 
 /**
@@ -8,11 +10,20 @@ import type { WorkflowPlan, WorkflowPlanFlowStep } from '../../../convex/automat
  * Draft fields are never pre-filled with examples or workspace data, and one
  * automation's runs never appear on another.
  */
+/** Bounded workspace site option for assigning an automation target. */
+export type SiteOption = {
+  id: Id<'embeds'>;
+  name: string;
+  origin: string;
+};
+
 export type SessionAutomationDraft = {
   revision: number;
   prompt: string;
   modelId: Id<'integrations'> | null;
   toolIds: Id<'integrations'>[];
+  /** Saved draft site target. Absent means all sites / legacy. */
+  embedId?: Id<'embeds'>;
   /** Canonical generic plan for the current draft. Absent on retired rows. */
   plan?: WorkflowPlan;
 };
@@ -45,6 +56,8 @@ export type SessionAutomationRun = {
   status: SessionAutomationRunStatus;
   toolCalls: number;
   createdAt: number;
+  outcome?: AutomationRunOutcome;
+  trace?: AutomationRunTraceEntry[];
 };
 
 export type AutomationLifecycle = 'draft' | 'enabled' | 'paused';
@@ -54,6 +67,10 @@ export type SessionAutomationSummary = {
   name: string;
   status: AutomationLifecycle;
   activeRevision: number | null;
+  /** Saved draft site target. Absent means all sites / legacy. */
+  embedId?: Id<'embeds'>;
+  /** Enabled revision site target when active. Absent means all sites. */
+  activeEmbedId?: Id<'embeds'>;
   ready: boolean;
   runInProgress: boolean;
   lastRunAt: number | null;
@@ -76,6 +93,8 @@ export type SessionAutomationDetail = {
   name: string;
   status: AutomationLifecycle;
   activeRevision: number | null;
+  /** Enabled revision site target when active. Absent means all sites. */
+  activeEmbedId?: Id<'embeds'>;
   ready: boolean;
   rateLimited: boolean;
   runInProgress: boolean;
@@ -92,6 +111,8 @@ export type SessionAutomationSaved = {
   name: string;
   status: AutomationLifecycle;
   revision: number;
+  /** Saved site target. Absent means all sites. */
+  embedId?: Id<'embeds'>;
   plan?: WorkflowPlan;
   planPreview?: WorkflowPlanPreview;
 };

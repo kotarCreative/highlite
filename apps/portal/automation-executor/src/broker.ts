@@ -123,7 +123,7 @@ export async function modelFromBroker(
 export async function judgeFromBroker(
   env: Pick<ExecutorEnv, 'HIGHLITE_AUTOMATION_EXECUTOR_KEY' | 'HIGHLITE_AUTOMATION_BROKER_URL'>,
   props: BrokerProps,
-  input: { instruction: string; text: string; context: string },
+  input: { stepId?: string; instruction: string; text: string; context: string },
 ): Promise<JudgeResult> {
   const response = await brokerPost(
     env,
@@ -144,7 +144,7 @@ export async function judgeFromBroker(
     !decision ||
     typeof decision.decision !== 'boolean' ||
     typeof decision.reason !== 'string' ||
-    decision.reason.length > 300
+    decision.reason.length > 8_000
   )
     return { ok: false };
   return { ok: true, decision: { decision: decision.decision, reason: decision.reason } };

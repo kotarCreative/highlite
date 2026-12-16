@@ -7,7 +7,7 @@
  */
 
 /** The trial compiler accepts at most this many source ZIP bytes. */
-export const TRIAL_INPUT_MAX_BYTES = 12 * 1024 * 1024;
+export const TRIAL_INPUT_MAX_BYTES = 50 * 1024 * 1024;
 /** Bound how much of a compiler response we are willing to buffer or render. */
 export const TRIAL_RESPONSE_MAX_BYTES = 24 * 1024 * 1024;
 export const TRIAL_MAX_FRAMES = 24;
@@ -213,7 +213,9 @@ export async function processTrialArchive(
   options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<TrialReview> {
   if (archive.size > TRIAL_INPUT_MAX_BYTES)
-    throw new TrialCompilerError('This recording is larger than the 12 MiB trial limit.');
+    throw new TrialCompilerError(
+      `This recording is larger than the ${TRIAL_INPUT_MAX_BYTES / (1024 * 1024)} MiB trial limit.`,
+    );
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== 'function')

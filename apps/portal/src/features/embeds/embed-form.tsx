@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { toPortalError } from '@/features/backend/errors';
 import type { EmbedDraft } from '@/features/embeds/types';
+import { normalizeSiteOriginPattern } from '../../../convex/captures/embedPolicy';
 
 interface EmbedFormProps {
   onCreate: (draft: EmbedDraft) => Promise<unknown>;
@@ -41,14 +42,24 @@ export function EmbedForm({ onCreate }: EmbedFormProps) {
     if (!name.trim()) {
       nextFieldErrors.name = 'Enter a name for this site.';
     }
-    if (!origin.trim()) {
+
+    const trimmedOrigin = origin.trim();
+    let normalizedOrigin: string | null = null;
+    if (!trimmedOrigin) {
       nextFieldErrors.origin = 'Enter the site origin.';
+    } else {
+      const originResult = normalizeSiteOriginPattern(trimmedOrigin);
+      if (originResult.ok) {
+        normalizedOrigin = originResult.value;
+      } else {
+        nextFieldErrors.origin = originResult.message;
+      }
     }
 
     setFieldErrors(nextFieldErrors);
     setFormError(null);
 
-    if (nextFieldErrors.name || nextFieldErrors.origin) {
+    if (nextFieldErrors.name || nextFieldErrors.origin || normalizedOrigin === null) {
       return;
     }
 
@@ -56,7 +67,7 @@ export function EmbedForm({ onCreate }: EmbedFormProps) {
     try {
       await onCreate({
         name: name.trim(),
-        origin: origin.trim(),
+        origin: normalizedOrigin,
       });
     } catch (error) {
       const mapped = toPortalError(error);
@@ -140,8 +151,10 @@ export function EmbedForm({ onCreate }: EmbedFormProps) {
             </p>
           ) : (
             <p id="embed-origin-help" className="text-xs leading-5 text-muted-foreground">
-              Origin only: <span className="font-mono">https://app.example.com</span>. Plain HTTP is
-              only for localhost development.
+              Origin only: <span className="font-mono">https://app.example.com</span>. For direct
+              HTTPS subdomains use one leading wildcard, such as{' '}
+              <span className="font-mono">https://*.example.com</span>. Plain HTTP is only for
+              localhost development.
             </p>
           )}
         </div>

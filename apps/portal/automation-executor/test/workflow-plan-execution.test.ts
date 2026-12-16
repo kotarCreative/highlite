@@ -30,7 +30,10 @@ function makeTool(name: string, onCall: (args: Record<string, unknown>) => void,
   } as never);
 }
 
-async function execute(plan: unknown, options: { judgeDecisions: boolean[]; calls: ToolCall[] }) {
+async function execute(
+  plan: unknown,
+  options: { judgeDecisions: boolean[]; calls: ToolCall[]; toolText?: string },
+) {
   const validated = validateWorkflowPlan(plan);
   assert.equal(validated.ok, true, validated.ok ? '' : validated.message);
   if (!validated.ok) return null;
@@ -41,7 +44,7 @@ async function execute(plan: unknown, options: { judgeDecisions: boolean[]; call
     stepTools[step.id] = makeTool(
       step.toolName,
       (args) => options.calls.push({ name: step.id, args }),
-      'read text',
+      options.toolText ?? 'read text',
     );
   }
   let judgeIndex = 0;
@@ -72,7 +75,9 @@ async function execute(plan: unknown, options: { judgeDecisions: boolean[]; call
     }) as unknown as Effect.Effect<CodeMode.Result>,
   );
   assert.equal(outcome.ok, true);
-  return outcome.ok ? (outcome.value as { status?: string }) : null;
+  return outcome.ok
+    ? (outcome.value as { status?: string; reason?: string; stepId?: string })
+    : null;
 }
 
 const branchPlan = {
@@ -190,6 +195,8 @@ test('real CodeMode execution: two reads, two judgments, and a separate branch',
     calls: completedCalls,
   });
   assert.equal(completed?.status, 'completed');
+  assert.equal(completed?.reason, 'Completed.');
+  assert.equal(completed?.stepId, 's9');
   assert.deepEqual(
     completedCalls.map((call) => call.name),
     ['s0', 's1', 'judge', 'judge', 's7', 's8'],
@@ -205,6 +212,8 @@ test('real CodeMode execution: two reads, two judgments, and a separate branch',
     calls: skippedCalls,
   });
   assert.equal(skipped?.status, 'skipped');
+  assert.equal(skipped?.reason, 'Branch declined.');
+  assert.equal(skipped?.stepId, 's6');
   assert.deepEqual(
     skippedCalls.map((call) => call.name),
     ['s0', 's1', 'judge', 'judge'],
@@ -215,6 +224,8 @@ test('real CodeMode execution: a deterministic plan makes no judge call', async 
   const calls: ToolCall[] = [];
   const outcome = await execute(noJudgePlan, { judgeDecisions: [], calls });
   assert.equal(outcome?.status, 'completed');
+  assert.equal(outcome?.reason, 'Read done.');
+  assert.equal(outcome?.stepId, 's2');
   assert.deepEqual(
     calls.map((call) => call.name),
     ['s0', 's1'],
@@ -223,4 +234,48 @@ test('real CodeMode execution: a deterministic plan makes no judge call', async 
     calls.some((call) => call.name === 'judge'),
     false,
   );
+});
+
+test('real CodeMode execution: result_field and session_frame arguments compile and run', async () => {
+  const resultFieldPlan = {
+    version: 1,
+    start: 's0',
+    steps: [
+      {
+        id: 's0',
+        type: 'mcp',
+        connectionId: 'write-1',
+        toolName: 'create_record',
+        mode: 'write',
+        arguments: [{ name: 'title', source: { kind: 'literal', value: 'Bug' } }],
+        next: 's1',
+      },
+      {
+        id: 's1',
+        type: 'mcp',
+        connectionId: 'write-2',
+        toolName: 'append_note',
+        mode: 'write',
+        arguments: [
+          { name: 'issue', source: { kind: 'result_field', stepId: 's0', field: 'id' } },
+          { name: 'content', source: { kind: 'session_frame', index: 2, part: 'base64' } },
+          { name: 'filename', source: { kind: 'session_frame', index: 2, part: 'filename' } },
+        ],
+        next: 's2',
+      },
+      { id: 's2', type: 'stop', outcome: 'completed', reason: 'Done.' },
+    ],
+  };
+  const calls: ToolCall[] = [];
+  const outcome = await execute(resultFieldPlan, {
+    judgeDecisions: [],
+    calls,
+    toolText: '{"id":"HIG-9","title":"Bug"}',
+  });
+  assert.equal(outcome?.status, 'completed');
+  assert.deepEqual(calls[1]?.args, {
+    issue: 'HIG-9',
+    content: '__highlite_frame_v1__:2:base64',
+    filename: 'frame-02.png',
+  });
 });

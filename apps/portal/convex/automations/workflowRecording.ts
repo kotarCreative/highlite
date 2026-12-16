@@ -23,12 +23,21 @@
 import { isCaptureSessionId } from '../captures/capturePolicy';
 import { readCaptureProcessorConfig } from '../captures/captureConfig';
 import { parseRecordingArtifactConfig } from '../captures/recordingArtifactConfig';
-import { readRecordingArtifact, type RecordingFetch } from '../captures/recordingArtifacts';
+import {
+  readRecordingArtifact,
+  readRecordingContext,
+  readRecordingFrame,
+  type RecordingFetch,
+} from '../captures/recordingArtifacts';
+import type { SessionContext } from '../captures/sessionContextContract';
 
 /** Maximum characters of recording text handed to a provider prompt. */
 export const WORKFLOW_RECORDING_MAX_CHARACTERS = 12_000;
 /** Maximum UTF-8 bytes of recording text handed to a provider prompt. */
 export const WORKFLOW_RECORDING_MAX_BYTES = 12_000;
+/** Maximum raw PNG bytes a judge screenshot tool call may send to a provider. */
+export const WORKFLOW_FRAME_MAX_BYTES = 3 * 1024 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
 export type WorkflowRecordingConfig = {
   /** Bare processor origin parsed from deployment configuration. */
@@ -153,4 +162,60 @@ export async function readWorkflowRecording(
   const text = recordingText([...artifact.frames].sort((left, right) => left.index - right.index));
   if (text.length > 0) return text;
   return allowEmpty ? '' : null;
+}
+
+/** Read bounded, sanitized session context for on-demand judge tools. */
+export async function readWorkflowSessionContext(
+  orgId: string,
+  sessionId: string,
+  fetchImpl: RecordingFetch = (input, init) => globalThis.fetch(input, init),
+  timeoutMs?: number,
+): Promise<SessionContext | null> {
+  const config = workflowRecordingConfig(orgId);
+  if (config === null || !isCaptureSessionId(sessionId)) return null;
+  const result = await readRecordingContext(config, fetchImpl, sessionId, timeoutMs);
+  return result.ok ? result.value : null;
+}
+
+/** Read one selected frame PNG, bounded and signature-checked. */
+export async function readWorkflowSessionFrame(
+  orgId: string,
+  sessionId: string,
+  index: number,
+  fetchImpl: RecordingFetch = (input, init) => globalThis.fetch(input, init),
+): Promise<Uint8Array | null> {
+  const config = workflowRecordingConfig(orgId);
+  if (config === null || !isCaptureSessionId(sessionId)) return null;
+  if (!Number.isSafeInteger(index) || index < 1 || index > 24) return null;
+  const result = await readRecordingFrame(config, fetchImpl, sessionId, index, 10_000);
+  if (!result.ok) return null;
+  const reader = result.value.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > WORKFLOW_FRAME_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+  if (total < PNG_SIGNATURE.length) return null;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  if (PNG_SIGNATURE.some((byte, position) => bytes[position] !== byte)) return null;
+  return bytes;
 }

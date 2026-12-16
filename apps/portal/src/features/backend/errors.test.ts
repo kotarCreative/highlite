@@ -13,7 +13,7 @@ describe('toPortalError', () => {
     expect(toPortalError(error)).toEqual({
       code: 'invalid_origin',
       message:
-        'Use a canonical website origin such as https://example.com. Plain HTTP is only supported for localhost.',
+        'Use a canonical website origin such as https://example.com, or an HTTPS direct subdomain wildcard such as https://*.example.com. Plain HTTP is only supported for localhost.',
     });
   });
 

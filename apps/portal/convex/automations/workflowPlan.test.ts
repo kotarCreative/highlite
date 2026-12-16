@@ -80,6 +80,8 @@ describe('generic workflow plan', () => {
     expect(source).toContain('tools.agent.judge');
     expect(source).toContain('tools.step["s3"]');
     expect(source).toContain('text.trim().length === 0');
+    expect(source).toContain('stepId:');
+    expect(source).toContain('reason:');
     for (const forbidden of [
       'fetch(',
       'import ',
@@ -122,6 +124,96 @@ describe('generic workflow plan', () => {
       write: null,
     });
     expect(invalid.ok).toBe(false);
+  });
+
+  it('supports result_field and session_frame sources for screenshot attachment steps', () => {
+    const plan = {
+      version: 1 as const,
+      start: 'save',
+      steps: [
+        {
+          id: 'save',
+          type: 'mcp' as const,
+          connectionId: 'linear',
+          toolName: 'save_issue',
+          mode: 'write' as const,
+          arguments: [{ name: 'title', source: { kind: 'literal' as const, value: 'Bug' } }],
+          next: 'attach',
+        },
+        {
+          id: 'attach',
+          type: 'mcp' as const,
+          connectionId: 'linear',
+          toolName: 'create_attachment',
+          mode: 'write' as const,
+          arguments: [
+            {
+              name: 'issue',
+              source: { kind: 'result_field' as const, stepId: 'save', field: 'id' },
+            },
+            {
+              name: 'base64Content',
+              source: { kind: 'session_frame' as const, index: 1, part: 'base64' as const },
+            },
+            {
+              name: 'sha256',
+              source: { kind: 'session_frame' as const, index: 1, part: 'sha256' as const },
+            },
+            {
+              name: 'filename',
+              source: { kind: 'session_frame' as const, index: 1, part: 'filename' as const },
+            },
+            { name: 'contentType', source: { kind: 'literal' as const, value: 'image/png' } },
+          ],
+          next: 'done',
+        },
+        { id: 'done', type: 'stop' as const, outcome: 'completed' as const, reason: 'Done.' },
+      ],
+    };
+    const validated = validateWorkflowPlan(plan);
+    expect(validated.ok).toBe(true);
+    const source = compileWorkflowPlanSource(validated.ok ? validated.value : plan);
+    expect(source).toContain('resultField("save", "id")');
+    expect(source).toContain('__highlite_frame_v1__:1:base64');
+    expect(source).toContain('__highlite_frame_v1__:1:sha256');
+    expect(source).toContain('frame-01.png');
+
+    expect(
+      validateWorkflowPlan({
+        ...plan,
+        steps: plan.steps.map((step) =>
+          step.id === 'attach'
+            ? {
+                ...step,
+                arguments: [
+                  {
+                    name: 'issue',
+                    source: { kind: 'result_field', stepId: 'save', field: '../id' },
+                  },
+                ],
+              }
+            : step,
+        ),
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateWorkflowPlan({
+        ...plan,
+        steps: plan.steps.map((step) =>
+          step.id === 'attach'
+            ? {
+                ...step,
+                arguments: [
+                  {
+                    name: 'base64Content',
+                    source: { kind: 'session_frame', index: 25, part: 'base64' },
+                  },
+                ],
+              }
+            : step,
+        ),
+      }).ok,
+    ).toBe(false);
   });
 
   it('rejects malformed, backward, duplicate, or extra plans', () => {

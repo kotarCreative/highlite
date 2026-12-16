@@ -402,7 +402,7 @@ fn finish_response(
 mod tests {
     use super::*;
     use crate::archive::ArchiveLimits;
-    use crate::config::AsrConfig;
+    use crate::config::{AsrConfig, DEFAULT_EPHEMERAL_MAX_REQUEST_BYTES};
     use axum::http::{HeaderMap, Request};
     use http_body_util::BodyExt;
     use std::io::Cursor;
@@ -419,7 +419,7 @@ mod tests {
             bind: "127.0.0.1:8790".parse::<SocketAddr>().unwrap(),
             max_concurrency: 2,
             timeout: Duration::from_secs(5),
-            max_request_bytes: 12 * 1024 * 1024,
+            max_request_bytes: DEFAULT_EPHEMERAL_MAX_REQUEST_BYTES,
             portal_origin: None,
             work_dir: root.to_path_buf(),
             asr: AsrConfig::fixture(),

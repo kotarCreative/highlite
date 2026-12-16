@@ -1,4 +1,4 @@
-import { CircleCheck, TriangleAlert } from 'lucide-react';
+import { TriangleAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -29,12 +29,12 @@ type SnippetResult =
   | { status: 'ready'; snippet: string };
 
 /**
- * Renders the versioned script tag for one registered origin.
+ * Renders the versioned script tag for one registered site.
  *
  * The shared helper is the single source of truth for snippet shape. The exact
  * raw-source upload endpoint is derived from the portal's public Convex site
  * URL, and the token is the site-scoped capability the admin list already
- * derived for this origin. There is nothing to edit: the snippet is ready to
+ * derived for this site. There is nothing to edit: the snippet is ready to
  * paste, and a missing endpoint or signing configuration hides the copy action
  * with a short status instead of showing a placeholder.
  */
@@ -104,8 +104,8 @@ export function EmbedSnippet({
         <TriangleAlert aria-hidden="true" />
         <AlertTitle>Upload endpoint unavailable</AlertTitle>
         <AlertDescription>
-          This portal does not have its public Convex site URL yet, so a ready-to-paste snippet
-          isn’t available.
+          This portal does not have its public Convex site URL yet, so its install snippet isn’t
+          available.
         </AlertDescription>
       </Alert>
     );
@@ -130,7 +130,7 @@ export function EmbedSnippet({
         <TriangleAlert aria-hidden="true" />
         <AlertTitle>Snippet unavailable</AlertTitle>
         <AlertDescription>
-          A ready-to-paste snippet couldn’t be built for this site. Reload the portal and try again.
+          The install snippet couldn’t be built for this site. Reload the portal and try again.
         </AlertDescription>
       </Alert>
     );
@@ -160,20 +160,6 @@ export function EmbedSnippet({
       <pre className="overflow-x-auto rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs leading-5 text-foreground">
         <code className="font-mono break-all whitespace-pre-wrap">{result.snippet}</code>
       </pre>
-      <Alert variant="success">
-        <CircleCheck aria-hidden="true" />
-        <AlertTitle>Ready to paste</AlertTitle>
-        <AlertDescription>
-          <p>
-            This snippet already carries this site’s upload capability, limited to{' '}
-            <code className="font-mono">{publicKey}</code> on this exact origin. Copy it as-is.
-          </p>
-          <p>
-            The embed records raw source and uploads it to this Convex deployment when the visitor
-            chooses Stop &amp; upload.
-          </p>
-        </AlertDescription>
-      </Alert>
     </div>
   );
 }

@@ -82,8 +82,8 @@ function parseBareOrigin(input: string, strict: boolean): OriginResult {
   if (url.username !== '' || url.password !== '') {
     return originFailure('The website origin must not include credentials.');
   }
-  if (strict && url.hostname.includes('*')) {
-    return originFailure('Wildcard origins are not supported.');
+  if (url.hostname.includes('*')) {
+    return originFailure('Use a concrete website origin.');
   }
   if (url.pathname !== '/' || url.search !== '' || url.hash !== '') {
     return originFailure(
@@ -107,12 +107,11 @@ function parseBareOrigin(input: string, strict: boolean): OriginResult {
 }
 
 /**
- * Normalize a registered embed origin or a portal origin.
+ * Normalize a concrete embed host or portal origin.
  *
  * Exact origins only: HTTPS anywhere, plain HTTP only for loopback
  * development, and no paths, queries, fragments, credentials, wildcards, or
- * surrounding whitespace. The returned value is the canonical `URL.origin`
- * that gets stored and later compared exactly by the public bootstrap.
+ * surrounding whitespace. The returned value is the canonical `URL.origin`.
  */
 export function normalizeEmbedOrigin(input: string): OriginResult {
   if (input.length === 0 || input.length > EMBED_ORIGIN_MAX_LENGTH) {
@@ -123,6 +122,65 @@ export function normalizeEmbedOrigin(input: string): OriginResult {
   }
 
   return parseBareOrigin(input, true);
+}
+
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isWildcardDomain(hostname: string): boolean {
+  return (
+    hostname.length <= 253 &&
+    hostname.includes('.') &&
+    !isLoopbackHostname(hostname) &&
+    !/\.\d+$/.test(hostname) &&
+    hostname.split('.').every((label) => DNS_LABEL.test(label))
+  );
+}
+
+/** Normalize a stored site rule: an exact origin or one leftmost HTTPS DNS label. */
+export function normalizeSiteOriginPattern(input: string): OriginResult {
+  if (!input.includes('*')) {
+    return normalizeEmbedOrigin(input);
+  }
+
+  // Substitute only the leading wildcard before URL parsing. Require a bare
+  // authority up front so parsing cannot normalize away paths or credentials.
+  const authority = /^https:\/\/\*\.([^*\s/@\\?#]+)\/?$/i.exec(input)?.[1];
+  if (input.length <= EMBED_ORIGIN_MAX_LENGTH && input === input.trim() && authority) {
+    const concrete = normalizeEmbedOrigin(`https://x.${authority}`);
+    if (concrete.ok) {
+      const { hostname, host } = new URL(concrete.value);
+      if (
+        hostname.startsWith('x.') &&
+        hostname.length <= 253 &&
+        isWildcardDomain(hostname.slice(2))
+      ) {
+        return { ok: true, value: `https://*.${host.slice(2)}` };
+      }
+    }
+  }
+  return originFailure(
+    'Use a wildcard only for direct HTTPS subdomains, such as https://*.example.com.',
+  );
+}
+
+/** The at most two stored rules that can match a concrete allowed request origin. */
+export function matchingSiteOrigins(input: string): string[] {
+  const origin = normalizeEmbedOrigin(input);
+  if (!origin.ok) {
+    return [];
+  }
+  const { protocol, hostname, host } = new URL(origin.value);
+  const dot = hostname.indexOf('.');
+  if (
+    protocol === 'https:' &&
+    dot > 0 &&
+    hostname.length <= 253 &&
+    DNS_LABEL.test(hostname.slice(0, dot)) &&
+    isWildcardDomain(hostname.slice(dot + 1))
+  ) {
+    return [origin.value, `https://*.${host.slice(dot + 1)}`];
+  }
+  return [origin.value];
 }
 
 /**

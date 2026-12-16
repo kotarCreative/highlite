@@ -32,6 +32,7 @@ pub fn router(store: ArtifactStore, artifact_token: String) -> Router {
     };
     Router::new()
         .route("/recordings/{id}", get(get_recording))
+        .route("/recordings/{id}/context", get(get_context))
         .route("/recordings/{id}/frames/{index}", get(get_frame))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(state.clone(), authorize))
@@ -77,6 +78,29 @@ async fn get_recording(State(state): State<AppState>, Path(id): Path<String>) ->
         .flatten();
     match recording {
         Some(recording) => match serde_json::to_vec(&recording) {
+            Ok(body) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, body.len())
+                .body(Body::from(body))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+        None => not_found().await,
+    }
+}
+
+async fn get_context(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    if !is_capture_session_id(&id) {
+        return not_found().await;
+    }
+    let store = state.store.clone();
+    let context = tokio::task::spawn_blocking(move || store.load_public_context(&id, now_ms()))
+        .await
+        .ok()
+        .flatten();
+    match context {
+        Some(context) => match serde_json::to_vec(&context) {
             Ok(body) => Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "application/json")
@@ -140,7 +164,10 @@ async fn no_store(request: Request<Body>, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::artifacts::{RECORDING_FILE, RecordingFile, StoredFrame};
+    use crate::artifacts::{CONTEXT_FILE, RECORDING_FILE, RecordingFile, StoredFrame};
+    use crate::session_context::{
+        SESSION_CONTEXT_SCHEMA_VERSION, SessionContext, SessionContextPage,
+    };
     use axum::http::Request;
     use http_body_util::BodyExt;
     use std::fs;
@@ -175,6 +202,33 @@ mod tests {
         fs::write(
             directory.join(RECORDING_FILE),
             serde_json::to_vec(&recording).unwrap(),
+        )
+        .unwrap();
+        let context = SessionContext {
+            schema_version: SESSION_CONTEXT_SCHEMA_VERSION,
+            duration_ms: 5_000,
+            page: SessionContextPage {
+                initial_url: "https://app.example.test/".to_owned(),
+                title: "Example".to_owned(),
+            },
+            viewport: None,
+            environment: Vec::new(),
+            context: Vec::new(),
+            notes: Vec::new(),
+            limitations: Vec::new(),
+            actions: Vec::new(),
+            narration: Vec::new(),
+            annotations: Vec::new(),
+            frames: vec![crate::artifacts::PublicFrame {
+                index: 1,
+                timestamp_ms: 1000,
+                caption: "marked".to_owned(),
+                transcript: "Look here".to_owned(),
+            }],
+        };
+        fs::write(
+            directory.join(CONTEXT_FILE),
+            serde_json::to_vec(&context).unwrap(),
         )
         .unwrap();
         (root, store)
@@ -254,6 +308,27 @@ mod tests {
                 "transcriptAvailable": true
             })
         );
+    }
+
+    #[tokio::test]
+    async fn returns_bounded_session_context_without_cors() {
+        let (_root, store) = setup();
+        let app = router(store, TOKEN.to_owned());
+        let (status, headers, body) = request(
+            &app,
+            &format!("/recordings/{SESSION}/context"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["schemaVersion"], 1);
+        assert_eq!(value["page"]["title"], "Example");
+        assert_eq!(value["frames"][0]["index"], 1);
     }
 
     #[tokio::test]

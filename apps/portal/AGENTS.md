@@ -42,8 +42,8 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
 - **Snippet contract.** The portal issues the install snippet for every registered site. The
   snippet uses the canonical `data-highlite-upload-endpoint` value, exactly
   `<convex.site>/api/capture-upload`, and `data-highlite-upload-token`, the site-scoped
-  capability the admin list derives for that public key, exact origin, and organization. The
-  capability is automatic: owners/admins copy the snippet as-is, with no per-site,
+  capability the admin list derives for that public key, registered origin rule, and
+  organization. The capability is automatic: owners/admins copy the snippet as-is, with no per-site,
   per-origin, or per-organization token for them to create or paste. The only deployment
   setup is one server-only signing key; the public key alone is never an upload credential.
   Do not add a site-upload credential UI or manual token field. Provider credentials are the
@@ -101,12 +101,12 @@ semantics, seams, and launch risks; it does not define a portal embed compile mo
 
 The optional workspace-pinned [capture processor](./README.md#processing-portal-recordings)
 polls a server-only job list and compiles queued sources outside the portal and Convex. It serves only
-expiring selected frames and associated narration through a distinct reader in Sessions.
-Revalidate current organization membership, matching processor pin, and the live processed row
-on every detail and frame read. Keep processor/work and artifact/read credentials separate.
-Never add these credentials to the embed, keep derived bytes in Convex or the Worker, expose
-them via public links, or connect them to the legacy relay. Any further expansion needs an
-explicit scope change.
+expiring selected frames, bounded sanitized session context, and associated narration through a
+distinct reader in Sessions. Revalidate current organization membership, matching processor pin,
+and the live processed row on every detail, context, and frame read. Keep processor/work and
+artifact/read credentials separate. Never add these credentials to the embed, keep derived
+bytes in Convex or the Worker, expose them via public links, or connect them to the legacy relay.
+Any further expansion needs an explicit scope change.
 
 ### Current portal embed upload
 
@@ -120,7 +120,7 @@ browser compiler remains for standalone verification and fixture tooling.
   `<convex.site>` origin plus `/api/capture-upload`, with no trailing slash, query, fragment,
   wildcard, or alternate path; plain HTTP is allowed only for a loopback Convex site used in
   local tests. The token is the `s1_<publicKey>_<mac>` capability derived from the site's
-  opaque public key, its exact registered origin, its Better Auth organization, and the
+  opaque public key, its canonical registered origin rule, its Better Auth organization, and the
   server-only `HIGHLITE_CAPTURE_SIGNING_SECRET`. It is a capability for this site's upload
   route only, not a deployment-wide token, Better Auth session, relay token, read token, or
   processor token.
@@ -146,9 +146,9 @@ browser compiler remains for standalone verification and fixture tooling.
   compile, a relay, another endpoint, or a hidden queue. A manual retry may reuse the same
   stable UUID; it must not create an unbounded retry loop.
 - **Backend contract (current target).** `POST /api/capture-upload` and its `OPTIONS`
-  preflight accept `Content-Type: application/zip`, require the exact registered Origin and
-  the site-scoped capability, and bound the request to 12 MiB. The server resolves the active
-  embed by capability public key plus exact Origin before reading bytes, derives the
+  preflight accept `Content-Type: application/zip`, require a concrete Origin matching the
+  registered site rule plus the site-scoped capability, and bound the request to 50 MiB. The server resolves the active
+  embed by capability public key plus matching concrete Origin before reading bytes, derives the
   organization from the site's workspace, and verifies the HMAC; a deleted site, a stale
   capability, or a capability for another origin/tenant fails closed. The browser sends a
   stable UUID for the source and reuses it on retry; the POST is idempotent on that UUID, so a
@@ -172,7 +172,7 @@ browser compiler remains for standalone verification and fixture tooling.
   so a stale capability can never bypass site revocation.
 - **Privacy and tenancy.** The upload is not a member login: anyone who can read a site's
   public page can reuse that site's capability outside the browser, so treat it as a scoped,
-  revocable capability with exact-origin checks, upload rate/caps, and a budget. A capability
+  revocable capability with concrete-origin checks against its registered rule, upload rate/caps, and a budget. A capability
   is bound to one site and organization; a removed site or deleted organization revokes it
   immediately. Queued sources belong to the workspace that registered the site, and
   `listQueued` returns only the authenticated caller's own current tenant. Never infer
@@ -186,7 +186,7 @@ browser compiler remains for standalone verification and fixture tooling.
   live slots (reserved + queued) per organization: the serializable reservation revalidates
   the site and checks the live count, expiry is indexed and applied on read, and an hourly cron
   reaps expired rows with their private files. Both bounds are per organization, not per
-  deployment. The 12 MiB per-request bound is part of the contract, not a substitute for rate
+  deployment. The 50 MiB per-request bound is part of the contract, not a substitute for rate
   limiting or total-storage caps.
 - **Upload is not processing.** There is no browser compiler, local save, relay Send, or
   full bundle output. A queued raw source is not a processed session and must never be
@@ -250,18 +250,20 @@ unchanged.
   failure; an organization mismatch or absent membership returns no data without calling the
   relay. A deployment with none of the three relay settings is a deliberate "no compiled
   sessions" state: the gateway answers `503 { error: "not_configured" }` only after the live
-  session and current membership have been validated, and the Sessions page then omits the
-  compiled list and shows the queued-recordings section with its empty/setup copy. An
+  session and current membership have been validated, and the Sessions page then omits
+  compiled entries from the unified list and shows the processed/queued rows with empty/setup
+  copy. An
   incomplete or malformed relay configuration (some but not all values, or an unsafe value)
   stays the generic `unavailable` 503 with no auth I/O, so a real misconfiguration is never
   presented as "not set up". A configured relay that fails stays `unavailable` too.
 - **Gateway uploads and comments stay out.** The legacy Sessions gateway still accepts no
   capture, ZIP, comment file, or attachment, and stores no comments or session content. The
   current portal embed upload is a Convex HTTP route (`/api/capture-upload`), not a gateway
-  route, and it never feeds this view. The separate authenticated Convex read path and queued
-  panel are deployed (see the [production record](../../deploy/production/README.md)). Queued
-  raw sources for `HIGHLITE_CAPTURE_ORG_ID` are shown to current members and labelled `queued`, never as
-  processed, compiled, or relay sessions. Isolated Convex HTTP/storage checks passed against
+  route, and it never feeds this view. The separate authenticated Convex read path and unified
+  sessions list are deployed (see the [production record](../../deploy/production/README.md)).
+  Processed, queued, and compiled rows share one newest-first list with icon-only state markers
+  and accessible labels; queued raw sources for `HIGHLITE_CAPTURE_ORG_ID` are shown to current
+  members as `queued`, never as processed, compiled, or relay sessions. Isolated Convex HTTP/storage checks passed against
   real loopback Convex, and the synthetic Chromium smoke passed against a simulated capture
   stream and a mock upload edge; neither proves a hosted end-to-end deployment.
 - **Local only.** Test the view with a loopback test relay and placeholder configuration.
@@ -366,12 +368,25 @@ connection for execution.
 Owners and admins manage a bounded set of **named** automations per workspace. Each one has its own
 guided editor, saved draft revision, active revision, status, and run history; the list is a real
 tenant-scoped index, not a client-side view over a singleton. Owners and admins enter a name and
-prompt, choose an authoring model, select MCP connections, and generate a provider-agnostic
-workflow. The authoring model sees the prompt and eligible MCP tool metadata; when previewing a
-patch it also sees the saved plan and change request. It never sees a recording or invokes a tool.
-Saving a draft stays side-effect-free and never enables it. Enabling publishes an exact, approved
-revision with tested, same-workspace connections. Connection changes
-invalidate the active grants. Never activate or replay legacy graph or automation drafts.
+prompt, choose an assigned site (or all sites), choose an authoring model, select MCP connections,
+and generate a provider-agnostic workflow. The authoring model sees the prompt and eligible MCP
+tool metadata; when previewing a patch it also sees the saved plan and change request. It never
+sees a recording or invokes a tool. Saving a draft stays side-effect-free and never enables it.
+Enabling publishes an exact, approved revision with tested, same-workspace connections and its
+site target snapshot. Connection or site changes invalidate the active grants. Never activate or
+replay legacy graph or automation drafts.
+
+- **Site targeting.** A site target is the server-resolved `embeds._id` for an embed in the same
+  workspace, never an origin, public key, metadata, or capability. An absent target is the
+  legacy/All sites mode and keeps matching every capture in the workspace. A targeted capture
+  upload persists its server-resolved `embedId` through reserve/finalize; a targeted activation
+  dispatches only when the capture's `embedId` equals the activation snapshot and that embed still
+  exists in the same workspace. Captures without an `embedId` never match a targeted automation.
+  Draft target changes bump the revision and leave the current active revision on its old target
+  until a fresh approval and explicit enable; approval tokens bind the target and invalidate on
+  target change. A deleted site fails closed: it cannot be enabled, ready/preview state goes
+  false/omitted, and queued/running runs and broker calls stop. `embeds.siteOptions` is
+  admin/owner-only and returns only id/name/origin with no token or public key.
 
 - The workspace list and each detail read are admin-only and tenant-checked through
   `convex/lib/tenant.ts`. A detail request verifies the named automation belongs to the caller's
@@ -387,17 +402,20 @@ invalidate the active grants. Never activate or replay legacy graph or automatio
   left and one form card for the current step at the right; narrow screens stack. Enabling requires
   an explicit checkbox approval of the exact saved preview; creating an inactive draft stays
   available and never enables implicitly. An approval token binds the workspace, automation id,
-  saved revision, plan digest, and every model/MCP connection pin.
+  saved revision, site target, plan digest, and every model/MCP connection pin.
 - Enabling is capped at **5 enabled automations** per workspace. One processed capture fans out to
   at most **5** enabled automations, deduplicated by the `(captureId, automationId)` index, and the
   existing **20 runs/hour** workspace-wide cap applies across all automations. Exhausted capacity
   skips remaining dispatch rather than exceeding the limit or retrying implicitly.
 - A generated plan is a bounded, versioned graph. It may contain many ordered, reachable MCP
   steps, conditions, judgments, and writes, with these step types: an empty-input guard, read MCP
-  calls, optional explicit tool-free model judgments, deterministic conditions with separate
-  branches, approved write MCP calls (catalog `automatic` pins or workspace-preset writes,
-  including destructive tools under Full access), and stops. Arguments are typed sources:
-  recording text, literal, read result text, or judgment reason.
+  calls, optional explicit model judgments, deterministic conditions with separate branches,
+  approved write MCP calls (catalog `automatic` pins or workspace-preset writes, including
+  destructive tools under Full access), and stops. Arguments are typed sources: recording text,
+  literal, read result text, judgment reason, a top-level scalar field from an earlier MCP JSON
+  result, or a selected-frame attachment part (`base64`, `sha256`, `filename`). Selected-frame
+  base64/sha256 tokens compile to opaque argument markers and are resolved only by the Convex
+  broker from the private artifact reader; the sandbox never sees the bytes.
 - Graph size and run budgets are separate. Validate reachable plans up to 64 steps, but enforce a
   shared per-run budget of 20 MCP/judgment broker calls, 8 judgments, and 10 write steps, plus a
   serialized-plan byte budget. Reject an oversized plan with a clear error; never silently drop
@@ -426,8 +444,12 @@ invalidate the active grants. Never activate or replay legacy graph or automatio
 - The written plan, not a model turn, decides tools, arguments, branches, and writes. A generated
   plan is rendered as the exact flowchart and compiled by the canonical `convex/automations/workflowPlan.ts`
   into a confined `@opencode/codemode` script. The request never supplies runner source. An
-  optional judge step has no tools and returns a bounded typed decision; it cannot rewrite the
-  plan.
+  optional judge step has no MCP tools in the sandbox and returns a bounded typed
+  decision/reason (including bounded multiline Markdown when authored); it cannot rewrite the
+  plan. Through the Convex broker only, a judge may call the fixed read-only `session_context`
+  and `session_frame` tools to pull bounded sanitized recorded interactions, narration, page
+  context, frame metadata, and selected screenshots on demand. The isolated sandbox never
+  receives artifact credentials, raw media, or arbitrary session-context RPC.
 - Only the authenticated **processed** outcome may schedule a workflow, once per capture and enabled
   automation, for uploads after activation that carry the current embed disclosure marker. The
   marker is not authorization. The `(captureId, automationId)` index prevents duplicate dispatch.
@@ -437,11 +459,19 @@ invalidate the active grants. Never activate or replay legacy graph or automatio
   and a live Better Auth organization. This background action uses workspace activation as its
   authority, not a stored user session. Activation and pausing use live Better Auth admin
   membership through `convex/lib/tenant.ts`.
-- Only bounded captions and narration cross from the private artifact reader to the configured
-  AI provider, with updated disclosure before recording. No media, labels, raw ZIP, or frame IDs
-  reach AI. Selected MCP tools can receive relevant details; disclose this before recording.
-  Never store or log evidence, model conversation, or tool arguments/results. Store only run
-  metadata and temporary authorization state, expiring with the recording.
+- Bounded captions and narration cross automatically from the private artifact reader to the
+  configured AI provider for a judge. On demand through the broker's fixed read-only context
+  tools, a judge may also receive bounded sanitized recorded browser actions/context, narration,
+  annotations, selected-frame metadata, and selected screenshot PNGs. Audio/video, the raw ZIP,
+  host labels, and full/unselected bundles never cross. The current marker version 4 disclosure
+  covers this; plans with a judge require version 4 before dispatch. Selected MCP tools can
+  receive relevant details; disclose this before recording. Each run may store a bounded,
+  normalized trace of MCP result text and judge decision/reason on the run row for the
+  authenticated admin detail view, expiring with the recording. Strip credential echoes and
+  unsupported control characters, bound each entry and count, and never log or copy trace
+  content into another store. Do not store tool arguments, judge prompts/context, raw provider
+  request/response bodies, or temporary authorization state beyond the run's existing
+  encrypted/cleared fields.
 - Run the plan in a fresh Dynamic Worker with `globalOutbound: null`. Its only binding is a
   per-run broker interface. Keep every key and database binding outside the child. Convex checks
   each request under live tenant, capture, activation, connection, plan step, argument shape, and
@@ -457,9 +487,11 @@ invalidate the active grants. Never activate or replay legacy graph or automatio
   and every model/MCP connection scope, credential, and update pin. Enabling requires that token
   and revalidates it; a changed revision, plan, connection, or credential requires a fresh
   preview. The token is never stored in Convex.
-- **Disclosure is mode-specific.** A plan with any write step requires the existing marker
-  version 3. A read/judgment-only plan requires marker version 2. Version 2 must never authorize a
-  write.
+- **Disclosure is mode-specific.** Any plan with a judge requires marker version 4 because a
+  judge may pull recorded interaction context and selected screenshots. A deterministic plan
+  with any write step requires marker version 3. A deterministic read-only plan requires marker
+  version 2. Version 2 must never authorize a write, and version 3 must never authorize judge
+  session context.
 
 ## Stack and tooling
 
@@ -576,16 +608,18 @@ of them runs `deploy:dry-run` or `cf-typegen`. Never print `.env.local`, secret 
   payloads, ZIP blobs, compiled evidence, or media in the portal. The relay serves no HTML UI.
 - The current raw-source upload belongs to the Convex HTTP router (`convex/http.ts`) plus a
   narrow browser adapter and the **Stop & upload** action; it is not a Worker route, a
-  Sessions-gateway route, or relay delivery. Keep the 12 MiB bound, UUID idempotency, exact
+  Sessions-gateway route, or relay delivery. Keep the 50 MiB bound, UUID idempotency, exact
   Origin/token checks, private storage, and processor-only source read in the Convex boundary.
   Do not add a second auth system, a public storage URL, or a browser compiler to this path.
 - The Sessions feature (`src/features/sessions/`), its shared same-origin read gateway
   (`src/features/read-gateway/server/`), and the queued/processed recording views
-  (`src/features/recordings/`) own list, detail, frame display, and bundle download for the
-  **legacy/separate** relay sessions and the portal queue. Keep relay and processor HTTP
-  details, token handling, no-store headers, and response mapping in those adapters, not in
-  components. Do not add write actions, uploads, v1 reads, or a second session data store; do
-  not connect the relay gateway to the portal embed upload.
+  (`src/features/recordings/`) own the unified list, detail, frame display, and bundle download
+  for the **legacy/separate** relay sessions, processed recordings, and the portal queue. Rows
+  share one newest-first list with icon-only state indicators and accessible labels; each read
+  keeps its own loading/error/retry adapter. Keep relay and processor HTTP details, token
+  handling, no-store headers, and response mapping in those adapters, not in components. Do
+  not add write actions, uploads, v1 reads, or a second session data store; do not connect the
+  relay gateway to the portal embed upload.
 
 ## Module seams
 
@@ -704,11 +738,14 @@ an authorization source.
 - An embed belongs to a workspace through `embeds.workspaceId`. Load the tenant's workspace
   by `workspaces.by_org`, then verify the embed's `workspaceId`. Do not fetch an embed by
   `_id` alone.
-- Embed origins are exact origins, normalized by
-  `convex/captures/embedPolicy.ts#normalizeEmbedOrigin` and adapted for the backend by
-  `convex/lib/validation.ts#normalizeWebsiteOrigin`: HTTPS anywhere, plain HTTP only for
-  loopback development, and no paths, queries, fragments, credentials, or wildcards.
-  Compare exact strings; do not invent subdomain matching.
+- Registered site origins are exact origins or HTTPS direct one-label wildcards such as
+  `https://*.example.com`, normalized by `convex/captures/embedPolicy.ts#normalizeSiteOriginPattern`
+  and adapted for the backend by `convex/lib/validation.ts#normalizeWebsiteOrigin`. Plain HTTP is
+  only for loopback exact origins. No paths, queries, fragments, credentials, nested wildcards,
+  or wildcard ports. `normalizeEmbedOrigin` remains exact-only for concrete hosts and portal URLs.
+  `matchingSiteOrigins` derives at most the exact origin and one wildcard candidate for indexed
+  lookup; a wildcard matches only one concrete label and not the root domain. Never echo a
+  wildcard in CORS or accept one from a request Origin.
 - `embeds.publicKey` is an opaque publishable identifier (`pk_...`), not an auth token. It
   may appear in a browser bundle; never use it to authorize writes or ingest.
 - `embeds.metadata` is public by construction, flat, string-only, bounded, and secret-free.
@@ -724,9 +761,10 @@ an authorization source.
 when absent) and returns `{ metadata }` or `null`; it must stay a fixed, minimal DTO. It
 never carries a relay endpoint, relay token, or any upload capability.
 
-- Derive and normalize the origin from the request; compare it exactly with the registered
-  origin. Do not accept an arbitrary body origin or add wildcard/subdomain matching.
-  `Origin` only scopes the public bootstrap; it never authenticates tenant access.
+- Derive and normalize the concrete origin from the request and match it against the
+  registered site rule through the indexed candidate lookup. Do not accept an arbitrary body
+  origin or treat a wildcard request origin as valid. `Origin` only scopes the public bootstrap;
+  it never authenticates tenant access.
 - Return `null` for unknown or mismatched valid input; reject malformed keys or origins
   with a small 4xx. Do not reveal whether another origin or workspace exists.
 - Never return `orgId`, `workspaceId`, name, origin, member data, Better Auth IDs, document
@@ -857,8 +895,8 @@ configuration and not `VITE_` values:
 
 Set them with the Convex CLI on the intended deployment and never print the values. The
 signing key is one deployment-wide secret, not a per-site, per-origin, or per-organization
-value. Each site's capability is derived from its opaque public key, exact registered origin,
-and trusted organization, so owners/admins only copy a snippet. A leaked capability is
+value. Each site's capability is derived from its opaque public key, canonical registered origin
+rule, and trusted organization, so owners/admins only copy a snippet. A leaked capability is
 limited to one site's upload route; removing the site or organization revokes it, and
 rotating the signing key revokes every issued capability. The processor token must be
 independent and must not be accepted by the browser upload route. These names do not add a
@@ -988,11 +1026,13 @@ or generated guidelines.
 - Add an organization-switch regression test: the previous `expectedOrgId` must not read
   or mutate the newly selected workspace, and the new organization must not reach the old
   one.
-- Test public lookup with unknown keys, malformed origins, exact-origin mismatch, and a
-  DTO assertion excluding tenant IDs, credentials, and internal fields. The route returns
-  `{ metadata }` or `null`, never a tenant object.
-- Test origin normalization: HTTPS, loopback HTTP, paths, queries, credentials, and
-  non-loopback HTTP rejection.
+- Test public lookup with unknown keys, malformed or wildcard request origins, exact-origin
+  mismatch, direct wildcard matches, root and nested-subdomain non-matches, and a DTO assertion
+  excluding tenant IDs, credentials, and internal fields. The route returns `{ metadata }` or
+  `null`, never a tenant object.
+- Test origin rule normalization: HTTPS, loopback HTTP, paths, queries, credentials,
+  non-loopback HTTP rejection, and HTTPS direct one-label wildcards and their invalid shapes.
+  Cover wildcard capability binding, upload preflight/POST matching, and concrete CORS echo.
 - **Current portal embed:** cover raw upload only. The pre-recording disclosure explains that
   **Stop & upload** ends capture and submits to the configured private Convex storage. Cover:
   no upload on capture start, permission denial, cancelled start, lifecycle cancellation, or
@@ -1001,11 +1041,11 @@ or generated guidelines.
   failure with the snippet copy hidden and no local save, compile, relay, or silent fallback;
   the exact Convex `.site` `/api/capture-upload` endpoint and site-scoped capability; distinct
   capabilities per key/origin/tenant; stale or foreign capability rejection; deleted-site
-  revocation; no browser compiler, no local ZIP, and no relay request; the 12 MiB boundary;
+  revocation; no browser compiler, no local ZIP, and no relay request; the 50 MiB boundary;
   stable-UUID idempotency; visible failure with manual retry and no automatic retry; `queued`
   never relabelled `processed`; processor-only source read with no browser CORS or `getUrl`;
   and queued visibility limited to the caller's own current organization. The backend route
-  and queued panel are deployed. Isolated Convex
+  and unified sessions list are deployed. Isolated Convex
   HTTP/storage checks passed against real loopback Convex. The synthetic Chromium smoke passed
   against a simulated capture stream and a mock upload edge. These are bounded checks, not a
   hosted end-to-end deployment or production
@@ -1021,12 +1061,21 @@ or generated guidelines.
   the absent-configuration state: `not_configured` only after membership validation, no auth
   I/O or relay call for an incomplete/malformed set, and a configured relay failure that stays
   `unavailable`. The client maps only an exact `503 { error: "not_configured" }` body to that
-  state, and the page omits the compiled section only for it.
+  state, and the unified list omits compiled entries only for it. Keep state indicators
+  icon-only with accessible names and tooltips; preserve one unified list and independent
+  per-source retries.
 - Cover the role matrix: a member cannot read site keys or manage sites, an admin can manage
   sites and invite members and admins, an owner can also invite and grant the owner role, a
   member cannot invite or promote, and no role is inferred from a client value, cached
   profile, or claim. Cover the invitation and role-update endpoints through the real Better
   Auth handler so the native admin/owner permissions are exercised, not a local hook.
+- Cover site-targeted automations: `siteOptions` is admin-only and returns no keys/tokens;
+  create/save reject cross-tenant or removed site ids and support explicit All sites clearing;
+  capture uploads persist the server-resolved `embedId` and reject cross-site retry/finalize
+  mismatches; dispatch/live checks match only the same live site id, ignore legacy captures for
+  targeted activations, keep All sites workspace-wide, fail closed on site deletion, bind
+  approval tokens to the target, and leave an active revision on its old target until a new
+  revision is explicitly approved and enabled.
 - Keep the real-WASM test opt-in as `embed:verify` (`scripts/verify-wasm.mjs`). It builds the
   WASM and checks golden parity for `fixtures/capture.json` (bundle and keyframes) and
   `fixtures/form-capture.json` (report), asserts that a sensitive form-fixture marker is

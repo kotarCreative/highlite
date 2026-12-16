@@ -12,7 +12,7 @@
 import { isValidPublicKey, normalizeEmbedOrigin } from './embedPolicy';
 
 /** Hard byte ceiling for one raw source ZIP, enforced while streaming. */
-export const CAPTURE_MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+export const CAPTURE_MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 /** Maximum live slots (reserved + queued) for one workspace. */
 export const CAPTURE_QUEUE_LIMIT = 20;

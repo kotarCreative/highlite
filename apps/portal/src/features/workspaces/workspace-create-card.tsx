@@ -172,8 +172,10 @@ function WorkspaceCreation({
           </p>
         ) : (
           <p id="workspace-website-help" className="text-xs leading-5 text-muted-foreground">
-            Origin only: <span className="font-mono">https://app.example.com</span>. We’ll register
-            it as your first site. Plain HTTP is only for localhost development.
+            Origin only: <span className="font-mono">https://app.example.com</span>, or an HTTPS
+            direct subdomain wildcard such as{' '}
+            <span className="font-mono">https://*.example.com</span>. We’ll register it as your
+            first site. Plain HTTP is only for localhost development.
           </p>
         )}
       </div>

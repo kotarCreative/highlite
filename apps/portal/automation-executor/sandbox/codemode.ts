@@ -30,12 +30,35 @@ type SandboxEnv = {
 };
 
 const RESERVED_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+const STEP_ID_PATTERN = /^[a-z][a-z0-9]{0,31}$/;
+const OUTCOME_REASON_MAX = 300;
 const TOOL_OUTPUT_SCHEMA = {
   type: 'object',
   properties: { text: { type: 'string' } },
   required: ['text'],
   additionalProperties: false,
 } as const;
+
+type FailureOperation = 'tool' | 'judge';
+
+function boundedStepId(value: unknown): string | undefined {
+  return typeof value === 'string' && STEP_ID_PATTERN.test(value) ? value : undefined;
+}
+
+function stepIdFromToolName(name: string): string | undefined {
+  return name.startsWith('step.') ? boundedStepId(name.slice('step.'.length)) : undefined;
+}
+
+function boundedReason(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > OUTCOME_REASON_MAX) return undefined;
+  for (const character of trimmed) {
+    const code = character.codePointAt(0)!;
+    if (code <= 0x1f || code === 0x7f) return undefined;
+  }
+  return trimmed;
+}
 
 function assertToolDescriptor(value: CodeModeToolDescriptor): void {
   if (
@@ -55,7 +78,7 @@ function buildTools(
     name: string,
     args: Record<string, unknown>,
   ) => Promise<{ ok: boolean; text?: string; uncertain?: boolean }>,
-  markFailure: (uncertain: boolean) => void,
+  markFailure: (uncertain: boolean, operation: FailureOperation, stepId?: string) => void,
   judge: (args: { step: string; text: string; context: string }) => Promise<JudgeResult>,
 ): Record<string, unknown> {
   const root: Record<string, unknown> = {};
@@ -81,12 +104,13 @@ function buildTools(
             typeof value.text !== 'string' ||
             typeof value.context !== 'string'
           ) {
-            markFailure(false);
+            markFailure(false, 'judge', boundedStepId(value?.step));
             return Effect.fail(toolError('tool_failed'));
           }
           const judgeStep = value.step;
           const judgeText = value.text;
           const judgeContext = value.context;
+          const judgeStepId = boundedStepId(judgeStep);
           return Effect.tryPromise({
             try: async () => {
               const result = await judge({
@@ -96,7 +120,7 @@ function buildTools(
               });
               if (!result.ok) {
                 reported = true;
-                markFailure(false);
+                markFailure(false, 'judge', judgeStepId);
                 throw toolError('tool_failed');
               }
               return {
@@ -107,7 +131,7 @@ function buildTools(
               };
             },
             catch: () => {
-              if (!reported) markFailure(true);
+              if (!reported) markFailure(true, 'judge', judgeStepId);
               return toolError('tool_failed');
             },
           });
@@ -135,6 +159,7 @@ function buildTools(
     const leaf = segments.at(-1)!;
     if (node[leaf] !== undefined) throw new Error('duplicate tool');
 
+    const stepId = stepIdFromToolName(descriptor.name);
     node[leaf] = Tool.make({
       description: descriptor.description,
       input: descriptor.inputSchema as unknown as Tool.JsonSchema,
@@ -146,7 +171,7 @@ function buildTools(
             const result = await call(descriptor.name, args as Record<string, unknown>);
             if (!result.ok) {
               reported = true;
-              markFailure(result.uncertain === true);
+              markFailure(result.uncertain === true, 'tool', stepId);
               throw toolError('tool_failed');
             }
             return { text: result.text ?? '' };
@@ -154,7 +179,7 @@ function buildTools(
           catch: () => {
             // A thrown broker/transport failure is conservative; a clean
             // `{ ok: false, uncertain: false }` was already recorded above.
-            if (!reported) markFailure(true);
+            if (!reported) markFailure(true, 'tool', stepId);
             return toolError('tool_failed');
           },
         });
@@ -169,14 +194,18 @@ export class ScriptRunner extends WorkerEntrypoint<SandboxEnv> {
   async run(input: CodeModeSandboxInput): Promise<CodeModeSandboxOutcome> {
     let toolFailed = false;
     let uncertain = false;
+    let failureOperation: FailureOperation | undefined;
+    let failureStepId: string | undefined;
     let tools: Record<string, unknown>;
     try {
       tools = buildTools(
         input.tools,
         (name, args) => this.env.BROKER.tool(name, args),
-        (isUncertain) => {
+        (isUncertain, operation, stepId) => {
           toolFailed = true;
           if (isUncertain) uncertain = true;
+          failureOperation ??= operation;
+          failureStepId ??= boundedStepId(stepId);
         },
         (args) => this.env.BROKER.judge(args),
       );
@@ -203,34 +232,42 @@ export class ScriptRunner extends WorkerEntrypoint<SandboxEnv> {
       if (outcome.ok) {
         // A caught tool failure still means this deterministic run did not get
         // the data it expected. Never report success.
-        if (toolFailed) return { ok: false, kind: 'tool', uncertain, toolCalls };
+        if (toolFailed) {
+          return {
+            ok: false,
+            kind: 'tool',
+            uncertain,
+            toolCalls,
+            ...(failureOperation === undefined ? {} : { operation: failureOperation }),
+            ...(failureStepId === undefined ? {} : { stepId: failureStepId }),
+          };
+        }
         // A warning means cleanup or a background call did not finish cleanly.
         // Never report success for it.
         if ((outcome.warnings?.length ?? 0) > 0 || outcome.truncated === true) {
           return { ok: false, kind: 'limit', uncertain: false, toolCalls };
         }
-        const status =
-          outcome.value &&
-          typeof outcome.value === 'object' &&
-          !Array.isArray(outcome.value) &&
-          typeof (outcome.value as Record<string, unknown>).status === 'string'
-            ? ((outcome.value as Record<string, unknown>).status as
-                | 'completed'
-                | 'skipped'
-                | 'failed'
-                | 'uncertain'
-                | 'stopped')
+        const value =
+          outcome.value && typeof outcome.value === 'object' && !Array.isArray(outcome.value)
+            ? (outcome.value as Record<string, unknown>)
             : undefined;
+        const status =
+          typeof value?.status === 'string' &&
+          (value.status === 'completed' ||
+            value.status === 'skipped' ||
+            value.status === 'failed' ||
+            value.status === 'uncertain' ||
+            value.status === 'stopped')
+            ? value.status
+            : undefined;
+        const reason = boundedReason(value?.reason);
+        const stepId = boundedStepId(value?.stepId);
         return {
           ok: true,
           toolCalls,
-          ...(status === 'completed' ||
-          status === 'skipped' ||
-          status === 'failed' ||
-          status === 'uncertain' ||
-          status === 'stopped'
-            ? { status }
-            : {}),
+          ...(status === undefined ? {} : { status }),
+          ...(reason === undefined ? {} : { reason }),
+          ...(stepId === undefined ? {} : { stepId }),
         };
       }
 
@@ -241,7 +278,14 @@ export class ScriptRunner extends WorkerEntrypoint<SandboxEnv> {
               outcome.error.kind === 'TimeoutExceeded'
             ? 'limit'
             : 'script';
-      return { ok: false, kind, uncertain, toolCalls };
+      return {
+        ok: false,
+        kind,
+        uncertain,
+        toolCalls,
+        ...(failureOperation === undefined ? {} : { operation: failureOperation }),
+        ...(failureStepId === undefined ? {} : { stepId: failureStepId }),
+      };
     } catch {
       return { ok: false, kind: 'host', uncertain: true, toolCalls: 0 };
     }

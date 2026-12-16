@@ -4,17 +4,17 @@ import {
   parseCaptureCapability,
   safeEqual,
 } from './capturePolicy';
-import { isValidPublicKey, normalizeEmbedOrigin } from './embedPolicy';
+import { isValidPublicKey, normalizeSiteOriginPattern } from './embedPolicy';
 
 /**
  * Derive and verify the browser-visible upload capability for one registered
  * site.
  *
  * The capability is never a deployment-wide ingest token. It is an HMAC-SHA256
- * over the site's opaque public key, its exact registered origin, and its
+ * over the site's opaque public key, its canonical registered origin rule, and its
  * Better Auth organization, using a separate server-only deployment key. That
- * makes it distinct per site/origin, lets the portal show a ready-to-paste
- * snippet without any per-site setup, and makes a removed site's old snippet
+ * makes it distinct per site/origin rule, lets the portal issue the snippet
+ * without any per-site setup, and makes a removed site's old snippet
  * fail immediately: the server resolves the site before it verifies anything,
  * and a removed row is no longer a site.
  *
@@ -49,7 +49,7 @@ export function isValidCaptureSigningSecret(value: string): boolean {
 }
 
 function canonicalOrigin(value: string): string | null {
-  const result = normalizeEmbedOrigin(value);
+  const result = normalizeSiteOriginPattern(value);
   return result.ok ? result.value : null;
 }
 
@@ -108,7 +108,7 @@ export async function createCaptureCapability(
 
 /**
  * Verify a capability against the server-resolved site. The caller must have
- * loaded the site row by public key and exact origin first; this function never
+ * matched the concrete origin to the site row first; this function never
  * chooses a site, origin, or organization from the token.
  */
 export async function verifyCaptureCapability(

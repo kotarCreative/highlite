@@ -1,9 +1,10 @@
 //! Durable, atomic artifact storage.
 //!
-//! A published recording directory contains only selected frame PNGs and one
-//! `processor.json`. The directory is assembled under a hidden temporary name,
-//! hardened, synced, then renamed into place. Readers only see complete
-//! directories, and an expired directory is never served.
+//! A published recording directory contains selected frame PNGs,
+//! `processor.json`, and bounded sanitized `context.json`. The directory is
+//! assembled under a hidden temporary name, hardened, synced, then renamed into
+//! place. Readers only see complete directories, and an expired directory is
+//! never served.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -17,9 +18,12 @@ use highlite_compiler::{BundleOptions, CompiledBundle, keyframe_caption, write_b
 use serde::{Deserialize, Serialize};
 
 use crate::ids::is_capture_session_id;
+use crate::session_context::{SessionContext, build_session_context};
 
 pub const RECORDING_FILE: &str = "processor.json";
+pub const CONTEXT_FILE: &str = "context.json";
 const MAX_RECORDING_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CONTEXT_BYTES: u64 = 2 * 1024 * 1024;
 /// The canonical compiler clamps selected keyframes to 24 and the portal
 /// rejects any processor artifact with more. Publishing or reusing more would
 /// make the whole recording unreadable, so the producer enforces the same cap.
@@ -107,7 +111,7 @@ impl RecordingFile {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicFrame {
     pub index: usize,
@@ -232,6 +236,16 @@ impl ArtifactStore {
                 path: written.keyframe_paths[position].clone(),
             });
         }
+        let public_frames = frames
+            .iter()
+            .map(|frame| PublicFrame {
+                index: frame.index,
+                timestamp_ms: frame.timestamp_ms,
+                caption: frame.caption.clone(),
+                transcript: frame.transcript.clone(),
+            })
+            .collect();
+        let context = build_session_context(compiled, public_frames);
         let recording = RecordingFile {
             session_id: session_id.to_owned(),
             expires_at,
@@ -244,6 +258,7 @@ impl ArtifactStore {
 
         remove_non_frame_outputs(temp.path())?;
         write_recording(temp.path(), &recording)?;
+        write_context(temp.path(), &context)?;
         harden_tree(temp.path())?;
 
         let temp_path = temp.keep();
@@ -287,6 +302,33 @@ impl ArtifactStore {
                 .collect(),
             transcript_available: recording.transcript_available,
         })
+    }
+
+    pub fn load_public_context(&self, session_id: &str, now_ms: u64) -> Option<SessionContext> {
+        let recording = self.load(session_id)?;
+        if recording.expires_at <= now_ms {
+            let _ = self.remove(session_id);
+            return None;
+        }
+        if self.frames_exist(&recording).is_err() {
+            return None;
+        }
+        let directory = self.root.join(session_id);
+        let path = directory.join(CONTEXT_FILE);
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return None;
+        }
+        if metadata.len() > MAX_CONTEXT_BYTES {
+            return None;
+        }
+        let bytes = fs::read(path).ok()?;
+        if bytes.len() as u64 > MAX_CONTEXT_BYTES {
+            return None;
+        }
+        let context: SessionContext = serde_json::from_slice(&bytes).ok()?;
+        (context.schema_version == crate::session_context::SESSION_CONTEXT_SCHEMA_VERSION)
+            .then_some(context)
     }
 
     pub fn read_frame(&self, session_id: &str, index: usize, now_ms: u64) -> Option<Vec<u8>> {
@@ -499,6 +541,30 @@ fn write_recording(directory: &Path, recording: &RecordingFile) -> Result<(), Ar
         .and_then(|_| file.sync_all())
         .map_err(|error| {
             ArtifactError::Internal(format!("could not write artifact metadata: {error}"))
+        })
+}
+
+fn write_context(directory: &Path, context: &SessionContext) -> Result<(), ArtifactError> {
+    let bytes = serde_json::to_vec(context).map_err(|error| {
+        ArtifactError::Internal(format!("could not serialize session context: {error}"))
+    })?;
+    if bytes.len() as u64 > MAX_CONTEXT_BYTES {
+        return Err(ArtifactError::Invalid(
+            "session context exceeds the artifact cap",
+        ));
+    }
+    let path = directory.join(CONTEXT_FILE);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| {
+            ArtifactError::Internal(format!("could not create session context: {error}"))
+        })?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| {
+            ArtifactError::Internal(format!("could not write session context: {error}"))
         })
 }
 

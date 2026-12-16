@@ -591,7 +591,7 @@ audio; no transcript or compiled bundle is expected.
    fail visibly. It must not offer local save, browser compile, relay delivery, a silent
    background queue, or another endpoint.
 2. Attempt a deliberate **Stop & upload** from an origin other than the registered site
-   origin, then with a stale/foreign capability, then with a body over 12 MiB. Confirm each is
+   origin, then with a stale/foreign capability, then with a body over 50 MiB. Confirm each is
    rejected and the failure is visible; do not add a fallback. Confirm starting the capture
    or cancelling it still uploads nothing.
 3. Block the exact Convex `.site` origin in the host CSP. Confirm the upload fails visibly with
@@ -747,7 +747,7 @@ recording/video, audio, and reviewer text are sensitive even in a synthetic capt
 3. Check the preflight and rejection paths with `curl` against the loopback endpoint. Do not
    print capabilities in shell history or logs; read them from local files or the environment.
    Confirm the `OPTIONS` response allows only an exact registered origin, not `*`, and that a
-   wrong `Origin`, a missing/stale/foreign capability, and a body larger than 12 MiB are
+   wrong `Origin`, a missing/stale/foreign capability, and a body larger than 50 MiB are
    rejected.
 4. In Chromium with DevTools Network open, confirm the pre-recording disclosure that
    **Stop & upload** ends capture and submits to the configured private storage. Start and
@@ -1047,7 +1047,7 @@ Checked locally for this runbook:
   the canonical pre-transcribed fixture with three transcript segments, four selected frames,
   and no upload. The staging relay upload and member transcript view were not run here.
 - The current `/api/capture-upload` route and queued panel are **implemented here but not
-  deployed to production**. The contract, 12 MiB bound, transient queued member panel,
+  deployed to production**. The contract, 50 MiB bound, transient queued member panel,
   processor-only source read, and CSP origin are present. Isolated Convex HTTP/storage checks
   passed against real loopback Convex, and the synthetic Chromium smoke passed against a
   simulated capture stream and mock upload edge. Neither proves a hosted end-to-end or

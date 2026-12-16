@@ -37,7 +37,7 @@ const COPY: Record<PortalErrorCode, string> = {
   forbidden: 'Only workspace owners and admins can change site settings.',
   invalid_name: 'Enter a valid name for this site.',
   invalid_origin:
-    'Use a canonical website origin such as https://example.com. Plain HTTP is only supported for localhost.',
+    'Use a canonical website origin such as https://example.com, or an HTTPS direct subdomain wildcard such as https://*.example.com. Plain HTTP is only supported for localhost.',
   invalid_metadata: 'Check the metadata format. Use one short, public key=value pair per line.',
   limit_reached: 'This workspace has reached its site limit.',
   not_found: 'That site is no longer registered.',

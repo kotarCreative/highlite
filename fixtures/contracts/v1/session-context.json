@@ -1,0 +1,74 @@
+{
+  "contract": "session-context",
+  "version": 1,
+  "description": "Bounded private processor session-context DTO read only by the portal's server-side judge context tools.",
+  "valid": [
+    {
+      "name": "complete session context with actions, narration, annotations, and frames",
+      "context": {
+        "schemaVersion": 1,
+        "durationMs": 12000,
+        "page": {
+          "initialUrl": "https://app.example.test/settings",
+          "title": "Settings"
+        },
+        "viewport": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 1280.0,
+          "height": 720.0
+        },
+        "environment": [
+          {
+            "scope": "environment",
+            "value": "desktop 1280x720"
+          }
+        ],
+        "context": [
+          {
+            "scope": "page",
+            "value": "settings form"
+          }
+        ],
+        "notes": ["Observed actions only."],
+        "limitations": ["Narration timing is approximate."],
+        "actions": [
+          {
+            "seq": 1,
+            "atMs": 1500,
+            "kind": "click",
+            "action": "Clicked button “Save”",
+            "target": {
+              "tag": "button",
+              "role": "button",
+              "label": "Save",
+              "selector": "#save"
+            },
+            "frameIndexes": [1]
+          }
+        ],
+        "narration": [
+          {
+            "startMs": 1000,
+            "endMs": 2000,
+            "text": "The save button does nothing."
+          }
+        ],
+        "annotations": [
+          {
+            "atMs": 1600,
+            "kind": "circle"
+          }
+        ],
+        "frames": [
+          {
+            "index": 1,
+            "timestampMs": 1500,
+            "caption": "Clicked Save",
+            "transcript": "The save button does nothing."
+          }
+        ]
+      }
+    }
+  ]
+}

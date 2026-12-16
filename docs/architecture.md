@@ -111,8 +111,10 @@ retention, and backups belong to the operator.
 Only a terminal `processed` outcome can enqueue a session automation. The run is bound to the
 capture's workspace, activation, and disclosure marker, expires with the capture, and has a
 five-minute execution deadline. The executor is a fresh Dynamic Worker with no outbound network;
-its only binding is the per-run broker in `apps/portal/automation-executor`. Read/judgment-only
-plans require marker version 2; plans with writes require marker version 3. See
+its only binding is the per-run broker in `apps/portal/automation-executor`. Any plan with a
+judge requires marker version 4 because judges may pull bounded sanitized session context and
+selected screenshots on demand through the Convex broker; deterministic plans with writes require
+marker version 3, and deterministic read-only plans require version 2. See
 [Session automations](../apps/portal/README.md#automations) and
 [isolated executor setup](../apps/portal/README.md#isolated-executor-setup).
 
@@ -155,7 +157,8 @@ The public key alone is never an upload credential.
 
 Convex owns the queue, lease, retry deadline, and terminal outcome state. The processor runs
 outside Convex, treats every ZIP as untrusted browser output, uses a separate processor token,
-and publishes only selected frames plus `processor.json` to a private directory. Artifact reads
+and publishes only selected frames plus `processor.json` and bounded sanitized `context.json` to
+a private directory. Artifact reads
 use a third credential and a pinned organization. The raw ZIP is removed after a terminal
 outcome; compiled output and full bundles never enter Convex or the portal Worker. This gives
 the processor a narrow, recoverable contract without making Convex an artifact store.
@@ -189,8 +192,11 @@ it with no outbound network and only a per-run broker. Catalog read tools are pi
 catalog writes are create-only and capped at one per connection per run, and workspace MCP tools
 follow the connection's Read-only, legacy non-destructive write, or Full access preset. Every
 write is reviewed, explicitly approved, claimed once, counted against shared per-run budgets, and
-never retried after uncertainty. Only bounded captions and narration may leave the private
-artifact reader for a configured provider, under the current pre-recording disclosure.
+never retried after uncertainty. Bounded captions and narration may leave the private artifact
+reader for a configured provider automatically; a judge may also pull bounded sanitized recorded
+interaction/page context, narration, annotations, frame metadata, and selected screenshots
+through fixed broker-side read-only tools. Audio/video, full bundles, host labels, and raw ZIPs
+never leave it, and plans with judges require the version 4 pre-recording disclosure.
 
 ## Retention and recovery
 
@@ -198,7 +204,7 @@ artifact reader for a configured provider, under the current pre-recording discl
 | --------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | Browser capture             | memory only before **Stop & upload**                               | reload or navigation can discard an unexported session                                         |
 | Upload reservation          | 2 minutes                                                          | expired reservation releases its slot; a late blob is deleted or reaped                        |
-| Raw source in Convex        | 7 days per row; 20 live slots per organization; 12 MiB per request | expiry is checked on read; hourly cron removes expired rows and files in bounded batches       |
+| Raw source in Convex        | 7 days per row; 20 live slots per organization; 50 MiB per request | expiry is checked on read; hourly cron removes expired rows and files in bounded batches       |
 | Terminal upload row         | status and existing labels remain until the original 7-day expiry  | a repeated terminal outcome is a duplicate; raw source is already gone                         |
 | Processor claim             | 1-hour lease                                                       | an expired lease is reclaimable; a newer claim makes the old worker stale                      |
 | Transient processor failure | 5 explicit retries; 15 seconds doubling to 1 hour                  | deadline is persisted on the row; restart does not reset it; ceiling becomes terminal `failed` |

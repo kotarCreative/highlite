@@ -46,7 +46,7 @@ pub const DEFAULT_EPHEMERAL_BIND: &str = "127.0.0.1:8790";
 pub const DEFAULT_EPHEMERAL_MAX_CONCURRENCY: usize = 2;
 pub const MAX_EPHEMERAL_CONCURRENCY: usize = 32;
 pub const DEFAULT_EPHEMERAL_TIMEOUT: Duration = Duration::from_secs(600);
-pub const DEFAULT_EPHEMERAL_MAX_REQUEST_BYTES: usize = 12 * 1024 * 1024;
+pub const DEFAULT_EPHEMERAL_MAX_REQUEST_BYTES: usize = 50 * 1024 * 1024;
 pub const MIN_EPHEMERAL_MAX_REQUEST_BYTES: usize = 1024;
 
 #[derive(Debug, Clone)]

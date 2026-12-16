@@ -47,9 +47,9 @@ Labels used in this guide:
   there is no upload on start, cancellation, lifecycle cancellation, or unload. A failure
   stays visible with a manual retry; there is no automatic retry. The browser sends one stable
   UUID per source and reuses it on a manual retry; the endpoint is idempotent, bounded to
-  12 MiB, and returns a transiently queued source. The shared SDK budget stops continuous
+  50 MiB, and returns a transiently queued source. The shared SDK budget stops continuous
   source video at 8 MiB or two minutes and reports that it was truncated, while the completed
-  capture remains uploadable. The upload flow warns as the archive approaches 12 MiB and a
+  capture remains uploadable. The upload flow warns as the archive approaches 50 MiB and a
   provably oversized archive fails before the ZIP is built, without offering a retry. The
   upload is not compiled, transcribed, or processed in this flow, and it is never labelled as
   any of those.
@@ -383,8 +383,8 @@ config DTO, site metadata, a URL, or logs, and do not enter them in the portal U
   gateway then answers `503 { "error": "not_configured" }`, but only after the caller's live
   session and current membership are validated; anonymous and non-member callers get the same
   generic response as on any other deployment. The Sessions page treats that exact outcome as
-  "compiled sessions aren't set up" and omits the compiled section, leaving the
-  **Queued recordings** section with its empty and setup copy. An incomplete or malformed set
+  "compiled sessions aren't set up" and omits compiled entries, leaving the unified sessions
+  list with processed and queued rows and its empty/setup copy. An incomplete or malformed set
   (some values present, or an unsafe value) is a generic `unavailable` failure instead, and a
   configured relay that fails stays `unavailable`, so neither is shown as "not set up".
 - One deployment serves one workspace and one relay. Do not point two organizations at one
@@ -543,7 +543,8 @@ Record the environment, request path, resolved key, and observed limits for the 
 - **One Convex workspace per organization**, keyed by the validated organization ID. The
   idempotent `workspaces.ensure` mutation materializes the caller's own workspace; it
   accepts `expectedOrgId` only as an equality assertion, never as a tenant selector.
-  Embeds belong to a workspace and are scoped by an exact website origin.
+  Embeds belong to a workspace and are scoped by an exact origin or an HTTPS direct one-label
+  wildcard such as `https://*.example.com`.
 - **Every private tenant read/write validates the Better Auth session and current
   membership server-side.** The shared helper in `convex/lib/tenant.ts` validates the
   session through the component, resolves the active organization, and loads the caller's
@@ -581,7 +582,8 @@ Record the environment, request path, resolved key, and observed limits for the 
   row, or unknown role throws a structured error. There is no demo tenant, anonymous
   workspace, or dev auth switch.
 - **Public embed output is minimal.** The public `GET /api/embed-config?key=...` endpoint
-  matches the publishable key plus the exact normalized request origin and returns only
+  matches the publishable key plus the normalized concrete request origin against the site's
+  exact-origin or HTTPS direct subdomain wildcard rule and returns only
   `{ metadata }` for a valid match, `null` for no match, and a small 4xx for malformed
   input. The backend `embeds.publicConfig` lookup is constrained to that same
   `{ metadata }` DTO. It never returns organization IDs, workspace IDs, auth-provider IDs,
@@ -628,7 +630,11 @@ models, connections, and latest plan.
 Choose **New automation** to start the three-step walkthrough: **Name & prompt**, **Models &
 tools**, then **Generate, review & save**. The step title and description sit beside one form card
 for the current step on wide screens and stack on narrow ones; Back and Continue validate the
-current step. The trigger is fixed: a new portal recording finishes processing successfully.
+current step. In the first step, assign the automation to one registered site or leave it on
+**All sites**. A site-targeted automation runs only when a processed capture was uploaded from
+that exact site; **All sites** keeps the workspace-wide behavior (and remains the compatibility
+state for older automations without a target). The trigger is fixed: a new portal recording from
+the assigned site (or any site) finishes processing successfully.
 Choose an authoring model, select the MCP connections it may use, and choose whether to allow an
 optional runtime judgment model. Choose **Generate**. The authoring model sees only the prompt and
 eligible MCP tool metadata (names, descriptions, modes, and input schemas); it never sees a
@@ -663,14 +669,18 @@ A generated plan is a bounded, versioned graph. It may contain many ordered,
 reachable MCP steps, conditions, judgments, and writes, with these step types:
 
 - an empty-input guard that stops before any model or tool call;
-- read MCP tool calls, with typed arguments sourced from the recording text, a literal, or an
-  earlier read result;
-- optional tool-free model judgments that return a typed boolean decision and a short reason;
+- read MCP tool calls, with typed arguments sourced from the recording text, a literal, an
+  earlier read result, or (where the schema accepts it) a selected-frame attachment token;
+- optional model judgments that return a typed boolean decision and a bounded reason, and may pull
+  recorded session context or selected screenshots through broker-backed read-only tools;
 - deterministic conditions on judgment decisions, with separate true/false branches;
 - approved write MCP tool calls, with typed arguments sourced from the recording text, an earlier
-  read result, an earlier judgment reason, or a literal. Catalog writes are pinned by the operator
-  as `automatic` (create-only); workspace MCP writes are allowed by the connection's configured
-  preset and remain explicit in the exact approved plan;
+  read result, a top-level scalar field from an earlier MCP JSON result, an earlier judgment
+  reason, a selected-frame attachment part (`base64`, `sha256`, or `filename`), or a literal.
+  Catalog writes are pinned by the operator as `automatic` (create-only); workspace MCP writes are
+  allowed by the connection's configured preset and remain explicit in the exact approved plan.
+  Selected-frame base64 tokens are resolved only in the Convex broker from the private artifact
+  reader, never in the sandbox;
 - terminal stop steps.
 
 The graph is forward-only and every step must be reachable from the start. A data source must be
@@ -695,18 +705,32 @@ ones. Every write or destructive step remains explicit in the reviewed plan and 
 approval.
 
 Editing the prompt, authoring/judgment model, or MCP connections requires regenerating and
-re-approving the plan. Saving a draft changes nothing; **Approve & enable** publishes the exact
-saved revision and its connection pins. Pausing stops new dispatch and revokes further broker
-requests.
+re-approving the plan. Changing the assigned site or name bumps the saved revision and requires a
+fresh approval; it does not retarget an already enabled revision until the new revision is
+explicitly enabled. Approval tokens bind the site target. Saving a draft changes nothing;
+**Approve & enable** publishes the exact saved revision, site target, and connection pins.
+Removing the assigned site makes the draft preview unavailable and disables that assignment
+without implicitly moving it to another site; edit and choose an available site or **All sites**.
+Pausing stops new dispatch and revokes further broker requests.
 
-Only recordings uploaded with the disclosure required by the approved plan after activation
-qualify. Read/judgment-only plans require marker version 2; plans with writes require the existing
-marker version 3. Failed processing, prior uploads, and the legacy
-relay never trigger runs. The model receives bounded captions and narration plus optional read
-output; selected MCP tools may receive relevant details in their arguments. Screenshots, audio,
-the raw ZIP, and host labels are excluded. The run may make many ordered MCP and judgment calls
-within the shared budgets above. An uncertain write is never retried. Run status expires with the
-recording, not with data stored on third-party sites.
+Only recordings uploaded from the assigned site (or any site for **All sites**) with the
+disclosure required by the approved plan after activation qualify. Captures retain the
+server-resolved site ID from upload; legacy captures without a site ID do not match targeted
+automations. Any plan with a judge step requires marker version 4; deterministic plans with
+writes require marker version 3; deterministic read-only plans require marker version 2. Failed
+processing, prior uploads, and the legacy relay never trigger runs. The model receives bounded
+captions and narration plus optional read output. A judge may also call the built-in read-only
+`session_context` and `session_frame` tools through the Convex broker to pull bounded sanitized
+recorded browser interaction/page context, narration segments, annotations, frame metadata, and
+selected screenshot images on demand. Selected MCP tools may receive relevant details in their
+arguments. Audio/video, the raw ZIP, and host labels are excluded. Judge decisions/reasons may
+include bounded multiline Markdown (up to 8,000 characters) for content-generation steps. The
+run may make many ordered MCP and judgment calls within the shared budgets above. An uncertain
+write is never retried. Each run also stores a bounded, normalized trace of MCP result text and
+judge decision/reason for the authenticated run detail panel. Credential echoes and control
+characters are stripped, tool arguments, judge prompts/context, and provider bodies are not
+stored, and the trace expires with the recording. Run status and trace expire with the recording,
+not with data stored on third-party sites.
 
 MCP servers are either added by a workspace admin, which is trusted at workspace level and is not
 reviewed by the deployment operator, or pinned in the optional operator catalog. Generation and
@@ -909,7 +933,7 @@ local/relay modes.
   tests. This is a Convex HTTP route, not a portal Worker route.
 - **Automatic site-scoped capability.** `data-highlite-upload-token` is the
   `s1_<publicKey>_<43-char-mac>` value the portal derives for that site. It is an HMAC-SHA256
-  of the opaque public key, exact registered origin, and trusted Better Auth organization
+  of the opaque public key, canonical registered origin rule, and trusted Better Auth organization
   under `HIGHLITE_CAPTURE_SIGNING_SECRET`, so every site gets a distinct capability. Owners and
   admins copy the complete snippet as-is; they do not create, fetch, paste, or rotate a
   per-site token. The capability is not the processor token, a relay token, a Better Auth
@@ -936,7 +960,7 @@ local/relay modes.
   retry, and there is no automatic retry, background transfer, or automatic fallback.
 - **Visible failure.** A missing/malformed endpoint or token, mismatched Origin, rejected
   token, unreachable endpoint, or oversized source must surface a clear failure with a retry
-  action where retry is safe. An oversized source is provably over the 12 MiB archive cap and
+  action where retry is safe. An oversized source is provably over the 50 MiB archive cap and
   is never retryable; the flow estimates the store-only archive before ZIP creation and still
   checks the exact generated bytes. Never hide a failure behind local save, browser compile,
   relay delivery, another endpoint, or a silent background queue.
@@ -949,17 +973,17 @@ local/relay modes.
 
 Backend contract (see the [production deployment record](../../deploy/production/README.md) for live targets):
 
-| Route and method                                 | Purpose                                | Required credential                                 |
-| ------------------------------------------------ | -------------------------------------- | --------------------------------------------------- |
-| `POST /api/capture-upload`                       | Queue a raw source ZIP                 | Exact Origin plus the site capability               |
-| `OPTIONS /api/capture-upload`                    | Preflight for a registered site origin | Exact registered Origin; no credentials or wildcard |
-| `GET /api/capture-upload/source?id=<sessionId>`  | Read the stored source for processing  | Processor token only; no browser CORS               |
-| `GET /api/capture-upload/work`                   | Discover unexpired queued sources      | Processor token only; no browser CORS               |
-| `POST /api/capture-upload/outcome?id=…&status=…` | Report a terminal processing outcome   | Processor token only; no browser CORS               |
+| Route and method                                 | Purpose                                | Required credential                               |
+| ------------------------------------------------ | -------------------------------------- | ------------------------------------------------- |
+| `POST /api/capture-upload`                       | Queue a raw source ZIP                 | Matching concrete Origin plus the site capability |
+| `OPTIONS /api/capture-upload`                    | Preflight for a registered site origin | Matching concrete Origin; no credentials or `*`   |
+| `GET /api/capture-upload/source?id=<sessionId>`  | Read the stored source for processing  | Processor token only; no browser CORS             |
+| `GET /api/capture-upload/work`                   | Discover unexpired queued sources      | Processor token only; no browser CORS             |
+| `POST /api/capture-upload/outcome?id=…&status=…` | Report a terminal processing outcome   | Processor token only; no browser CORS             |
 
-- **POST.** `Content-Type: application/zip`, at most 12 MiB, a stable client UUID, an exact
-  `Origin`, and the site's `s1_...` capability are required. Resolve the active embed by the
-  capability's public key and exact Origin before reading bytes, derive its organization from
+- **POST.** `Content-Type: application/zip`, at most 50 MiB, a stable client UUID, a concrete
+  `Origin` matching the registered site rule, and the site's `s1_...` capability are required.
+  Resolve the active embed by the capability's public key and matching Origin before reading bytes, derive its organization from
   the site's workspace, and verify the HMAC against `HIGHLITE_CAPTURE_SIGNING_SECRET`. A
   deleted site, a stale capability, and a capability for another origin or organization fail
   closed. Reject an oversized body before storing it. The response identifies the stable
@@ -1064,13 +1088,14 @@ consume the finite retry budget (five); a lost acknowledgement or an expired-lea
 not. Invalid archives, unavailable audio, and malformed ASR output are terminal failures, and a
 queued row with a malformed ID or expiry is skipped instead of blocking other work.
 
-The processor publishes only the selected frame PNGs and associated transcript/captions. After
-the processor reports a terminal outcome, Convex removes the raw ZIP and keeps only the result
-state and existing labels until the original seven-day deadline. Artifacts expire at that same
-deadline; no raw ZIP, compiled bundle, audio track, or full archive is offered through the
-portal. Every frame and detail read revalidates current membership and the processed row; no
-public links or caches are used. The first processor deployment covers one workspace, not every
-workspace with an embed.
+The processor publishes only the selected frame PNGs, a bounded sanitized session-context JSON
+view (recorded browser actions, narration, annotations, and frame metadata), and associated
+transcript/captions. After the processor reports a terminal outcome, Convex removes the raw ZIP
+and keeps only the result state and existing labels until the original seven-day deadline.
+Artifacts expire at that same deadline; no raw ZIP, compiled bundle, audio track, or full archive
+is offered through the portal. Every frame, context, and detail read revalidates current
+membership and the processed row; no public links or caches are used. The first processor
+deployment covers one workspace, not every workspace with an embed.
 
 For the host page, add the exact Convex `.site` origin to `connect-src`; see
 [CSP and embedding](#csp-and-embedding). Do not add `*.convex.site` or any wildcard.
@@ -1088,12 +1113,12 @@ A local smoke test for an implementing operator:
    test page. Set `HIGHLITE_CAPTURE_SIGNING_SECRET`, `HIGHLITE_CAPTURE_PROCESSOR_TOKEN`, and
    `HIGHLITE_CAPTURE_ORG_ID` to placeholder values; never point a local test at a shared or
    production deployment. Register the loopback origin as a site so the preflight can find it.
-2. Confirm `OPTIONS /api/capture-upload` returns the exact registered origin, not `*`, and only
-   the upload method/headers.
+2. Confirm `OPTIONS /api/capture-upload` returns the concrete registered origin, not `*`, and
+   only the upload method/headers.
 3. POST a small synthetic ZIP twice with the same UUID. Confirm the first result is queued,
    the duplicate returns the same session, and no second copy is stored. Repeat with a
    different UUID only if the test explicitly covers separate sessions.
-4. Confirm a wrong Origin, a stale/foreign capability, and a body over 12 MiB are rejected;
+4. Confirm a wrong Origin, a stale/foreign capability, and a body over 50 MiB are rejected;
    confirm `GET /api/capture-upload/source?id=...` rejects the site capability and accepts only
    the processor token from a server-side request with no browser CORS.
 5. In a real browser on a loopback secure context, load the snippet and confirm the
@@ -1102,7 +1127,7 @@ A local smoke test for an implementing operator:
    exact endpoint. Confirm there is no separate Send/review control, no compiler runs in this
    path, a failure stays visible with manual retry only, and the transient queued state is
    visible to a signed-in member of the upload's own organization and not to another
-   organization through the queued panel. The Chromium smoke uses a simulated capture stream
+   organization through the unified sessions list. The Chromium smoke uses a simulated capture stream
    and mock upload edge, not the live deployment.
 6. Confirm a missing endpoint or signing key hides the copy action with a brief status and
    does not fall back to local save, compile, relay, or a silent queue.
@@ -1222,9 +1247,9 @@ Content-Security-Policy:
   `Cross-Origin-Resource-Policy: cross-origin`, and cache revalidation
   (`Cache-Control: public, max-age=0, must-revalidate`), not immutable caching. The current
   portal embed must not load it.
-- The public config route still returns `Access-Control-Allow-Origin` only for the exact
-  embedding origin it verified. Do not broaden that route to `*`; the wildcard above applies
-  only to the fixed static compiler asset.
+- The public config route still returns `Access-Control-Allow-Origin` only for the concrete
+  embedding origin it verified, even when the site has a wildcard rule. Do not broaden that
+  route to `*`; the wildcard above applies only to the fixed static compiler asset.
 - The SDK injects inline Shadow DOM styles. Use an appropriate `style-src` strategy such
   as hashes or a scoped policy, not broadly recommended `unsafe-inline`. A host that pins
   hashes must recompute them if the embedded stylesheet bytes change.
@@ -1241,9 +1266,11 @@ Content-Security-Policy:
   `http://127.0.0.1:3210` with `ws://127.0.0.1:3210`. Auth calls can go through the
   portal's same-origin `/api/auth` proxy, so the browser does not need Convex deployment
   secrets. Add the `.convex.site` origin only if the browser contacts it directly.
-- Register exact embed origins. Subdomains, paths, queries, fragments, credentials, and
-  wildcards are not accepted by the origin normalizer. Plain HTTP is allowed only for
-  loopback development.
+- Register an exact embed origin or an HTTPS direct one-label wildcard such as
+  `https://*.example.com` (matching `https://app.example.com`, not the root or deeper
+  subdomains). Paths, queries, fragments, credentials, nested wildcards, and wildcard ports are
+  rejected. Plain HTTP is allowed only for loopback exact origins. CORS always echoes the
+  concrete request origin, never the wildcard.
 
 ## Integrations
 
@@ -1291,7 +1318,7 @@ generated from it.
 ## Admin area
 
 The Admin area is visible only to a current owner or admin of the active organization. It
-contains site management (embeds, site keys and snippets, exact origins, public metadata) and
+contains site management (embeds, site keys and snippets, exact or wildcard origins, public metadata) and
 team management (the roster, invitations, and invitation revocation); members can view the
 Team page's membership list but cannot invite or revoke. A member does not see the Admin
 area, site keys, or private site configuration; hiding it is presentation only, and the
@@ -1355,10 +1382,10 @@ flowchart LR
   message. The UI has no relay URL or token field.
 - **Fail closed.** A partial or malformed configuration returns a generic unavailable
   response. A Worker with none of the three relay values reports `not_configured` only to a
-  caller whose live membership was just validated; the Sessions page then omits the compiled
-  list and shows the queued-recordings section. Non-members, an absent member row, and a
-  different active organization get no data and no relay request. Relay 4xx/5xx/timeout is a
-  generic failure without upstream text.
+  caller whose live membership was just validated; the Sessions page then omits compiled
+  entries and shows the unified list from the processed and queued reads. Non-members, an absent
+  member row, and a different active organization get no data and no relay request. Relay
+  4xx/5xx/timeout is a generic failure without upstream text.
 - **No public viewer or auth linking.** There are no anonymous sessions, share links, public
   thumbnails, or automatic mapping of relay sessions to users. Membership still comes only
   from Better Auth invitations.
@@ -1369,8 +1396,9 @@ flowchart LR
 - **Legacy relay ingest is separate.** Standalone/legacy clients may still send an approved
   compiled ZIP directly to `/v2/sessions` after their own review. The current portal embed
   never does this: it uploads raw source to `/api/capture-upload`, not a compiled ZIP to this
-  gateway. Queued sources are read-only and labelled `queued`; their authenticated view follows
-  each caller's own current organization, while the processor's source read keeps its separate
+  gateway. Queued sources are read-only and show the queued state icon with an accessible
+  `queued` label in the unified list; their authenticated view follows each caller's own current
+  organization, while the processor's source read keeps its separate
   `HIGHLITE_CAPTURE_ORG_ID` pin. The legacy gateway accepts no captures, comments, or
   attachments.
 
@@ -1434,14 +1462,14 @@ boundary:
   fallback; the exact Convex `.site` `/api/capture-upload` endpoint receives the source with the
   site-scoped capability; no browser compiler, no local ZIP, and no relay request; distinct
   capabilities per key/origin/tenant, stale and foreign rejection, and deleted-site revocation;
-  the 12 MiB bound; stable-UUID idempotency; visible failure with manual retry and no automatic
+  the 50 MiB bound; stable-UUID idempotency; visible failure with manual retry and no automatic
   retry; `queued` never relabelled `processed`; processor-only source read with no browser CORS
   or `getUrl`; and queued visibility limited to the caller's own organization.
 - **Session labels:** `window.highlite.addVar`/`removeVar`/`clearVars` bounds and conflict
   handling, a deliberate-stop snapshot frozen across retry, UTF-8 `X-Highlite-Session-Metadata`
   on the actual POST, invalid headers rejected generically, old clients without the header,
   first-retry metadata immutability, tenant-only queue DTOs, and generic filter empty-versus-
-  no-match states. The route and queued panel are deployed; see the
+  no-match states. The route and unified sessions list are deployed; see the
   [production record](../../deploy/production/README.md). Isolated Convex HTTP/storage checks
   passed against real loopback Convex. The synthetic Chromium smoke passed against a simulated
   capture stream and mock upload edge. Do not report these as a hosted end-to-end or production
@@ -1490,8 +1518,8 @@ signed-in role guess. Cover at least:
 - cross-organization isolation, including fetching another organization's workspace/embed
   by ID, switching organizations without touching the previous workspace, and confirming the
   gateway does not read the other organization's relay;
-- exact origin normalization (HTTPS, loopback HTTP, paths, queries, credentials, and
-  non-loopback HTTP rejection);
+- origin rule normalization (exact HTTPS, loopback HTTP, direct one-label HTTPS wildcards,
+  paths, queries, credentials, and invalid wildcards or non-loopback HTTP rejection);
 - public lookup unknown key/origin mismatch, and a DTO assertion that excludes tenant IDs,
   auth-provider IDs, member data, credentials, and gateway configuration.
 
@@ -1595,9 +1623,10 @@ stale-organization guard. The validated session and `expectedOrgId` did not matc
 the switch settle, then retry or reload. Do not retry with an organization ID taken from UI
 state.
 
-**Origin is rejected.** Use a bare origin such as `https://app.example.com`, without a
-path, query, fragment, credentials, or wildcard. Use HTTPS except for a loopback
-development origin.
+**Origin is rejected.** Use a bare origin such as `https://app.example.com` or an HTTPS direct
+one-label wildcard such as `https://*.example.com`, without a path, query, fragment, or
+credentials. Wildcards cannot use HTTP or match multiple labels. Plain HTTP is allowed only for
+a loopback development origin.
 
 **`VITE_CONVEX_URL` or `VITE_CONVEX_SITE_URL` is undefined.** Run `convex dev`, then check
 that `.env.local` has both names from the same environment. If the CLI wrote only one or

@@ -1,19 +1,17 @@
 import { v } from 'convex/values';
 
-import { components } from './_generated/api';
 import { mutation, query } from './_generated/server';
 import { createCaptureCapability } from './captures/captureCapability';
 import { readCaptureSigningSecret } from './captures/captureConfig';
+import { resolveRegisteredSite } from './captures/registeredSite';
 import { appError } from './lib/errors';
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
 import {
   generatePublicKey,
-  isValidPublicKey,
   MAX_EMBEDS_PER_WORKSPACE,
   normalizeEmbedName,
   normalizeMetadata,
   normalizeWebsiteOrigin,
-  tryNormalizeWebsiteOrigin,
 } from './lib/validation';
 import { ensureWorkspace, findWorkspaceByOrgId } from './lib/workspaces';
 
@@ -27,11 +25,17 @@ const embedSummaryValidator = v.object({
   metadata: metadataValidator,
   createdAt: v.number(),
   /**
-   * Ready-to-paste site capability for the install snippet, or `null` when this
-   * deployment has no signing key. Admin/owner only; it is never part of the
+   * Site capability for the install snippet, or `null` when this deployment
+   * has no signing key. Admin/owner only; it is never part of the
    * public bootstrap DTO, metadata, or a member response.
    */
   installToken: v.union(v.string(), v.null()),
+});
+
+const siteOptionValidator = v.object({
+  _id: v.id('embeds'),
+  name: v.string(),
+  origin: v.string(),
 });
 
 /**
@@ -90,6 +94,42 @@ export const list = query({
       metadata: embed.metadata,
       createdAt: embed.createdAt,
       installToken: installTokens[index] ?? null,
+    }));
+  },
+});
+
+/**
+ * Admin/owner-only selectable site list for automation targeting.
+ *
+ * Same tenant and ordering rules as `list`, but returns only the minimal
+ * identifier/name/origin DTO and never includes keys, tokens, or metadata.
+ */
+export const siteOptions = query({
+  args: {
+    expectedOrgId: v.string(),
+  },
+  returns: v.union(v.null(), v.array(siteOptionValidator)),
+  handler: async (ctx, args) => {
+    const tenant = await requireAdminForExpectedOrgOrNull(ctx, args.expectedOrgId);
+    if (tenant === null) {
+      return null;
+    }
+
+    const workspace = await findWorkspaceByOrgId(ctx, tenant.orgId);
+    if (workspace === null) {
+      return [];
+    }
+
+    const embeds = await ctx.db
+      .query('embeds')
+      .withIndex('by_workspace_created', (q) => q.eq('workspaceId', workspace._id))
+      .order('desc')
+      .take(MAX_EMBEDS_PER_WORKSPACE);
+
+    return embeds.map((embed) => ({
+      _id: embed._id,
+      name: embed.name,
+      origin: embed.origin,
     }));
   },
 });
@@ -177,7 +217,7 @@ export const remove = mutation({
 
 /**
  * Public bootstrap endpoint for the browser embed. Deliberately unauthenticated:
- * the opaque publishable key plus the exact canonical request origin select a
+ * the opaque publishable key plus a matching concrete request origin select a
  * single non-secret configuration. Only the public metadata map is returned;
  * labels, workspace fields, and tenant data stay private.
  */
@@ -193,45 +233,7 @@ export const publicConfig = query({
     }),
   ),
   handler: async (ctx, args) => {
-    if (!isValidPublicKey(args.publicKey)) {
-      return null;
-    }
-    const origin = tryNormalizeWebsiteOrigin(args.origin);
-    if (origin === null) {
-      return null;
-    }
-
-    const embed = await ctx.db
-      .query('embeds')
-      .withIndex('by_public_key_origin', (q) =>
-        q.eq('publicKey', args.publicKey).eq('origin', origin),
-      )
-      .unique();
-    if (embed === null) {
-      return null;
-    }
-
-    // A deleted workspace must revoke its embed immediately, even if the
-    // embed row was orphaned by a direct deletion or a failed cleanup. Check
-    // ownership on every public lookup instead of relying on asynchronous
-    // cleanup to remove child rows eventually.
-    const workspace = await ctx.db.get('workspaces', embed.workspaceId);
-    if (workspace === null) {
-      return null;
-    }
-
-    // The app database has no foreign key to the Better Auth organization, so
-    // a deleted organization can leave both rows behind. The organization is
-    // the tenant source of truth; when it is gone, the public key is dead.
-    const organizationExists = await ctx.runQuery(components.betterAuth.tenant.organizationExists, {
-      organizationId: workspace.orgId,
-    });
-    if (!organizationExists) {
-      return null;
-    }
-
-    return {
-      metadata: embed.metadata,
-    };
+    const site = await resolveRegisteredSite(ctx, args.publicKey, args.origin);
+    return site === null ? null : { metadata: site.embed.metadata };
   },
 });

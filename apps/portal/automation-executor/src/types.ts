@@ -1,6 +1,7 @@
 /** Shared, serializable types for the executor host and its sandbox entry. */
 
 import type { WorkflowPlan } from '../../convex/automations/workflowPlan';
+import type { AutomationRunOutcome } from '../../convex/automations/runOutcome';
 
 export type ProviderId = 'openai' | 'anthropic';
 
@@ -129,13 +130,21 @@ export type CodeModeSandboxEntrypoint = {
 };
 
 export type CodeModeSandboxOutcome =
-  | { ok: true; toolCalls: number; status?: WorkflowPlanStatus }
+  | { ok: true; toolCalls: number; status?: WorkflowPlanStatus; reason?: string; stepId?: string }
   | {
       ok: false;
       kind: 'script' | 'tool' | 'limit' | 'host';
       uncertain: boolean;
       toolCalls: number;
+      operation?: 'tool' | 'judge';
+      stepId?: string;
     };
+
+export type WorkflowPlanExecution = {
+  status: WorkflowPlanStatus;
+  toolCalls: number;
+  outcome: AutomationRunOutcome;
+};
 
 /** Props reachable only from the host WorkerEntrypoint, never from the child. */
 export type CodeModeBrokerProps = {

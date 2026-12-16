@@ -651,8 +651,8 @@ try {
 
   const archive = posted.body;
   assert.ok(
-    archive.length <= 12 * 1024 * 1024,
-    'The trial ZIP must stay within the SDK 12 MiB source limit.',
+    archive.length <= 50 * 1024 * 1024,
+    'The trial ZIP must stay within the SDK 50 MiB source limit.',
   );
   await writeFile(join(runDir, 'trial-source.zip'), archive);
 

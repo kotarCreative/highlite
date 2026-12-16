@@ -18,6 +18,7 @@ pub mod instance;
 pub mod orchestrator;
 pub mod pipeline;
 pub mod server;
+pub mod session_context;
 
 pub use archive::{ArchiveError, ArchiveLimits, ExtractedCapture, extract_capture};
 pub use artifacts::{
@@ -29,3 +30,8 @@ pub use ephemeral::{CompileResponse, EPHEMERAL_PATH, EphemeralService, FrameImag
 pub use instance::InstanceLock;
 pub use orchestrator::{CycleStats, Processor, RunError};
 pub use server::router;
+pub use session_context::{
+    SESSION_CONTEXT_SCHEMA_VERSION, SessionContext, SessionContextAction, SessionContextAnnotation,
+    SessionContextEntry, SessionContextField, SessionContextNarration, SessionContextPage,
+    SessionContextSubmit, SessionContextTarget, SessionContextValue,
+};

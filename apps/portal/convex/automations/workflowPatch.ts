@@ -71,6 +71,12 @@ function sourceFromPlan(source: WorkflowArgumentSource): AuthoringArgumentSource
   if (source.kind === 'judge_reason') {
     return { kind: 'judge_reason', stepId: source.stepId };
   }
+  if (source.kind === 'result_field') {
+    return { kind: 'result_field', stepId: source.stepId, field: source.field };
+  }
+  if (source.kind === 'session_frame') {
+    return { kind: 'session_frame', index: source.index, part: source.part };
+  }
   return { kind: 'input' };
 }
 
@@ -213,7 +219,9 @@ function referencesStep(step: AuthoringStep, stepId: string): boolean {
   if (step.type === 'mcp') {
     return step.arguments.some(
       (binding) =>
-        (binding.source.kind === 'read_result' || binding.source.kind === 'judge_reason') &&
+        (binding.source.kind === 'read_result' ||
+          binding.source.kind === 'judge_reason' ||
+          binding.source.kind === 'result_field') &&
         binding.source.stepId === stepId,
     );
   }
@@ -403,8 +411,8 @@ export function authoringPatchPayload(input: {
     '{"id","type":"judge","instruction","contextStepId":id|null,"next"}',
     '{"id","type":"condition","sourceStepId","path":"decision","equals":true|false,"trueNext","falseNext"}',
     '{"id","type":"stop","outcome":"completed"|"skipped","reason"}',
-    'Judge nodes have no tools and no connectionId in a patch. A judge already receives the recording text; set contextStepId to JSON null when judging the recording alone. Never set contextStepId to the start, an input guard, a judge, a write, or a later step. Only use a non-null contextStepId for an earlier read MCP step whose result the judge needs.',
-    'A source is {"kind":"input"}, {"kind":"literal","value":...}, {"kind":"read_result","stepId"}, or {"kind":"judge_reason","stepId"}. read_result must reference an earlier read MCP step; judge_reason must reference an earlier judgment.',
+    'Judge nodes have no MCP tools and no connectionId in a patch. A judge already receives the recording text and can call built-in read-only session context tools on demand for recorded browser interactions, narration, page context, and selected screenshots; you cannot invoke those tools while authoring. Set contextStepId to JSON null when judging the recording alone. Never set contextStepId to the start, an input guard, a judge, a write, or a later step. Only use a non-null contextStepId for an earlier read MCP step whose result the judge needs.',
+    'A source is {"kind":"input"}, {"kind":"literal","value":...}, {"kind":"read_result","stepId"}, {"kind":"judge_reason","stepId"}, {"kind":"result_field","stepId","field":"id"}, or {"kind":"session_frame","index":1,"part":"base64"|"sha256"|"filename"}. read_result must reference an earlier read MCP step; judge_reason must reference an earlier judgment; result_field extracts a top-level scalar field from an earlier MCP result JSON; session_frame binds a selected recording frame part for tools that accept screenshot data.',
     'For a new tool-free judgment on only one condition branch: use insert_after on the condition with edge "true" or "false" and one judge step (contextStepId: null, next set to that branch’s original target), then replace only the downstream MCP step so the chosen argument uses {"kind":"judge_reason","stepId":"<new judge id>"}. Keep the original judgment instruction, every other argument, and the other branch unchanged.',
     'Copy each connectionId and toolName from the same tool listing and keep existing argument bindings unless the instruction asks to change them. Argument bindings support scalar strings, numbers, and booleans, not objects or arrays.',
     'If `tools` already contains what you need, patch immediately without searching. To inspect more eligible metadata, return {"action":"search_tools","query":"short terms or exact tool name","mode":"read"|"write"} as JSON; mode is optional. Search for operations, not an entire workflow. You cannot invoke MCP tools.',

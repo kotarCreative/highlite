@@ -152,7 +152,7 @@ describe('trial compiler request', () => {
         { size: TRIAL_INPUT_MAX_BYTES + 1 } as Blob,
         { fetchImpl },
       ),
-    ).rejects.toThrow('12 MiB');
+    ).rejects.toThrow('50 MiB');
     expect(called).toBe(false);
   });
 

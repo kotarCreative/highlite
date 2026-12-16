@@ -19,6 +19,8 @@ import {
   compileWorkflowPlanSource,
   workflowPlanGrantMatches,
 } from '../../convex/automations/workflowPlan';
+import { normalizeAutomationRunOutcome } from '../../convex/automations/runOutcome';
+import type { AutomationRunOutcome } from '../../convex/automations/runOutcome';
 import { judgeFromBroker, liveFromBroker } from './broker';
 import { codeModeToolFromBroker } from './codemode-broker';
 import {
@@ -42,6 +44,7 @@ import type {
   ToolResult,
   WorkerStub,
   WorkflowPlanBrokerProps,
+  WorkflowPlanExecution,
   WorkflowPlanRunInput,
   WorkflowPlanStatus,
 } from './types';
@@ -51,7 +54,7 @@ const CODEMODE_ENTRYPOINT = 'ScriptRunner';
 const SANDBOX_COMPATIBILITY_DATE = '2026-11-25';
 const MAX_JUDGE_TEXT = 12_000;
 const MAX_JUDGE_CONTEXT = 8_000;
-const MAX_JUDGE_REASON = 300;
+const MAX_JUDGE_REASON = 8_000;
 
 function noStore(headers: Record<string, string> = {}): Record<string, string> {
   return {
@@ -65,11 +68,67 @@ function emptyResponse(status: number, headers?: Record<string, string>): Respon
   return new Response(null, { status, headers: noStore(headers) });
 }
 
-function actionStatusResponse(status: WorkflowPlanStatus, toolCalls: number): Response {
-  return new Response(JSON.stringify({ status, toolCalls }), {
-    status: 200,
-    headers: noStore({ 'content-type': 'application/json' }),
-  });
+function actionStatusResponse(result: WorkflowPlanExecution): Response {
+  const outcome = normalizeAutomationRunOutcome(result.outcome);
+  return new Response(
+    JSON.stringify({
+      status: result.status,
+      toolCalls: result.toolCalls,
+      ...(outcome ? { outcome } : {}),
+    }),
+    {
+      status: 200,
+      headers: noStore({ 'content-type': 'application/json' }),
+    },
+  );
+}
+
+function failedExecutionOutcome(value: unknown, status: WorkflowPlanStatus): AutomationRunOutcome {
+  if (status === 'failed') {
+    const reason =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>).reason
+        : undefined;
+    const stepId =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>).stepId
+        : undefined;
+    if (reason === 'invalid_judgment' || reason === 'unknown_step' || reason === 'step_limit') {
+      return normalizeAutomationRunOutcome({ code: reason, stepId }) ?? { code: reason };
+    }
+    return resolveOutcome({ code: 'execution_failed', stepId });
+  }
+  if (status === 'skipped') {
+    const reason =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>).reason
+        : undefined;
+    const stepId =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>).stepId
+        : undefined;
+    if (reason === 'empty') {
+      return resolveOutcome({ code: 'empty_input', stepId });
+    }
+    return resolveOutcome({ code: 'stop', reason, stepId });
+  }
+  if (status === 'stopped') return { code: 'inactive' };
+  if (status === 'completed') {
+    const reason =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>).reason
+        : undefined;
+    const stepId =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>).stepId
+        : undefined;
+    return resolveOutcome({ code: 'stop', reason, stepId });
+  }
+  return { code: 'invalid_outcome' };
+}
+
+function resolveOutcome(value: unknown): AutomationRunOutcome {
+  return normalizeAutomationRunOutcome(value) ?? { code: 'invalid_outcome' };
 }
 
 function isJsonRequest(request: Request): boolean {
@@ -84,7 +143,7 @@ async function executeWorkflowPlan(
   env: ExecutorEnv,
   ctx: ExecutionContext,
   input: WorkflowPlanRunInput,
-): Promise<{ status: WorkflowPlanStatus; toolCalls: number }> {
+): Promise<WorkflowPlanExecution> {
   const props: WorkflowPlanBrokerProps = {
     runId: input.runId,
     permit: input.permit,
@@ -95,13 +154,13 @@ async function executeWorkflowPlan(
 
   // Stop before loading a sandbox if the activation or capture grant is gone.
   const live = await liveFromBroker(env, props);
-  if (!live.ok) return { status: 'stopped', toolCalls: 0 };
+  if (!live.ok) return { status: 'stopped', toolCalls: 0, outcome: { code: 'inactive' } };
 
   let source: string;
   try {
     source = compileWorkflowPlanSource(input.plan);
   } catch {
-    return { status: 'failed', toolCalls: 0 };
+    return { status: 'failed', toolCalls: 0, outcome: { code: 'compile_failed' } };
   }
 
   const descriptors = [
@@ -141,7 +200,7 @@ async function executeWorkflowPlan(
       },
     });
   } catch {
-    return { status: 'failed', toolCalls: 0 };
+    return { status: 'failed', toolCalls: 0, outcome: { code: 'host_error' } };
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -169,19 +228,45 @@ async function executeWorkflowPlan(
     ]);
 
     const outcome = parseCodeModeOutcome(result);
-    if (outcome === null) return { status: 'uncertain', toolCalls: 0 };
+    if (outcome === null) {
+      return { status: 'uncertain', toolCalls: 0, outcome: { code: 'invalid_outcome' } };
+    }
     if (outcome.ok) {
+      const status = outcome.status ?? 'completed';
       return {
-        status: outcome.status ?? 'completed',
+        status,
         toolCalls: outcome.toolCalls,
+        outcome: failedExecutionOutcome({ reason: outcome.reason, stepId: outcome.stepId }, status),
       };
     }
+    const status = outcome.uncertain ? 'uncertain' : 'failed';
+    let code: AutomationRunOutcome['code'];
+    if (outcome.kind === 'tool') {
+      code =
+        outcome.operation === 'judge'
+          ? 'judge_failed'
+          : outcome.uncertain
+            ? 'tool_uncertain'
+            : 'tool_failed';
+    } else if (outcome.kind === 'limit') code = 'limit_exceeded';
+    else if (outcome.kind === 'script') code = 'script_error';
+    else code = 'host_error';
     return {
-      status: outcome.uncertain ? 'uncertain' : 'failed',
+      status,
       toolCalls: outcome.toolCalls,
+      outcome: resolveOutcome({ code, stepId: outcome.stepId }),
     };
-  } catch {
-    return { status: 'uncertain', toolCalls: 0 };
+  } catch (error) {
+    return {
+      status: 'uncertain',
+      toolCalls: 0,
+      outcome: {
+        code:
+          error instanceof Error && error.message === 'action timeout'
+            ? 'executor_timeout'
+            : 'execution_failed',
+      },
+    };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -227,7 +312,7 @@ export default {
     if (!signed) return emptyResponse(400);
 
     const result = await executeWorkflowPlan(env, ctx, input);
-    return actionStatusResponse(result.status, result.toolCalls);
+    return actionStatusResponse(result);
   },
 };
 
@@ -277,6 +362,7 @@ export class WorkflowPlanBroker extends WorkerEntrypoint<ExecutorEnv, WorkflowPl
     if (!judge || judge.type !== 'judge') return { ok: false };
     this.judgedSteps.add(value.step);
     const result = await judgeFromBroker(this.env, this.ctx.props, {
+      stepId: judge.id,
       instruction: judge.instruction,
       text: value.text,
       context: value.context,

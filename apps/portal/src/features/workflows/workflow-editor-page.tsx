@@ -13,13 +13,28 @@ import type { Id } from '@/features/backend/api';
 import { toPortalError } from '@/features/backend/errors';
 import type { IntegrationsOverview } from '@/features/integrations/types';
 import { WorkspaceSwitching } from '@/features/workspaces/workspace-switching';
+import type { SiteOption } from './types';
 import { AutomationEditor } from './workflow-editor';
+
+function mapSiteOptions(
+  rows: ReadonlyArray<{ _id: Id<'embeds'>; name: string; origin: string }>,
+): SiteOption[] {
+  return rows.map((row) => ({ id: row._id, name: row.name, origin: row.origin }));
+}
 
 function EditorSkeleton() {
   return (
-    <div role="status" aria-busy="true" aria-live="polite" className="space-y-4">
+    <div
+      role="status"
+      aria-busy="true"
+      aria-live="polite"
+      className="grid items-start gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]"
+    >
       <span className="sr-only">Loading automation editor</span>
-      <Skeleton className="h-20 rounded-xl" />
+      <div className="space-y-4">
+        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="h-8 w-48 rounded-lg" />
+      </div>
       <Skeleton className="h-64 rounded-xl" />
     </div>
   );
@@ -73,6 +88,10 @@ export function NewAutomationPage({
     query: api.integrations.overview,
     args: { expectedOrgId },
   });
+  const siteOptions = useQuery_experimental({
+    query: api.embeds.siteOptions,
+    args: { expectedOrgId },
+  });
 
   if (!isAdmin) {
     return (
@@ -90,15 +109,23 @@ export function NewAutomationPage({
     );
   }
 
-  if (integrations.status === 'error') {
-    const error = toPortalError(integrations.error);
+  if (integrations.status === 'error' || siteOptions.status === 'error') {
+    const error = toPortalError(
+      integrations.status === 'error'
+        ? integrations.error
+        : siteOptions.status === 'error'
+          ? siteOptions.error
+          : null,
+    );
     return (
       <EditorShell title="New automation" description="" automationId={null}>
         {error.code === 'workspace_changed' ? (
           <WorkspaceSwitching />
         ) : (
           <ErrorNotice
-            title="Couldn’t load integrations"
+            title={
+              integrations.status === 'error' ? 'Couldn’t load integrations' : 'Couldn’t load sites'
+            }
             description={error.message}
             onRetry={() => setAttempt((value) => value + 1)}
           />
@@ -107,7 +134,7 @@ export function NewAutomationPage({
     );
   }
 
-  if (integrations.status === 'pending') {
+  if (integrations.status === 'pending' || siteOptions.status === 'pending') {
     return (
       <EditorShell title="New automation" description="" automationId={null}>
         <EditorSkeleton />
@@ -115,7 +142,7 @@ export function NewAutomationPage({
     );
   }
 
-  if (!integrations.data) {
+  if (!integrations.data || !siteOptions.data) {
     return (
       <EditorShell title="New automation" description="" automationId={null}>
         <WorkspaceSwitching />
@@ -126,13 +153,14 @@ export function NewAutomationPage({
   return (
     <EditorShell
       title="New automation"
-      description="A guided walkthrough: name it, choose models and tools, then review and save."
+      description="A guided walkthrough: name it, choose a site, choose models and tools, then review and save."
       automationId={null}
     >
       <AutomationEditor
         key={`${expectedOrgId}-${attempt}`}
         expectedOrgId={expectedOrgId}
         integrations={integrations.data as IntegrationsOverview}
+        sites={mapSiteOptions(siteOptions.data)}
         initial={null}
       />
     </EditorShell>
@@ -154,14 +182,24 @@ function EditAutomationData({
     query: api.integrations.overview,
     args: { expectedOrgId },
   });
+  const siteOptions = useQuery_experimental({
+    query: api.embeds.siteOptions,
+    args: { expectedOrgId },
+  });
 
-  if (detail.status === 'error' || integrations.status === 'error') {
+  if (
+    detail.status === 'error' ||
+    integrations.status === 'error' ||
+    siteOptions.status === 'error'
+  ) {
     const problem = toPortalError(
       detail.status === 'error'
         ? detail.error
         : integrations.status === 'error'
           ? integrations.error
-          : null,
+          : siteOptions.status === 'error'
+            ? siteOptions.error
+            : null,
     );
     return problem.code === 'workspace_changed' ? (
       <WorkspaceSwitching />
@@ -170,11 +208,15 @@ function EditAutomationData({
     );
   }
 
-  if (detail.status === 'pending' || integrations.status === 'pending') {
+  if (
+    detail.status === 'pending' ||
+    integrations.status === 'pending' ||
+    siteOptions.status === 'pending'
+  ) {
     return <EditorSkeleton />;
   }
 
-  if (!detail.data || !integrations.data) {
+  if (!detail.data || !integrations.data || !siteOptions.data) {
     return <WorkspaceSwitching />;
   }
 
@@ -182,6 +224,7 @@ function EditAutomationData({
     <AutomationEditor
       expectedOrgId={expectedOrgId}
       integrations={integrations.data as IntegrationsOverview}
+      sites={mapSiteOptions(siteOptions.data)}
       initial={{
         id: detail.data.id,
         name: detail.data.name,

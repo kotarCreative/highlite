@@ -61,12 +61,15 @@ import {
   automationRunsFor,
   automationRateLimited,
   liveAutomation,
+  liveWorkspaceEmbed,
   normalizeAutomationName,
 } from './automations/sessionAutomation';
 import {
   automationConnection,
   automationOAuthToken,
   automationOverview,
+  automationRunOutcome,
+  automationRunTraceEntry,
   automationToolAccess,
   sessionAutomationDetail,
   sessionAutomationList,
@@ -74,6 +77,8 @@ import {
   workflowPlanFlowStepValidator,
   workflowPlanValidator,
 } from './automations/sessionAutomationValidators';
+import { normalizeAutomationRunOutcome } from './automations/runOutcome';
+import { AUTOMATION_RUN_TRACE_MAX, normalizeAutomationRunTraceEntry } from './automations/runTrace';
 import { requireAdminForExpectedOrg, requireAdminForExpectedOrgOrNull } from './lib/tenant';
 import { findWorkspaceByOrgId } from './lib/workspaces';
 
@@ -281,7 +286,32 @@ type PlanIdentity = {
   workspaceId: Id<'workspaces'>;
   automationId: Id<'sessionAutomations'>;
   revision: number;
+  embedId: Id<'embeds'> | null;
 };
+
+type AutomationReadCtx = Parameters<typeof automationConnectionFor>[0];
+
+/** A draft without a target applies to all workspace sites. */
+async function embedTargetIsLive(
+  ctx: AutomationReadCtx,
+  workspaceId: Id<'workspaces'>,
+  embedId: Id<'embeds'> | undefined,
+): Promise<boolean> {
+  return embedId === undefined || (await liveWorkspaceEmbed(ctx, workspaceId, embedId)) !== null;
+}
+
+/** Reject unknown, removed, and cross-workspace site identifiers uniformly. */
+async function requireLiveTargetEmbed(
+  ctx: AutomationReadCtx,
+  workspaceId: Id<'workspaces'>,
+  embedId: Id<'embeds'>,
+): Promise<Id<'embeds'>> {
+  const embed = await liveWorkspaceEmbed(ctx, workspaceId, embedId);
+  if (embed === null) {
+    return appError('not_found', 'That site is no longer registered.');
+  }
+  return embed._id;
+}
 
 /**
  * The exact approval basis for one automation revision and its live pins.
@@ -318,6 +348,7 @@ async function planApprovalInput(
     automationId: identity.automationId as string,
     revision: identity.revision,
     planDigest: await workflowPlanDigest(plan),
+    embedId: identity.embedId,
     connections: approvalConnections,
   };
 }
@@ -390,6 +421,7 @@ function draftFromRow(
     prompt: row.prompt,
     modelId: row.modelId,
     toolIds: row.toolIds,
+    ...(row.embedId !== undefined ? { embedId: row.embedId } : {}),
     ...(plan ? { plan } : {}),
   };
 }
@@ -401,6 +433,8 @@ function runDto(run: Awaited<ReturnType<typeof automationRunsFor>>[number]) {
     status: run.status,
     toolCalls: run.toolCalls,
     createdAt: run.createdAt,
+    ...(run.outcome ? { outcome: run.outcome } : {}),
+    ...(run.trace?.length ? { trace: run.trace } : {}),
   };
 }
 
@@ -421,6 +455,8 @@ async function automationSummaryFor(
     status: automationLifecycleStatus(row, activation !== null),
     activeRevision: activation?.revision ?? null,
     ready: await ready,
+    ...(row.embedId !== undefined ? { embedId: row.embedId } : {}),
+    ...(activation?.embedId !== undefined ? { activeEmbedId: activation.embedId } : {}),
     runInProgress: runs.some((run) => run.status === 'queued' || run.status === 'running'),
     lastRunAt: runs[0]?.createdAt ?? null,
     updatedAt: row.updatedAt ?? row.createdAt ?? row._creationTime,
@@ -432,7 +468,9 @@ async function activatedReady(
   configured: boolean,
   activation: Awaited<ReturnType<typeof activationForAutomation>>,
 ) {
-  return configured && activation !== null && !!(await automationConnections(ctx, activation));
+  if (!configured || activation === null) return false;
+  if (!(await embedTargetIsLive(ctx, activation.workspaceId, activation.embedId))) return false;
+  return !!(await automationConnections(ctx, activation));
 }
 
 /**
@@ -479,17 +517,20 @@ export const overview = query({
     ]);
     const now = Date.now();
     const gate = row.plan ? await gateWorkflowPlan(ctx, workspace._id, row.plan) : null;
-    const planPreview = gate?.ok
-      ? await planPreviewFor(
-          {
-            orgId: tenant.orgId,
-            workspaceId: workspace._id,
-            automationId: row._id,
-            revision: row.revision,
-          },
-          gate.value,
-        )
-      : null;
+    const targetLive = await embedTargetIsLive(ctx, workspace._id, row.embedId);
+    const planPreview =
+      gate?.ok && targetLive
+        ? await planPreviewFor(
+            {
+              orgId: tenant.orgId,
+              workspaceId: workspace._id,
+              automationId: row._id,
+              revision: row.revision,
+              embedId: row.embedId ?? null,
+            },
+            gate.value,
+          )
+        : null;
     return {
       configured,
       draft: draftFromRow(row, gate?.ok ? gate.value.plan : undefined),
@@ -551,23 +592,27 @@ export const detail = query({
         : row.plan
           ? await gateWorkflowPlan(ctx, workspace._id, row.plan)
           : null;
-    const planPreview = draftGate?.ok
-      ? await planPreviewFor(
-          {
-            orgId: tenant.orgId,
-            workspaceId: workspace._id,
-            automationId: row._id,
-            revision: row.revision,
-          },
-          draftGate.value,
-        )
-      : null;
+    const draftTargetLive = await embedTargetIsLive(ctx, workspace._id, row.embedId);
+    const planPreview =
+      draftGate?.ok && draftTargetLive
+        ? await planPreviewFor(
+            {
+              orgId: tenant.orgId,
+              workspaceId: workspace._id,
+              automationId: row._id,
+              revision: row.revision,
+              embedId: row.embedId ?? null,
+            },
+            draftGate.value,
+          )
+        : null;
     return {
       id: row._id,
       name: automationDisplayName(row),
       status: automationLifecycleStatus(row, activation !== null),
       activeRevision: activation?.revision ?? null,
       ready: await activatedReady(ctx, automationConfigured(tenant.orgId), activation),
+      ...(activation?.embedId !== undefined ? { activeEmbedId: activation.embedId } : {}),
       rateLimited: await automationRateLimited(ctx, workspace._id, now),
       runInProgress: runs.some((run) => run.status === 'queued' || run.status === 'running'),
       updatedAt: row.updatedAt ?? row.createdAt ?? row._creationTime,
@@ -1060,7 +1105,12 @@ function checkedPrompt(prompt: string | undefined, plan: WorkflowPlan): string {
   return value;
 }
 
-function draftFieldsFor(plan: WorkflowPlan, prompt: string, connections: PlanConnections) {
+function draftFieldsFor(
+  plan: WorkflowPlan,
+  prompt: string,
+  connections: PlanConnections,
+  embedId: Id<'embeds'> | null,
+) {
   const judge = plan.steps.find((step) => step.type === 'judge');
   return {
     prompt,
@@ -1068,6 +1118,8 @@ function draftFieldsFor(plan: WorkflowPlan, prompt: string, connections: PlanCon
     toolIds: connections.tools.map((tool) => tool.connectionId),
     plan,
     reviewedIssue: false,
+    // `undefined` in a patch clears the optional; inserts strip it below.
+    embedId: embedId ?? undefined,
   };
 }
 
@@ -1079,6 +1131,7 @@ export const createDraft = mutation({
     prompt: v.optional(v.string()),
     plan: workflowPlanValidator,
     planDigest: v.optional(v.string()),
+    embedId: v.optional(v.union(v.id('embeds'), v.null())),
   },
   returns: sessionAutomationSaved,
   handler: async (ctx, args) => {
@@ -1096,6 +1149,10 @@ export const createDraft = mutation({
         `This workspace already has ${MAX_AUTOMATIONS_PER_WORKSPACE} automations.`,
       );
     }
+    const targetEmbedId =
+      args.embedId === undefined || args.embedId === null
+        ? null
+        : await requireLiveTargetEmbed(ctx, workspace._id, args.embedId);
     const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
     if (!gate.ok) return appError('invalid_workflow', gate.message);
     if (gate.value.writeIssue) return appError('invalid_workflow', gate.value.writeIssue);
@@ -1108,6 +1165,8 @@ export const createDraft = mutation({
     const gated = requireGatedPlan(gate, 'Regenerate the plan with live workspace connections.');
     const now = Date.now();
     const prompt = checkedPrompt(args.prompt, gated.plan);
+    const draftFields = draftFieldsFor(gated.plan, prompt, gated.connections, targetEmbedId);
+    const { embedId: draftEmbedId, ...insertFields } = draftFields;
     const id = await ctx.db.insert('sessionAutomations', {
       workspaceId: workspace._id,
       name,
@@ -1115,17 +1174,28 @@ export const createDraft = mutation({
       createdAt: now,
       updatedAt: now,
       revision: 1,
-      ...draftFieldsFor(gated.plan, prompt, gated.connections),
+      ...insertFields,
+      ...(draftEmbedId !== undefined ? { embedId: draftEmbedId } : {}),
     });
-    const planPreview = await planPreviewFor(
-      { orgId: tenant.orgId, workspaceId: workspace._id, automationId: id, revision: 1 },
-      gated,
-    );
+    const targetLive = await embedTargetIsLive(ctx, workspace._id, targetEmbedId ?? undefined);
+    const planPreview = targetLive
+      ? await planPreviewFor(
+          {
+            orgId: tenant.orgId,
+            workspaceId: workspace._id,
+            automationId: id,
+            revision: 1,
+            embedId: targetEmbedId,
+          },
+          gated,
+        )
+      : null;
     return {
       id,
       name,
       status: 'draft' as const,
       revision: 1,
+      ...(targetEmbedId !== null ? { embedId: targetEmbedId } : {}),
       plan: gated.plan,
       ...(planPreview ? { planPreview } : {}),
     };
@@ -1142,6 +1212,7 @@ export const save = mutation({
     revision: v.number(),
     plan: workflowPlanValidator,
     planDigest: v.optional(v.string()),
+    embedId: v.optional(v.union(v.id('embeds'), v.null())),
   },
   returns: sessionAutomationSaved,
   handler: async (ctx, args) => {
@@ -1171,6 +1242,14 @@ export const save = mutation({
         );
       }
     }
+    let targetEmbedId: Id<'embeds'> | null;
+    if (args.embedId === undefined) {
+      targetEmbedId = current?.embedId ?? null;
+    } else if (args.embedId === null) {
+      targetEmbedId = null;
+    } else {
+      targetEmbedId = await requireLiveTargetEmbed(ctx, workspace._id, args.embedId);
+    }
     const gate = await gateWorkflowPlan(ctx, workspace._id, args.plan);
     if (!gate.ok) return appError('invalid_workflow', gate.message);
     if (gate.value.writeIssue) return appError('invalid_workflow', gate.value.writeIssue);
@@ -1183,6 +1262,7 @@ export const save = mutation({
     const gated = requireGatedPlan(gate, 'Regenerate the plan with live workspace connections.');
     const now = Date.now();
     const prompt = checkedPrompt(args.prompt, gated.plan);
+    const draftFields = draftFieldsFor(gated.plan, prompt, gated.connections, targetEmbedId);
     let id: Id<'sessionAutomations'>;
     if (current) {
       id = current._id;
@@ -1190,18 +1270,20 @@ export const save = mutation({
         ...(args.name === undefined ? {} : { name: nextName as string }),
         updatedAt: now,
         revision: args.revision + 1,
-        ...draftFieldsFor(gated.plan, prompt, gated.connections),
+        ...draftFields,
       });
     } else {
       // Legacy compatibility: an old caller with no automation id creates the
       // one unnamed singleton, never a named automation or an activation.
+      const { embedId: draftEmbedId, ...insertFields } = draftFields;
       id = await ctx.db.insert('sessionAutomations', {
         workspaceId: workspace._id,
         status: 'draft',
         createdAt: now,
         updatedAt: now,
         revision: args.revision + 1,
-        ...draftFieldsFor(gated.plan, prompt, gated.connections),
+        ...insertFields,
+        ...(draftEmbedId !== undefined ? { embedId: draftEmbedId } : {}),
       });
     }
     const revision = args.revision + 1;
@@ -1209,10 +1291,19 @@ export const save = mutation({
       args.name === undefined
         ? automationDisplayName(current ?? { name: undefined })
         : (nextName as string);
-    const planPreview = await planPreviewFor(
-      { orgId: tenant.orgId, workspaceId: workspace._id, automationId: id, revision },
-      gated,
-    );
+    const targetLive = await embedTargetIsLive(ctx, workspace._id, targetEmbedId ?? undefined);
+    const planPreview = targetLive
+      ? await planPreviewFor(
+          {
+            orgId: tenant.orgId,
+            workspaceId: workspace._id,
+            automationId: id,
+            revision,
+            embedId: targetEmbedId,
+          },
+          gated,
+        )
+      : null;
     return {
       id,
       name: savedName,
@@ -1221,6 +1312,7 @@ export const save = mutation({
         current ? (await activationForAutomation(ctx, current)) !== null : false,
       ),
       revision,
+      ...(targetEmbedId !== null ? { embedId: targetEmbedId } : {}),
       plan: gated.plan,
       ...(planPreview ? { planPreview } : {}),
     };
@@ -1245,6 +1337,9 @@ export const enable = mutation({
       ? await automationRowFor(ctx, workspace._id, args.automationId)
       : await legacyAutomationFor(ctx, workspace._id);
     if (!row || !row.plan || row.revision !== args.revision) return conflict();
+    if (row.embedId !== undefined) {
+      await requireLiveTargetEmbed(ctx, workspace._id, row.embedId);
+    }
     const active = await activationForAutomation(ctx, row);
     if ((active?.revision ?? null) !== args.expectedActiveRevision) return conflict();
     if (!automationConfigured(tenant.orgId))
@@ -1276,6 +1371,7 @@ export const enable = mutation({
         workspaceId: workspace._id,
         automationId: row._id,
         revision: row.revision,
+        embedId: row.embedId ?? null,
       },
       gated.plan,
       gated.connections,
@@ -1288,6 +1384,7 @@ export const enable = mutation({
       automationId: row._id,
       revision: row.revision,
       prompt: judge?.type === 'judge' ? judge.instruction : '',
+      ...(row.embedId !== undefined ? { embedId: row.embedId } : {}),
       plan: gated.plan,
       planConnections: gated.connections.tools.map((tool) => ({
         connectionId: tool.connectionId,
@@ -1351,10 +1448,19 @@ export const start = internalMutation({
     if (run?.status !== 'queued') return null;
     const live = await liveAutomation(ctx, run);
     if (!live) {
-      await ctx.db.patch('sessionAutomationRuns', runId, { status: 'stopped' });
+      await ctx.db.patch('sessionAutomationRuns', runId, {
+        status: 'stopped',
+        outcome: { code: 'inactive' },
+      });
       return null;
     }
-    await ctx.db.patch('sessionAutomationRuns', runId, { status: 'running', permitHash });
+    await ctx.db.patch('sessionAutomationRuns', runId, {
+      status: 'running',
+      permitHash,
+      outcome: undefined,
+      trace: undefined,
+      pendingStepId: undefined,
+    });
     return {
       orgId: live.orgId,
       sessionId: run.sessionId,
@@ -1438,11 +1544,21 @@ export const brokerClaim = internalMutation({
     v.null(),
     v.object({
       orgId: v.string(),
+      sessionId: v.string(),
       connection: v.optional(automationConnection),
       name: v.optional(v.string()),
       mode: v.optional(automationToolAccess),
       oauthToken: v.optional(automationOAuthToken),
       allowedTools: v.array(v.string()),
+      frameBindings: v.optional(
+        v.array(
+          v.object({
+            name: v.string(),
+            index: v.number(),
+            part: v.union(v.literal('base64'), v.literal('sha256')),
+          }),
+        ),
+      ),
     }),
   ),
   handler: async (ctx, { runId, permitHash, op, name, argKeys, argTypes }) => {
@@ -1458,12 +1574,12 @@ export const brokerClaim = internalMutation({
     if (!live) return null;
     const { orgId } = live;
     const allowedTools = run.allowedTools;
-    if (op === 'live') return { orgId, allowedTools };
+    if (op === 'live') return { orgId, sessionId: run.sessionId, allowedTools };
     if (op === 'model') return null;
     if (op === 'judge') {
       if (!live.model || name || run.modelCalls >= MAX_AUTOMATION_MODEL_CALLS) return null;
       await ctx.db.patch('sessionAutomationRuns', runId, { modelCalls: run.modelCalls + 1 });
-      return { orgId, allowedTools, connection: live.model };
+      return { orgId, sessionId: run.sessionId, allowedTools, connection: live.model };
     }
     if (!name || !allowedTools.includes(name) || run.toolCalls >= MAX_AUTOMATION_CALLS) return null;
     const mode =
@@ -1505,15 +1621,23 @@ export const brokerClaim = internalMutation({
       toolCalls: run.toolCalls + 1,
       pendingTool: pendingWrite(mode) ? 'write' : 'read',
       pendingConnectionId: pendingWrite(mode) ? tool.connectionId : undefined,
+      pendingStepId: stepId,
       ...(mode === 'write' ? { claimedWriteNodes: [...(run.claimedWriteNodes ?? []), name] } : {}),
     });
+    const frameBindings = step.arguments.flatMap((binding) =>
+      binding.source.kind === 'session_frame' && binding.source.part !== 'filename'
+        ? [{ name: binding.name, index: binding.source.index, part: binding.source.part }]
+        : [],
+    );
     return {
       orgId,
+      sessionId: run.sessionId,
       allowedTools,
       connection: tool.connection,
       name: step.toolName,
       mode,
       oauthToken: run.oauthTokens?.find((entry) => entry.connectionId === tool.connectionId),
+      ...(frameBindings.length > 0 ? { frameBindings } : {}),
     };
   },
 });
@@ -1528,18 +1652,25 @@ export const brokerToolFinished = internalMutation({
       await ctx.db.patch('sessionAutomationRuns', runId, {
         pendingTool: undefined,
         pendingConnectionId: undefined,
+        pendingStepId: undefined,
       });
       return null;
     }
     if (uncertain || !succeeded || !run.pendingConnectionId) {
+      const toolUncertain = uncertain || !run.pendingConnectionId;
       await ctx.db.patch('sessionAutomationRuns', runId, {
-        status: uncertain || !run.pendingConnectionId ? 'uncertain' : 'failed',
+        status: toolUncertain ? 'uncertain' : 'failed',
+        outcome: {
+          code: toolUncertain ? 'tool_uncertain' : 'tool_failed',
+          ...(run.pendingStepId ? { stepId: run.pendingStepId } : {}),
+        },
         permitHash: undefined,
         allowedTools: undefined,
         toolModes: undefined,
         oauthTokens: undefined,
         pendingTool: undefined,
         pendingConnectionId: undefined,
+        pendingStepId: undefined,
       });
       return null;
     }
@@ -1555,6 +1686,7 @@ export const brokerToolFinished = internalMutation({
       writeCounts: counts,
       pendingTool: undefined,
       pendingConnectionId: undefined,
+      pendingStepId: undefined,
     });
     return null;
   },
@@ -1575,6 +1707,20 @@ export const brokerMaySendTool = internalMutation({
   },
 });
 
+export const recordTrace = internalMutation({
+  args: { ...permitArgs, entry: automationRunTraceEntry },
+  returns: v.null(),
+  handler: async (ctx, { runId, permitHash, entry }) => {
+    const run = await ctx.db.get('sessionAutomationRuns', runId);
+    if (run?.status !== 'running' || run.permitHash !== permitHash) return null;
+    const normalized = normalizeAutomationRunTraceEntry(entry);
+    if (!normalized) return null;
+    const trace = [...(run.trace ?? []), normalized].slice(-AUTOMATION_RUN_TRACE_MAX);
+    await ctx.db.patch('sessionAutomationRuns', runId, { trace });
+    return null;
+  },
+});
+
 export const finish = internalMutation({
   args: {
     ...permitArgs,
@@ -1585,20 +1731,29 @@ export const finish = internalMutation({
       v.literal('stopped'),
       v.literal('skipped'),
     ),
+    outcome: v.optional(automationRunOutcome),
   },
   returns: v.null(),
-  handler: async (ctx, { runId, permitHash, status }) => {
+  handler: async (ctx, { runId, permitHash, status, outcome }) => {
     const run = await ctx.db.get('sessionAutomationRuns', runId);
-    if (run?.status === 'running' && run.permitHash === permitHash)
-      await ctx.db.patch('sessionAutomationRuns', runId, {
-        status: pendingWrite(run.pendingTool) ? 'uncertain' : status,
-        permitHash: undefined,
-        allowedTools: undefined,
-        toolModes: undefined,
-        oauthTokens: undefined,
-        pendingTool: undefined,
-        pendingConnectionId: undefined,
-      });
+    if (run?.status !== 'running' || run.permitHash !== permitHash) return null;
+    const pending = pendingWrite(run.pendingTool);
+    const normalized = normalizeAutomationRunOutcome(outcome);
+    const finalOutcome =
+      normalized && pending && normalized.code === 'tool_failed'
+        ? { ...normalized, code: 'tool_uncertain' as const }
+        : normalized;
+    await ctx.db.patch('sessionAutomationRuns', runId, {
+      status: pending ? 'uncertain' : status,
+      ...(finalOutcome ? { outcome: finalOutcome } : {}),
+      permitHash: undefined,
+      allowedTools: undefined,
+      toolModes: undefined,
+      oauthTokens: undefined,
+      pendingTool: undefined,
+      pendingConnectionId: undefined,
+      pendingStepId: undefined,
+    });
     return null;
   },
 });
@@ -1608,16 +1763,23 @@ export const interrupt = internalMutation({
   returns: v.null(),
   handler: async (ctx, { runId }) => {
     const run = await ctx.db.get('sessionAutomationRuns', runId);
-    if (run?.status === 'queued' || run?.status === 'running')
+    if (run?.status === 'queued' || run?.status === 'running') {
+      const pending = pendingWrite(run.pendingTool);
       await ctx.db.patch('sessionAutomationRuns', runId, {
-        status: pendingWrite(run.pendingTool) ? 'uncertain' : 'failed',
+        status: pending ? 'uncertain' : 'failed',
+        outcome: {
+          code: pending ? 'tool_uncertain' : 'interrupted',
+          ...(pending && run.pendingStepId ? { stepId: run.pendingStepId } : {}),
+        },
         permitHash: undefined,
         allowedTools: undefined,
         toolModes: undefined,
         oauthTokens: undefined,
         pendingTool: undefined,
         pendingConnectionId: undefined,
+        pendingStepId: undefined,
       });
+    }
     return null;
   },
 });
