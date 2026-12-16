@@ -75,6 +75,27 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Site list rows and hidden keys — 2026-12-16
+
+- **Commit:** `c23c22c`. The sites page renders registered sites as a divided row list instead of
+  cards, hides publishable keys by default with icon-only reveal and copy buttons, and replaces
+  the snippet preview/microphone checkbox with a single **Copy snippet** action whose issued
+  snippet always includes `data-highlite-microphone="true"`.
+- **Portal Worker:** version `4744bbb2-aa4f-4e68-baff-26ae4e5d6061` at 100%, deployment
+  `3e27c367-b0ff-48f8-8357-078e9f47a093`, message `portal c23c22cef5c1`. Previous rollback
+  version: `b93431ce-2872-4248-b416-a9283055704c` (deployment
+  `3c3a4cf2-8b74-4978-a57e-60fc97a12fb3`, message `portal 3328127f1440`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`.
+- **No other deployment change:** Convex remains at `ce69edf`, the automation executor is
+  unchanged, and the capture processor and landing trial were not changed or restarted. No
+  tunnel or secret changes.
+- **Verification:** Root `pnpm check` passed before commit, and the production deploy script
+  passed build, dry run, and publish (the `wasm32-unknown-unknown` target was available from the
+  user rustup toolchain). Live `/` returned 307, and `/sessions` and `/sign-in` returned 200.
+  `/embed/v2.js` returned 200 with the unchanged SHA-256 above.
+- **Rollback:** roll the Worker back to version `b93431ce-2872-4248-b416-a9283055704c`; no
+  Convex, executor, processor, or trial rollback is needed.
+
 ## Processed recording interaction evidence — 2026-12-16
 
 - **Commit:** `3328127`. Session details now show processed recording interaction evidence.
