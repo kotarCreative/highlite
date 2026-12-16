@@ -6,6 +6,7 @@ import {
   buildWorkflowPlan,
   signWorkflowPlanGrant,
 } from '../../convex/automations/workflowPlan.ts';
+import type { WorkflowPlan } from '../../convex/automations/workflowPlan.ts';
 import { parseCodeModeOutcome, parseCodeModeRunInput } from '../src/codemode-protocol.ts';
 
 const KEY = 'k'.repeat(43);
@@ -78,6 +79,52 @@ test('accepts the canonical plan run and derives the tool-call bound', async () 
   assert.equal(parsed!.actionId, 'workflow-plan');
   assert.equal(parsed!.grant.tools.length, 2);
   assert.equal(parsed!.maxToolCalls, 3);
+});
+
+test('accepts an agent-only plan with an empty signed tool grant', async () => {
+  const agentPlan: WorkflowPlan = {
+    version: 1,
+    start: 's0',
+    steps: [
+      {
+        id: 's0',
+        type: 'agent',
+        connectionId: 'model_connection',
+        instruction: 'Create the issue with the approved tools.',
+        contextStepId: null,
+        tools: [
+          {
+            connectionId: 'write_connection',
+            toolName: 'create_record',
+            mode: 'write',
+          },
+        ],
+        next: 's1',
+      },
+      { id: 's1', type: 'stop', outcome: 'completed', reason: 'Created the issue.' },
+    ],
+  };
+  const input = 'The setting reverted after a reload.';
+  const signed = await signWorkflowPlanGrant(KEY, {
+    runId: RUN_ID,
+    permit: PERMIT,
+    input,
+    plan: agentPlan,
+    grant: { version: 1, tools: [] },
+  });
+  const parsed = parseCodeModeRunInput({
+    runId: RUN_ID,
+    permit: PERMIT,
+    mode: 'plan',
+    actionId: WORKFLOW_PLAN_ACTION.id,
+    actionVersion: WORKFLOW_PLAN_ACTION.version,
+    input,
+    plan: agentPlan,
+    grant: { version: 1, tools: [], ...signed },
+  });
+  assert.notEqual(parsed, null);
+  assert.deepEqual(parsed!.grant.tools, []);
+  assert.equal(parsed!.maxToolCalls, 1);
 });
 
 test('rejects non-plan modes, unknown actions, and missing or extra grants', async () => {

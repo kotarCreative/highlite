@@ -128,7 +128,9 @@ function parseGrant(value: unknown): CodeModeGrant | null {
   }
   if (typeof digest !== 'string' || !DIGEST_PATTERN.test(digest)) return null;
   if (typeof signature !== 'string' || !DIGEST_PATTERN.test(signature)) return null;
-  if (!Array.isArray(tools) || tools.length === 0 || tools.length > CODEMODE_LIMITS.grantTools) {
+  // An agent-only or judge-only plan has no MCP steps, so its signed grant
+  // legitimately carries zero tool entries.
+  if (!Array.isArray(tools) || tools.length > CODEMODE_LIMITS.grantTools) {
     return null;
   }
 

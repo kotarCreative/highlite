@@ -278,6 +278,37 @@ test('real CodeMode execution: an agent step returns text for later deterministi
   assert.equal(calls[1]?.args.body, 'attached frame 2');
 });
 
+test('real CodeMode execution: an agent-only plan completes without MCP steps', async () => {
+  const agentOnlyPlan = {
+    version: 1,
+    start: 's0',
+    steps: [
+      {
+        id: 's0',
+        type: 'agent',
+        connectionId: 'judge-model',
+        instruction: 'Analyze the recording and create the issue.',
+        contextStepId: null,
+        tools: [{ connectionId: 'write-1', toolName: 'create_record', mode: 'write' }],
+        next: 's1',
+      },
+      { id: 's1', type: 'stop', outcome: 'completed', reason: 'Created the issue.' },
+    ],
+  };
+  const calls: ToolCall[] = [];
+  const outcome = await execute(agentOnlyPlan, {
+    judgeDecisions: [],
+    calls,
+    agentText: 'Created the issue and attached frame 1.',
+  });
+  assert.equal(outcome?.status, 'completed');
+  assert.equal(outcome?.reason, 'Created the issue.');
+  assert.deepEqual(
+    calls.map((call) => call.name),
+    ['agent'],
+  );
+});
+
 test('real CodeMode execution: a deterministic plan makes no judge call', async () => {
   const calls: ToolCall[] = [];
   const outcome = await execute(noJudgePlan, { judgeDecisions: [], calls });
