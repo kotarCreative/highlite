@@ -75,6 +75,26 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Agent-only executor grant fix — 2026-12-16
+
+- **Cause:** The latest `Ticket Creation` run failed with `executor_unavailable` before any model
+  or tool call. Its approved plan is agent-only (one agent step plus a stop, with no MCP steps), so
+  the signed tool grant legitimately carried `tools: []`. The executor's grant parser rejected an
+  empty tool list and returned HTTP 400 before compiling or running the plan. Existing agent tests
+  included an MCP step, so this path was not covered.
+- **Commit:** `1a6004c`. Allow a zero-tool signed grant when the plan has no MCP steps while
+  preserving the exact grant-to-MCP-step length and authority checks. Added protocol and CodeMode
+  execution regression tests for agent-only plans.
+- **Executor:** restarted only `highlite-automation-executor-local.service` from clean `1a6004c`;
+  the tunnel was not restarted and its pinned origin is unchanged. Local and public
+  `POST /actions/run` returned 401 unauthenticated. A signed agent-only probe with an empty grant
+  returned HTTP 200 `stopped`/`inactive` from both local and public endpoints, confirming it now
+  passes signature and input validation.
+- **No other deployment change:** Convex remains at `3ac84a1` and the Portal Worker remains at
+  version `9cf7bdbc-e9cf-453e-8d63-ec602f3f7879`. No schema, index, environment, secret, or tunnel
+  change. The failed capture is not retried automatically; a new capture run can dispatch normally.
+- **Verification:** Root `pnpm check`, executor typecheck, and all 25 executor tests passed.
+
 ## Provider and specific model selection — 2026-12-16
 
 - **Commit:** `3ac84a1`. Generation and runtime choices now separate provider
