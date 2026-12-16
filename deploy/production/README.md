@@ -75,6 +75,12 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Firefox capture start fix — 2026-12-15
+
+- **Cause:** Firefox omits `displaySurface` from `MediaTrackSettings`. The SDK required it to equal `browser`, so starting a session in Firefox aborted immediately after the share picker.
+- **Fix:** `1f98828` accepts an omitted `displaySurface` while continuing to reject reported window or screen selections. Added a regression test and verified a real Firefox 157 session start, mark, still-frame capture, and stop.
+- **Portal Worker:** version `eabddfe4-1ad2-4190-9556-e0ca89886774` at 100%, deployment message `portal 1f98828b13c6`; previous version is `9d94a555-0a07-4e7f-a6cf-1b565956cc97`. Live `/embed/v2.js` SHA-256 is `fcfbfa32f163863a0077baedadbbb6a9b23e64746edfd3bbab397263f394748d`. No Convex or Homebox deployment changes were needed.
+
 ## Screenshot annotations and workflow controls — 2026-12-15
 
 - **Source:** `a658fe2`, `188a7e9`, and `0d47fae`. Still captures hide the SDK overlay
