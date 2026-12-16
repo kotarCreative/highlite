@@ -75,6 +75,38 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Bounded agent steps — 2026-12-16
+
+- **Commit:** `6442621`. Plans keep deterministic MCP steps compiled to Code Mode and add an
+  explicit `agent` step: an exact approved MCP tool list plus instruction, bounded to 6 model
+  turns and 8 total tool calls, with at most 4 agent steps per plan and agent write tools counted
+  toward the existing 10-write budget. Agent tools are validated against live connection
+  presets, each write tool is claimed once per run, uncertain writes never retry, and selected
+  frames can be passed to MCP tools through broker-resolved `$frame:<index>:<part>` placeholders.
+  Agent steps require disclosure marker version 4. Authoring/patch prompts, flow chart UI, run
+  trace, validators, executor broker, docs, and tests were updated.
+- **Executor:** restarted only `highlite-automation-executor-local.service` from `6442621`; the
+  tunnel was not restarted and its pinned origin is unchanged. Local and public
+  `POST /actions/run` returned `401` unauthenticated.
+- **Convex:** production `useful-salamander-394` deployed from clean `6442621` with message
+  `portal 6442621 bounded agent steps`. Schema validation passed with no indexes deleted and no
+  table, index, cron, environment, or secret change.
+- **Portal Worker:** version `ad1dd71d-037c-4ab6-922d-2fc669b4a379` at 100%, deployment
+  `b0d80755-a411-49b4-a2fd-63ece29af4c5`, message `portal 644262186000`. Previous rollback
+  version: `53b721a3-ac68-47f8-b255-c2e97ff4044c` (`portal b4ed0a9c17b4`). Live `/embed/v2.js`
+  SHA-256 is `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb` and
+  `/embed/compiler-v2.wasm` SHA-256 is
+  `b0c48138d14255d6754d68f4eabeb8da0fe63358aa0aeb12bf4c53672451a577` (both unchanged).
+- **Verification:** Root `pnpm check`, executor tests/typecheck/build check, and the production
+  dry run passed. Live `/` returned 307; `/sessions`, `/sign-in`, `/workflows`,
+  `/workflows/new`, and both embed assets returned 200. Anonymous Convex broker, queued-work,
+  and claim routes returned 401 with `Cache-Control: no-store`; upload without an allowed Origin
+  returned 403 `no-store`. Capture processor and landing-trial units stayed active and were not
+  restarted. Signed-in generation, a live agent step with model/MCP calls, and a production
+  capture were not exercised.
+- **Rollback:** roll the Worker back to `53b721a3-ac68-47f8-b255-c2e97ff4044c`; redeploy Convex
+  from `b4ed0a9` and restart only the local executor from the matching tree as a paired rollback.
+
 ## Annotation mark segmentation and frame guidance — 2026-12-15
 
 - **Compiler:** `b4ed0a9` groups annotation strokes drawn within 1.2 s (up to six) into one mark and selects the last stroke's keyframe with all group strokes attached, so partial drawings are not emitted as separate frames. The untriggered startup snapshot is omitted when other frames exist, preventing a toolbar-only first frame from being selected.
