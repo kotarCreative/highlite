@@ -75,6 +75,12 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Annotation toolbar and alignment fixes — 2026-12-15
+
+- **Toolbar flash:** `b89072b` hides only the annotation canvas while a still frame is sampled, keeping the toolbar visible instead of masking the whole SDK host. Portal Worker version `75ab763d-63c2-48c1-8093-d1ac8663b270` at 100%, deployment message `portal b89072b33ae3`.
+- **Alignment:** `5d22689` locates the page viewport inside Firefox/Zen window and display captures using Firefox screen geometry and scales the crop into capture pixels before saving stills. This follows Scrawl's target-frame normalization: annotations and compiler crops now share the captured viewport coordinate space instead of mapping onto browser chrome and sidebars. Covered by viewport-crop unit tests and a Firefox 157 capture with an 86 px chrome offset, cropped from 1280×806 to 1280×720.
+- **Portal Worker:** version `7016338c-9b4b-438a-9a5c-d9a7797ce2fe` at 100%, deployment message `portal 5d22689a925a`; previous version is `75ab763d-63c2-48c1-8093-d1ac8663b270`. Live `/embed/v2.js` SHA-256 is `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`. `pnpm check`, 137 SDK tests, and the v2 browser smoke passed. No Convex or Homebox changes were needed.
+
 ## Firefox capture start fix — 2026-12-15
 
 - **Cause:** Firefox omits `displaySurface` from `MediaTrackSettings`. The SDK required it to equal `browser`, so starting a session in Firefox aborted immediately after the share picker.
