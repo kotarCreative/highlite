@@ -1,6 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useAction, useMutation } from 'convex/react';
-import { ArrowLeft, ArrowRight, Pause, Play, Save, WandSparkles, Workflow } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Pause, Save, WandSparkles, Workflow } from 'lucide-react';
 import { useId, useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
@@ -28,7 +28,6 @@ import type { BuilderState } from './plan-workflow-model';
 import type {
   AutomationLifecycle,
   SessionAutomationDraft,
-  SessionAutomationSaved,
   SiteOption,
   WorkflowPlanPreview,
 } from './types';
@@ -72,7 +71,7 @@ function describeFailure(failure: unknown): string {
     case 'workspace_changed':
       return 'Workspace changed. Nothing was written.';
     case 'workflow_conflict':
-      return 'The saved revision or its approval changed. Reload and approve again.';
+      return 'The saved revision or its connections changed. Reload and save again.';
     case 'workflow_connections_required':
       return 'Choose connected MCP connections with eligible tools, then generate again.';
     case 'workflow_no_runnable_plan':
@@ -149,10 +148,7 @@ export function AutomationEditor({
     null,
   );
   const patchId = useId();
-  const [confirmedToken, setConfirmedToken] = useState<string | null>(null);
-  const [pending, setPending] = useState<'generate' | 'patch' | 'save' | 'enable' | 'pause' | null>(
-    null,
-  );
+  const [pending, setPending] = useState<'generate' | 'patch' | 'save' | 'pause' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const availableSiteIds = sites.map((site) => site.id);
@@ -160,12 +156,6 @@ export function AutomationEditor({
   const basicsValidation = validateBasics(basics, availableSiteIds);
   const siteResolution = resolveSiteTarget(embedId, sites);
   const siteMissing = embedId !== null && siteResolution.missing;
-  const chosenSiteLabel =
-    embedId === null
-      ? 'all sites'
-      : siteResolution.site
-        ? siteResolution.site.name
-        : 'an unavailable site';
   const chosenMcp = mcpConnectionChoices(integrations.connections, integrations.providers);
   const availableConnectionIds = chosenMcp
     .filter(({ connection }) => isConnected(connection))
@@ -202,14 +192,12 @@ export function AutomationEditor({
     (activeRevision === null || activeRevision !== savedRevision)
       ? savedPreview
       : null;
-  const approvalConfirmed = preview !== null && confirmedToken === preview.approvalToken;
   const activeSame = activeRevision !== null && activeRevision === savedRevision;
   const statusPresentation = automationStatusPresentation(lifecycle);
   const stepMeta = WIZARD_STEPS[wizardStepIndex(step)]!;
 
   function markEdited() {
     setDirty(true);
-    setConfirmedToken(null);
     setSavedPreview(null);
     setError(null);
   }
@@ -247,7 +235,6 @@ export function AutomationEditor({
     if (pending || !canContinue('tools', context)) return;
     setPending('generate');
     setError(null);
-    setConfirmedToken(null);
     try {
       const result = (await generateAction({
         expectedOrgId,
@@ -278,7 +265,6 @@ export function AutomationEditor({
       return;
     setPending('patch');
     setError(null);
-    setConfirmedToken(null);
     try {
       const result = await generateAction({
         expectedOrgId,
@@ -304,11 +290,10 @@ export function AutomationEditor({
     }
   }
 
-  async function saveDraft(): Promise<SessionAutomationSaved | null> {
-    if (!generated || !generatedCurrent || pending || !basicsValidation.ok) return null;
+  async function saveAndEnable() {
+    if (!generated || !generatedCurrent || pending || !basicsValidation.ok) return;
     setPending('save');
     setError(null);
-    setConfirmedToken(null);
     try {
       const result = automationId
         ? await saveMutation({
@@ -354,34 +339,27 @@ export function AutomationEditor({
       setPatchInstruction('');
       setDirty(false);
       setLifecycle(result.status);
-      return result;
-    } catch (failure) {
-      setError(describeFailure(failure));
-      return null;
-    } finally {
-      setPending(null);
-    }
-  }
-
-  async function enableRevision() {
-    if (!automationId || !preview || !approvalConfirmed || pending) return;
-    setPending('enable');
-    setError(null);
-    try {
-      await enableMutation({
-        expectedOrgId,
-        automationId,
-        revision: savedRevision,
-        expectedActiveRevision: activeRevision,
-        approvalToken: preview.approvalToken,
-      });
-      setActiveRevision(savedRevision);
-      setLifecycle('enabled');
-      setConfirmedToken(null);
-      await navigate({
-        to: '/workflows/$automationId',
-        params: { automationId },
-      });
+      if (!result.planPreview) {
+        setError(
+          `Revision ${result.revision} was saved, but it could not be enabled because the server did not return an enable token. Save again to retry.`,
+        );
+        return;
+      }
+      try {
+        await enableMutation({
+          expectedOrgId,
+          automationId: result.id,
+          revision: result.revision,
+          expectedActiveRevision: activeRevision,
+          approvalToken: result.planPreview.approvalToken,
+        });
+        setActiveRevision(result.revision);
+        setLifecycle('enabled');
+      } catch (failure) {
+        setError(
+          `Revision ${result.revision} was saved, but it could not be enabled. ${describeFailure(failure)}`,
+        );
+      }
     } catch (failure) {
       setError(describeFailure(failure));
     } finally {
@@ -408,15 +386,10 @@ export function AutomationEditor({
     }
   }
 
-  async function saveAndOpen() {
-    const saved = await saveDraft();
-    if (!saved) return;
-    await navigate({ to: '/workflows/$automationId', params: { automationId: saved.id } });
-  }
-
   const flowSteps = generated?.steps.length ? generated.steps : (preview?.steps ?? []);
   const flowPlan = generated?.plan ?? initial?.draft.plan;
-  const canSave = generated !== null && generatedCurrent && basicsValidation.ok;
+  const canSave =
+    generated !== null && generatedCurrent && basicsValidation.ok && (dirty || !activeSame);
 
   return (
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
@@ -633,31 +606,36 @@ export function AutomationEditor({
                     </span>
                   </div>
 
-                  {automationId && savedRevision > 0 ? (
-                    <section className="space-y-2">
-                      <div className="space-y-1">
-                        <Label htmlFor={patchId}>Patch plan</Label>
-                        <p
-                          id={`${patchId}-help`}
-                          className="text-xs leading-5 text-muted-foreground"
-                        >
-                          Request a change to the saved plan. The authoring model sees your request
-                          and saved plan, not recordings; your prompt and enabled revision stay
-                          unchanged.
-                          {patchBase ? ' Previewing again replaces this unsaved patch.' : ''}
-                        </p>
-                      </div>
-                      <Textarea
-                        id={patchId}
-                        aria-describedby={`${patchId}-help`}
-                        rows={2}
-                        value={patchInstruction}
-                        maxLength={MAX_AUTOMATION_PROMPT}
-                        placeholder="Use a specific issue title based on what failed in the recording."
-                        disabled={pending !== null || !canPatch}
-                        onChange={(event) => setPatchInstruction(event.target.value)}
-                      />
-                      <div className="flex flex-wrap items-center gap-2">
+                  <div className="space-y-3">
+                    {automationId && savedRevision > 0 ? (
+                      <section className="space-y-2">
+                        <div className="space-y-1">
+                          <Label htmlFor={patchId}>Patch plan</Label>
+                          <p
+                            id={`${patchId}-help`}
+                            className="text-xs leading-5 text-muted-foreground"
+                          >
+                            Request a change to the saved plan. The authoring model sees your
+                            request and saved plan, not recordings; your prompt and enabled revision
+                            stay unchanged.
+                            {patchBase ? ' Previewing again replaces this unsaved patch.' : ''}
+                          </p>
+                        </div>
+                        <Textarea
+                          id={patchId}
+                          aria-describedby={`${patchId}-help`}
+                          rows={2}
+                          value={patchInstruction}
+                          maxLength={MAX_AUTOMATION_PROMPT}
+                          placeholder="Use a specific issue title based on what failed in the recording."
+                          disabled={pending !== null || !canPatch}
+                          onChange={(event) => setPatchInstruction(event.target.value)}
+                        />
+                      </section>
+                    ) : null}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {automationId && savedRevision > 0 ? (
                         <Button
                           type="button"
                           size="sm"
@@ -668,35 +646,7 @@ export function AutomationEditor({
                           <WandSparkles aria-hidden="true" />
                           Preview patch
                         </Button>
-                        {!canPatch ? (
-                          <p className="text-xs text-muted-foreground">
-                            {!generatedFromSaved && !patchBase
-                              ? 'Save or discard the regenerated plan before patching.'
-                              : builder.prompt !== generatedBuilder?.prompt
-                                ? 'Restore the saved prompt to patch the current plan.'
-                                : !patchKeepsRuntimeModel
-                                  ? 'Restore the saved runtime model to patch the current plan.'
-                                  : 'Choose an authoring model and connected tools to patch this plan.'}
-                          </p>
-                        ) : null}
-                      </div>
-                      {patchedSteps ? (
-                        <div role="status" className="space-y-1 text-sm">
-                          <p className="font-medium">Unsaved patch</p>
-                          {Object.entries(patchedSteps).map(([change, ids]) =>
-                            ids.length ? (
-                              <p key={change} className="break-words text-xs text-muted-foreground">
-                                <span className="capitalize">{change}</span>: {ids.join(', ')}
-                              </p>
-                            ) : null,
-                          )}
-                        </div>
                       ) : null}
-                    </section>
-                  ) : null}
-
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
                         size="sm"
@@ -707,6 +657,17 @@ export function AutomationEditor({
                         <Workflow aria-hidden="true" />
                         {generated ? 'Regenerate full plan' : 'Generate plan'}
                       </Button>
+                      {automationId && savedRevision > 0 && !canPatch ? (
+                        <p className="text-xs text-muted-foreground">
+                          {!generatedFromSaved && !patchBase
+                            ? 'Save or discard the regenerated plan before patching.'
+                            : builder.prompt !== generatedBuilder?.prompt
+                              ? 'Restore the saved prompt to patch the current plan.'
+                              : !patchKeepsRuntimeModel
+                                ? 'Restore the saved runtime model to patch the current plan.'
+                                : 'Choose an authoring model and connected tools to patch this plan.'}
+                        </p>
+                      ) : null}
                       {generated ? (
                         <p role="status" className="text-xs text-muted-foreground">
                           {generatedCurrent
@@ -723,6 +684,19 @@ export function AutomationEditor({
                         </p>
                       )}
                     </div>
+
+                    {patchedSteps ? (
+                      <div role="status" className="space-y-1 text-sm">
+                        <p className="font-medium">Unsaved patch</p>
+                        {Object.entries(patchedSteps).map(([change, ids]) =>
+                          ids.length ? (
+                            <p key={change} className="break-words text-xs text-muted-foreground">
+                              <span className="capitalize">{change}</span>: {ids.join(', ')}
+                            </p>
+                          ) : null,
+                        )}
+                      </div>
+                    ) : null}
 
                     {flowPlan && flowSteps.length > 0 ? (
                       <div className="motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">
@@ -752,18 +726,16 @@ export function AutomationEditor({
                           ? 'Preparing patch…'
                           : 'Generating…'
                         : pending === 'save'
-                          ? 'Saving…'
-                          : pending === 'enable'
-                            ? 'Enabling…'
-                            : pending === 'pause'
-                              ? 'Pausing…'
-                              : dirty
-                                ? 'Unsaved changes. Save to approve this exact plan.'
-                                : automationId
-                                  ? `Draft revision ${savedRevision} is saved.${
-                                      activeSame ? ' This revision is enabled.' : ''
-                                    }`
-                                  : 'Not saved yet.'}
+                          ? 'Saving & enabling…'
+                          : pending === 'pause'
+                            ? 'Pausing…'
+                            : dirty
+                              ? 'Unsaved changes. Save to enable this revision.'
+                              : automationId
+                                ? activeSame
+                                  ? `Revision ${savedRevision} is saved and enabled.`
+                                  : `Revision ${savedRevision} is saved.`
+                                : 'Not saved yet.'}
                     </p>
                     {initial === null && automationId ? (
                       <Button
@@ -782,39 +754,9 @@ export function AutomationEditor({
                     ) : null}
                   </div>
 
-                  {preview ? (
-                    <div className="space-y-2 rounded-lg border border-highlight/40 bg-highlight/10 p-3">
-                      <label className="flex items-start gap-2.5 text-xs leading-5">
-                        <input
-                          type="checkbox"
-                          checked={approvalConfirmed}
-                          disabled={pending !== null}
-                          onChange={(event) =>
-                            setConfirmedToken(event.target.checked ? preview.approvalToken : null)
-                          }
-                          className="mt-0.5 size-4 accent-primary"
-                        />
-                        <span>
-                          I approve running exactly the steps shown for revision {preview.revision}{' '}
-                          for {chosenSiteLabel}.
-                          {activeRevision !== null && !activeSame
-                            ? ` Revision ${activeRevision} stays enabled until this succeeds.`
-                            : ''}
-                        </span>
-                      </label>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={approvalConfirmed ? 'highlight' : 'outline'}
-                        disabled={pending !== null || !approvalConfirmed}
-                        onClick={() => void enableRevision()}
-                      >
-                        <Play aria-hidden="true" /> Approve &amp; enable
-                      </Button>
-                    </div>
-                  ) : automationId && savedRevision > 0 && !dirty ? (
+                  {!preview && !activeSame && automationId && savedRevision > 0 && !dirty ? (
                     <p className="text-xs leading-5 text-muted-foreground">
-                      Approval is unavailable until the saved plan and its connections validate.
+                      Enabling is unavailable until the saved plan and its connections validate.
                       Generate again after reconnecting.
                     </p>
                   ) : null}
@@ -845,21 +787,12 @@ export function AutomationEditor({
                   <Button
                     type="button"
                     size="sm"
-                    variant={canSave && !approvalConfirmed ? 'highlight' : 'outline'}
+                    variant={canSave ? 'highlight' : 'outline'}
                     disabled={pending !== null || !canSave}
-                    onClick={() => void saveDraft()}
+                    onClick={() => void saveAndEnable()}
                   >
                     <Save aria-hidden="true" />
-                    {automationId ? 'Save changes' : 'Create inactive draft'}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={pending !== null || !canSave}
-                    onClick={() => void saveAndOpen()}
-                  >
-                    Save &amp; open
+                    Save &amp; enable
                   </Button>
                   {activeRevision !== null ? (
                     <Button

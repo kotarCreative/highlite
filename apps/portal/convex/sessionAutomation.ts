@@ -1441,7 +1441,7 @@ function draftFieldsFor(
   };
 }
 
-/** Create a named, inactive draft. Enabling remains a separate explicit step. */
+/** Create a named draft. The editor enables the returned revision using its fresh preview. */
 export const createDraft = mutation({
   args: {
     expectedOrgId: v.string(),
@@ -1707,10 +1707,13 @@ export const enable = mutation({
     }
     const gated = requireGatedPlan(
       await gateWorkflowPlan(ctx, workspace._id, row.plan, row.judgeModel),
-      'A selected connection changed. Regenerate and approve the plan.',
+      'A selected connection changed. Regenerate and save the plan.',
     );
     if (!args.approvalToken)
-      return appError('workflow_conflict', 'Review the exact plan again before enabling it.');
+      return appError(
+        'workflow_conflict',
+        'Reload and save the exact plan again before enabling it.',
+      );
     const approval = await planApprovalInput(
       {
         orgId: tenant.orgId,

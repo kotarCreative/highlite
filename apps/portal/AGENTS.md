@@ -372,10 +372,13 @@ prompt, choose an assigned site (or all sites), choose an authoring provider and
 select MCP connections, and optionally choose a runtime provider and specific model, then generate
 a provider-agnostic workflow. The authoring model sees the prompt and eligible MCP
 tool metadata; when previewing a patch it also sees the saved plan and change request. It never
-sees a recording or invokes a tool. Saving a draft stays side-effect-free and never enables it.
-Enabling publishes an exact, approved revision with tested, same-workspace connections and its
-site target snapshot. Connection or site changes invalidate the active grants. Never activate or
-replay legacy graph or automation drafts.
+sees a recording or invokes a tool. Saving in the editor creates or updates the revision and
+immediately enables that exact saved revision using the server-issued preview token; there is no
+separate approval checkbox. Enabling publishes an exact, validated revision with tested,
+same-workspace connections and its site target snapshot. Connection or site changes invalidate the
+active grants. If automatic enabling fails, the saved revision stays intact, any previous active
+revision remains active, and the error stays visible for retry. Never activate or replay legacy
+graph or automation drafts.
 
 - **Site targeting.** A site target is the server-resolved `embeds._id` for an embed in the same
   workspace, never an origin, public key, metadata, or capability. An absent target is the
@@ -383,9 +386,10 @@ replay legacy graph or automation drafts.
   upload persists its server-resolved `embedId` through reserve/finalize; a targeted activation
   dispatches only when the capture's `embedId` equals the activation snapshot and that embed still
   exists in the same workspace. Captures without an `embedId` never match a targeted automation.
-  Draft target changes bump the revision and leave the current active revision on its old target
-  until a fresh approval and explicit enable; approval tokens bind the target and invalidate on
-  target change. A deleted site fails closed: it cannot be enabled, ready/preview state goes
+  Draft target changes bump the revision and saving enables the new target snapshot on success; if
+  enabling fails, the current active revision stays on its old target. Approval tokens bind the
+  target and invalidate on target change. A deleted site fails closed: it cannot be enabled,
+  ready/preview state goes
   false/omitted, and queued/running runs and broker calls stop. `embeds.siteOptions` is
   admin/owner-only and returns only id/name/origin with no token or public key.
 
@@ -400,10 +404,11 @@ replay legacy graph or automation drafts.
   activation.
 - The guided editor has three steps (name & prompt, models & tools, generate/review/save) with
   Back/Continue and current-step validation. On wide screens the step title/description sits at the
-  left and one form card for the current step at the right; narrow screens stack. Enabling requires
-  an explicit checkbox approval of the exact saved preview; creating an inactive draft stays
-  available and never enables implicitly. An approval token binds the workspace, automation id,
-  saved revision, site target, plan digest, and every model/MCP connection pin.
+  left and one form card for the current step at the right; narrow screens stack. The review step
+  offers one **Save & enable** action: saving creates or updates the revision and immediately
+  enables that exact saved revision using the fresh server preview token. There is no separate
+  approval checkbox. An approval token binds the workspace, automation id, saved revision, site
+  target, plan digest, and every model/MCP connection pin, and the server revalidates it on enable.
 - Enabling is capped at **5 enabled automations** per workspace. One processed capture fans out to
   at most **5** enabled automations, deduplicated by the `(captureId, automationId)` index, and the
   existing **20 runs/hour** workspace-wide cap applies across all automations. Exhausted capacity
@@ -441,14 +446,15 @@ replay legacy graph or automation drafts.
   the canonical plan. Validation failures are sent back to the authoring model as bounded repair
   turns (at most three), so it can correct its own draft or patch without forcing a user retry.
 - Patch authoring uses the current saved revision as its base, applies bounded step edits, and
-  revalidates the full resulting plan. Preview neither saves nor enables the plan, and the
-  existing revision and approval checks still govern saving and enabling it.
+  revalidates the full resulting plan. Preview neither saves nor enables the plan; saving the
+  reviewed result enables the new revision automatically, and the existing revision and approval
+  checks still govern it.
 - Catalog tools use their operator-pinned `read`/`automatic` modes. Workspace custom/OAuth MCP
   endpoints follow their configured permission preset in both generation and runtime: Read-only
   is eligible for reads only; legacy non-destructive write is eligible for reads and non-destructive
   writes; Full access is eligible for all discovered tools including destructive ones. Write and
-  destructive steps remain explicit in the reviewed plan and require exact approval; unsupported
-  tools or arguments are rejected visibly rather than guessed. A plan may contain no judge or
+  destructive steps remain explicit in the reviewed plan that saving enables; unsupported tools
+  or arguments are rejected visibly rather than guessed. A plan may contain no judge or
   agent step; in that case it is deterministic and makes zero model calls at runtime.
 - Deterministic MCP, condition, and stop steps are fixed by the written plan, not a model turn.
   A generated plan is rendered as the exact flowchart and compiled by the canonical
@@ -502,9 +508,10 @@ replay legacy graph or automation drafts.
   Atomically claim each write step once and never retry after uncertainty. Pause revokes future
   broker calls, not requests already in flight.
 - The overview returns an exact `approvalToken` bound to the saved draft revision, plan digest,
-  and every model/MCP connection scope, credential, and update pin. Enabling requires that token
-  and revalidates it; a changed revision, plan, connection, or credential requires a fresh
-  preview. The token is never stored in Convex.
+  and every model/MCP connection scope, credential, and update pin. The editor uses the fresh
+  token returned when saving to enable that exact revision automatically, and enable revalidates
+  it; a changed revision, plan, connection, or credential requires a fresh preview. The token is
+  never stored in Convex.
 - **Disclosure is mode-specific.** Any plan with a judge or agent step requires marker version 4
   because either may pull recorded interaction context and selected screenshots. A deterministic
   plan with any write step requires marker version 3. A deterministic read-only plan requires
@@ -1092,8 +1099,8 @@ or generated guidelines.
   capture uploads persist the server-resolved `embedId` and reject cross-site retry/finalize
   mismatches; dispatch/live checks match only the same live site id, ignore legacy captures for
   targeted activations, keep All sites workspace-wide, fail closed on site deletion, bind
-  approval tokens to the target, and leave an active revision on its old target until a new
-  revision is explicitly approved and enabled.
+  approval tokens to the target, enable a saved revision on its new target, and leave an active
+  revision on its old target if enabling the new revision fails.
 - Keep the real-WASM test opt-in as `embed:verify` (`scripts/verify-wasm.mjs`). It builds the
   WASM and checks golden parity for `fixtures/capture.json` (bundle and keyframes) and
   `fixtures/form-capture.json` (report), asserts that a sensitive form-fixture marker is

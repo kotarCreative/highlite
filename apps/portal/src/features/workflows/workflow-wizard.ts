@@ -24,8 +24,7 @@ export const WIZARD_STEPS: readonly WizardStep[] = [
   {
     id: 'review',
     title: 'Generate, review & save',
-    description:
-      'Review each step before saving. The draft stays inactive until you approve and enable it.',
+    description: 'Review each step, then save to enable this revision.',
   },
 ] as const;
 

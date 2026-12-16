@@ -34,9 +34,9 @@ function describeFailure(failure: unknown): string {
     case 'workspace_changed':
       return 'Workspace changed. Nothing was written.';
     case 'workflow_conflict':
-      return 'The saved revision or its approval changed. Reload and approve again.';
+      return 'The saved revision or its connections changed. Reload and save again.';
     case 'workflow_connections_required':
-      return 'A selected connection changed. Edit this automation, regenerate, and approve again.';
+      return 'A selected connection changed. Edit this automation, regenerate, and save again.';
     case 'workflow_not_configured':
       return 'Operator setup required.';
     case 'automation_not_found':
@@ -69,7 +69,6 @@ function AutomationDetailData({
   const enableMutation = useMutation(api.sessionAutomation.enable);
   const pauseMutation = useMutation(api.sessionAutomation.pause);
   const removeMutation = useMutation(api.sessionAutomation.remove);
-  const [confirmedToken, setConfirmedToken] = useState<string | null>(null);
   const [pending, setPending] = useState<'enable' | 'pause' | 'delete' | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<{ title: string; description: string } | null>(null);
@@ -123,7 +122,6 @@ function AutomationDetailData({
 
   const projection = projectAutomationDetail(detail);
   const preview = detail.planPreview;
-  const approvalConfirmed = preview !== undefined && confirmedToken === preview.approvalToken;
   const legacyDraft = detail.draft.revision > 0 && detail.draft.plan === undefined;
   const sites: SiteOption[] = siteOptions.data.map((site) => ({
     id: site._id,
@@ -133,7 +131,7 @@ function AutomationDetailData({
   const siteTargets = automationDetailSiteTargets(detail, sites);
   const draftSite = siteTargets.draft;
   const activeSite = siteTargets.active;
-  const approvalSiteLabel =
+  const previewSiteLabel =
     detail.draft.embedId == null
       ? 'all sites'
       : draftSite.site
@@ -141,7 +139,7 @@ function AutomationDetailData({
         : 'the selected site';
 
   async function enableRevision() {
-    if (!preview || !approvalConfirmed || pending) return;
+    if (!preview || pending) return;
     setPending('enable');
     setError(null);
     try {
@@ -152,7 +150,6 @@ function AutomationDetailData({
         expectedActiveRevision: detail!.activeRevision,
         approvalToken: preview.approvalToken,
       });
-      setConfirmedToken(null);
     } catch (failure) {
       setError({ title: 'Couldn’t update this automation', description: describeFailure(failure) });
     } finally {
@@ -300,8 +297,8 @@ function AutomationDetailData({
           <AlertTitle>This automation needs attention</AlertTitle>
           <AlertDescription>
             An enabled connection, its credential, or the assigned site changed. Edit this
-            automation, choose an available site if needed, regenerate the plan, and approve the new
-            revision.
+            automation, choose an available site if needed, regenerate the plan, and save the new
+            revision to enable it.
           </AlertDescription>
         </Alert>
       ) : null}
@@ -313,7 +310,7 @@ function AutomationDetailData({
             {draftSite.missing ? (
               <p>
                 Saved revision {detail.draft.revision} targets a site that no longer exists, so its
-                preview is unavailable and it cannot be approved or run. Edit this automation to
+                preview is unavailable and it cannot be enabled or run. Edit this automation to
                 choose an available site or All sites.
               </p>
             ) : null}
@@ -321,7 +318,7 @@ function AutomationDetailData({
               <p>
                 Enabled revision {detail.activeRevision ?? ''} targets a site that no longer exists
                 and no longer dispatches captures. Edit this automation to choose an available site
-                or All sites and approve a new revision.
+                or All sites and save a new revision to enable it.
               </p>
             ) : null}
           </AlertDescription>
@@ -342,45 +339,29 @@ function AutomationDetailData({
         <Alert>
           <AlertTitle>Paused</AlertTitle>
           <AlertDescription>
-            New recordings will not start this automation. Edit and approve a saved revision to
-            enable it again.
+            New recordings will not start this automation. Edit this automation and save a revision
+            to enable it again.
           </AlertDescription>
         </Alert>
       ) : null}
 
       {projection.canApprove && preview ? (
         <div className="space-y-2 rounded-xl border border-highlight/40 bg-highlight/10 px-4 py-3">
-          <p className="text-sm font-medium">Approve this exact saved revision</p>
+          <p className="text-sm font-medium">Enable this exact saved revision</p>
           <p className="text-xs leading-5 text-muted-foreground">
-            Enabling publishes revision {preview.revision} for {approvalSiteLabel} with its current
-            connection pins. A changed plan, connection, credential, or site requires a fresh
-            review.
+            Enabling publishes revision {preview.revision} for {previewSiteLabel} with its current
+            connection pins. A changed plan, connection, credential, or site requires saving again.
             {detail.activeRevision !== null && detail.activeRevision !== preview.revision
               ? ` Revision ${detail.activeRevision} stays enabled until this succeeds.`
               : ''}
           </p>
-          <label className="flex items-start gap-2.5 text-xs leading-5">
-            <input
-              type="checkbox"
-              checked={approvalConfirmed}
-              disabled={pending !== null}
-              onChange={(event) =>
-                setConfirmedToken(event.target.checked ? preview.approvalToken : null)
-              }
-              className="mt-0.5 size-4 accent-primary"
-            />
-            <span>
-              I approve running exactly the steps shown for revision {preview.revision} for{' '}
-              {approvalSiteLabel}.
-            </span>
-          </label>
           <Button
             type="button"
             size="sm"
-            disabled={pending !== null || !approvalConfirmed}
+            disabled={pending !== null}
             onClick={() => void enableRevision()}
           >
-            <Play aria-hidden="true" /> Approve &amp; enable
+            <Play aria-hidden="true" /> Enable revision
           </Button>
         </div>
       ) : null}
@@ -394,7 +375,7 @@ function AutomationDetailData({
             <p className="mt-1 max-w-2xl text-xs leading-5 text-muted-foreground">
               {detail.canvas?.source === 'active'
                 ? 'This is the plan the enabled revision runs. Every step and argument is exact.'
-                : 'This is the latest saved draft. It runs only after an explicit approval and enable.'}
+                : 'This is the latest saved draft. It runs only after it is explicitly enabled.'}
             </p>
           </div>
           {detail.canvas ? (

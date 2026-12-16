@@ -6,7 +6,7 @@ Implemented locally as the replacement for the two authoring modes. This documen
 
 1. An owner or admin writes a prompt, selects a model, and chooses MCP connections. Generation sees only the prompt and eligible tool descriptions and schemas. It does not receive recordings or invoke MCP tools to draft the workflow.
 2. The model proposes a bounded, structured workflow using general steps: call an eligible MCP tool, branch on a condition, ask the model for a decision, or stop. The server validates the plan and its argument sources against the selected connections. The flowchart renders that same plan, showing each branch, data source, model step, and exact external operation. The model does not supply executable JavaScript or a separate flowchart.
-3. The admin can refine the prompt and regenerate the draft. Draft changes do not affect the active revision. **Approve & enable** publishes the exact reviewed plan and its connection grants. A stale preview or changed grant requires fresh review. Retire the two old automation modes rather than migrating or replaying them.
+3. The admin can refine the prompt and regenerate the draft. Draft changes do not affect the active revision. **Save & enable** saves the exact reviewed plan and immediately publishes it with its connection grants. A stale preview or changed grant requires regenerating and saving again. Retire the two old automation modes rather than migrating or replaying them.
 
 ## Execute with OpenCode Code Mode
 

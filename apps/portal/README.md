@@ -652,17 +652,17 @@ needed to stay within the executor's 8 KiB protocol bound and fail closed if sti
 It proposes a bounded plan; the server validates the exact tools, argument mappings,
 and live connection pins. Validation failures are returned to the authoring model for a bounded
 number of repair attempts before an error is shown, then the executable flowchart appears.
-Regenerate after edits, save an inactive draft, or explicitly approve the exact saved revision
-and choose **Approve & enable**.
-Saving never enables implicitly, and enabling a new revision never silently replaces the active
-one without the explicit approval.
+Regenerate after edits or use **Save & enable** to save the latest revision and enable it
+automatically. There is no separate approval checkbox. If enabling fails, the saved revision stays
+intact, the previous active revision remains active, and the error stays visible for retry.
 
 To change a saved plan without regenerating it, open **Edit → Patch plan**. Describe only the
 change you want, such as “Use a concise Linear title based on what failed in the recording.
-Keep the issue description and destination unchanged.” The authoring model uses your request
-and the saved plan, not a recording. **Preview patch** lists the affected steps beside the updated
-flow; rejected patches get the same bounded validation repair turns. Save the revision if it looks right. The original prompt and any enabled revision stay
-unchanged, and enabling the new revision requires approval again.
+Keep the issue description and destination unchanged.” **Preview patch** sits inline with
+**Regenerate full plan** and lists the affected steps beside the updated flow; rejected patches get
+the same bounded validation repair turns. **Save & enable** saves the patched revision and enables
+it automatically. The original prompt stays unchanged, and the previous active revision remains
+active if enabling fails.
 
 For example: “When a recording shows a bug, create a Linear issue for the Engineering team.”
 Select a Linear connection that permits writes and a runtime model so the plan can decide whether
@@ -715,17 +715,16 @@ the selected eligible list or widens arguments. Catalog tools use their operator
 Workspace custom/OAuth MCP connections follow their configured preset in both generation and
 runtime: **Read-only** allows reads only, a legacy non-destructive write connection allows reads
 and non-destructive writes, and **Full access** allows all discovered tools including destructive
-ones. Every write or destructive step remains explicit in the reviewed plan and requires exact
-approval.
+ones. Every write or destructive step remains explicit in the reviewed plan that saving enables.
 
 Editing the prompt, authoring/judgment model, or MCP connections requires regenerating and
-re-approving the plan. Changing the assigned site or name bumps the saved revision and requires a
-fresh approval; it does not retarget an already enabled revision until the new revision is
-explicitly enabled. Approval tokens bind the site target. Saving a draft changes nothing;
-**Approve & enable** publishes the exact saved revision, site target, and connection pins.
-Removing the assigned site makes the draft preview unavailable and disables that assignment
-without implicitly moving it to another site; edit and choose an available site or **All sites**.
-Pausing stops new dispatch and revokes further broker requests.
+saving the plan. Changing the assigned site or name bumps the revision, and **Save & enable**
+publishes the exact saved revision, site target, and connection pins automatically. Approval
+tokens bind the site target and are revalidated by the server; if enabling fails, the previous
+active revision stays on its old target. Removing the assigned site makes the draft preview
+unavailable and disables that assignment without implicitly moving it to another site; edit and
+choose an available site or **All sites**. Pausing stops new dispatch and revokes further broker
+requests.
 
 Only recordings uploaded from the assigned site (or any site for **All sites**) with the
 disclosure required by the approved plan after activation qualify. Captures retain the
