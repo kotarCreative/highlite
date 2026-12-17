@@ -75,6 +75,24 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Team, integrations, and skeleton polish — 2026-12-16
+
+- **Commit:** `f4d09fb`. Team members render as divided rows with pending invitations above them (the card is hidden when none are pending). Integrations shows full-width connection rows with **Add provider** and **Add MCP** dropdown buttons in the Connections header and removes the redundant available-connections catalog. All portal skeleton loaders now mirror their current page/row/card layouts.
+- **Portal Worker:** version `4d727666-3109-470d-b98b-938c83e365a0` at 100%, deployment
+  `dae67afb-c655-4d88-bcfa-24b9af089d01`, message `portal f4d09fbb6eed`. Previous rollback
+  version: `4744bbb2-aa4f-4e68-baff-26ae4e5d6061` (deployment
+  `3e27c367-b0ff-48f8-8357-078e9f47a093`, message `portal c23c22cef5c1`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`.
+- **No other deployment change:** Convex remains at `ce69edf`, the automation executor is
+  unchanged, and the capture processor and landing trial were not changed or restarted. No
+  tunnel or secret changes.
+- **Verification:** Root `pnpm check` passed before commit, and the production deploy script
+  passed build, dry run, and publish. Live `/` returned 307, and `/sessions`, `/sign-in`,
+  `/workspace`, and `/integrations` returned 200. `/embed/v2.js` returned 200 with the
+  unchanged SHA-256 above.
+- **Rollback:** roll the Worker back to version `4744bbb2-aa4f-4e68-baff-26ae4e5d6061`; no
+  Convex, executor, processor, or trial rollback is needed.
+
 ## Site list rows and hidden keys — 2026-12-16
 
 - **Commit:** `c23c22c`. The sites page renders registered sites as a divided row list instead of
