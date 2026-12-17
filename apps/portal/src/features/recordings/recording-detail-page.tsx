@@ -37,9 +37,9 @@ function RecordingErrorNotice({
 
 function RecordingInteractionRowsSkeleton() {
   return (
-    <div className="divide-y rounded-lg border px-4">
+    <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card shadow-sm">
       {[0, 1, 2].map((index) => (
-        <div key={index} className="flex min-w-0 gap-3 py-3">
+        <div key={index} className="flex min-w-0 gap-3 px-4 py-3.5 sm:gap-4 sm:px-5">
           <Skeleton className="h-4 w-10 shrink-0" />
           <div className="min-w-0 flex-1 space-y-1.5">
             <Skeleton className="h-4 w-2/3 max-w-xl" />
@@ -56,17 +56,21 @@ function RecordingFrameGridSkeleton() {
     <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
       {[0, 1, 2].map((index) => (
         <figure key={index} className="min-w-0">
-          <Skeleton className="aspect-[16/10] w-full rounded-lg" />
-          <figcaption className="mt-2 space-y-2">
-            <div className="flex items-baseline gap-2">
-              <Skeleton className="h-3 w-10 shrink-0" />
-              <Skeleton className="h-4 w-2/3 max-w-full" />
+          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+            <div className="p-3 sm:p-4">
+              <Skeleton className="aspect-[16/10] w-full rounded-lg" />
             </div>
-            <div className="space-y-0.5">
-              <Skeleton className="h-3 w-16" />
-              <Skeleton className="h-4 w-full" />
-            </div>
-          </figcaption>
+            <figcaption className="space-y-3 border-t border-border/70 px-4 py-3.5 sm:px-5 sm:py-4">
+              <div className="flex items-baseline gap-2.5">
+                <Skeleton className="h-4 w-10 shrink-0 rounded-md" />
+                <Skeleton className="h-4 w-2/3 max-w-full" />
+              </div>
+              <div className="space-y-1 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5">
+                <Skeleton className="h-3 w-16" />
+                <Skeleton className="h-4 w-full" />
+              </div>
+            </figcaption>
+          </div>
         </figure>
       ))}
     </div>
@@ -125,7 +129,12 @@ function RecordingHeading({ recording }: { recording: ProcessedRecording }) {
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
             <span>Uploaded {formatSessionDate(recording.createdAt)}</span>
             <span>Available until {formatSessionDate(recording.expiresAt)}</span>
-            <span className="font-mono text-xs break-all">{recording.sessionId}</span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">Session ID</span>
+              <code className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-foreground select-all">
+                {recording.sessionId}
+              </code>
+            </span>
           </div>
         }
       />

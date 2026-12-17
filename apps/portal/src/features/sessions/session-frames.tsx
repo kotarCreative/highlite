@@ -28,40 +28,44 @@ function SessionFrame({
 
   return (
     <figure className="min-w-0">
-      <div className="relative aspect-[16/10] overflow-hidden rounded-lg border border-border bg-muted/40">
-        {failed ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground">
-            <ImageOff aria-hidden="true" className="size-5" />
-            <p>Screenshot unavailable</p>
+      <div className="flex h-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+        <div className="p-3 sm:p-4">
+          <div className="relative aspect-[16/10] overflow-hidden rounded-lg border border-border bg-muted/40">
+            {failed ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground">
+                <ImageOff aria-hidden="true" className="size-5" />
+                <p>Screenshot unavailable</p>
+              </div>
+            ) : (
+              <img
+                src={source}
+                alt={`Screenshot ${frameNumber} of ${frameCount}`}
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                onError={() => setFailed(true)}
+                className="h-full w-full object-contain"
+              />
+            )}
+            <Badge
+              aria-hidden="true"
+              variant="secondary"
+              className="absolute top-2 left-2 border border-border/60 font-mono text-[0.6875rem] font-normal shadow-sm"
+            >
+              {frameNumber} / {frameCount}
+            </Badge>
           </div>
-        ) : (
-          <img
-            src={source}
-            alt={`Screenshot ${frameNumber} of ${frameCount}`}
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            onError={() => setFailed(true)}
-            className="h-full w-full object-contain"
-          />
-        )}
-        <Badge
-          aria-hidden="true"
-          variant="secondary"
-          className="absolute top-2 left-2 border border-border/60 font-mono text-[0.6875rem] font-normal shadow-sm"
-        >
-          {frameNumber} / {frameCount}
-        </Badge>
+        </div>
+        {narration ? (
+          <figcaption className="flex-1 space-y-1 border-t border-border/70 px-4 py-3.5 sm:px-5 sm:py-4">
+            <span className="block text-[0.6875rem] font-semibold tracking-wide text-muted-foreground uppercase">
+              Narration
+            </span>
+            <p className="text-sm leading-6 break-words text-foreground">{narration}</p>
+          </figcaption>
+        ) : null}
       </div>
-      {narration ? (
-        <figcaption className="mt-2 space-y-0.5">
-          <span className="block text-[0.6875rem] font-semibold tracking-wide text-muted-foreground uppercase">
-            Narration
-          </span>
-          <span className="block text-sm leading-5 break-words text-foreground">{narration}</span>
-        </figcaption>
-      ) : null}
     </figure>
   );
 }

@@ -99,11 +99,15 @@ function SessionDetailSkeleton() {
         <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2].map((index) => (
             <figure key={index} className="min-w-0">
-              <Skeleton className="aspect-[16/10] w-full rounded-lg" />
-              <figcaption className="mt-2 space-y-1">
-                <Skeleton className="h-3 w-20" />
-                <Skeleton className="h-4 w-3/4 max-w-full" />
-              </figcaption>
+              <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+                <div className="p-3 sm:p-4">
+                  <Skeleton className="aspect-[16/10] w-full rounded-lg" />
+                </div>
+                <figcaption className="space-y-1 border-t border-border/70 px-4 py-3.5 sm:px-5 sm:py-4">
+                  <Skeleton className="h-3 w-20" />
+                  <Skeleton className="h-4 w-3/4 max-w-full" />
+                </figcaption>
+              </div>
             </figure>
           ))}
         </div>
