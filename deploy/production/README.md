@@ -75,6 +75,26 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Session viewer polish — 2026-12-17
+
+- **Commit:** `6c483fc`. Processed recording and session detail frames now render as padded cards
+  with clearer caption/narration hierarchy, highlighted jump-to-frame targets with offset rings,
+  and padded interaction-evidence rows with pill-style related-frame links. The recording header
+  shows a selectable monospace session ID chip.
+- **Portal Worker:** version `d6a52c58-6141-4809-9b71-969b73b09949` at 100%, deployment
+  `cc76e57c-2420-445e-910b-d19864ec60b5`, message `portal 6c483fc71228`. Previous rollback
+  version: `4d727666-3109-470d-b98b-938c83e365a0` (deployment
+  `dae67afb-c655-4d88-bcfa-24b9af089d01`, message `portal f4d09fbb6eed`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`.
+- **No other deployment change:** Convex remains at `ce69edf`, the automation executor is
+  unchanged, and the capture processor and landing trial were not changed or restarted. No
+  tunnel or secret changes.
+- **Verification:** Root `pnpm check` passed before commit, and the production deploy script
+  passed build, dry run, and publish. Live `/` returned 307, `/sessions` and `/sign-in` returned
+  200, and `/embed/v2.js` returned 200 with the unchanged SHA-256 above.
+- **Rollback:** roll the Worker back to version `4d727666-3109-470d-b98b-938c83e365a0`; no
+  Convex, executor, processor, or trial rollback is needed.
+
 ## Team, integrations, and skeleton polish — 2026-12-16
 
 - **Commit:** `f4d09fb`. Team members render as divided rows with pending invitations above them (the card is hidden when none are pending). Integrations shows full-width connection rows with **Add provider** and **Add MCP** dropdown buttons in the Connections header and removes the redundant available-connections catalog. All portal skeleton loaders now mirror their current page/row/card layouts.
