@@ -35,17 +35,83 @@ function RecordingErrorNotice({
   );
 }
 
+function RecordingInteractionRowsSkeleton() {
+  return (
+    <div className="divide-y rounded-lg border px-4">
+      {[0, 1, 2].map((index) => (
+        <div key={index} className="flex min-w-0 gap-3 py-3">
+          <Skeleton className="h-4 w-10 shrink-0" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <Skeleton className="h-4 w-2/3 max-w-xl" />
+            <Skeleton className="h-3 w-24" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RecordingFrameGridSkeleton() {
+  return (
+    <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+      {[0, 1, 2].map((index) => (
+        <figure key={index} className="min-w-0">
+          <Skeleton className="aspect-[16/10] w-full rounded-lg" />
+          <figcaption className="mt-2 space-y-2">
+            <div className="flex items-baseline gap-2">
+              <Skeleton className="h-3 w-10 shrink-0" />
+              <Skeleton className="h-4 w-2/3 max-w-full" />
+            </div>
+            <div className="space-y-0.5">
+              <Skeleton className="h-3 w-16" />
+              <Skeleton className="h-4 w-full" />
+            </div>
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
 function RecordingDetailSkeleton() {
   return (
     <div className="space-y-6" role="status" aria-live="polite" aria-busy="true">
       <span className="sr-only">Loading recording</span>
-      <Skeleton className="h-5 w-24" />
-      <div className="space-y-3">
-        <Skeleton className="h-9 w-80 max-w-full" />
-        <Skeleton className="h-4 w-64 max-w-full" />
-        <Skeleton className="h-4 w-52 max-w-full" />
+      <div className="space-y-3" aria-hidden="true">
+        <Skeleton className="h-5 w-24" />
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b pb-5">
+            <div className="min-w-0 max-w-prose space-y-2">
+              <Skeleton className="h-9 w-80 max-w-full" />
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+                <Skeleton className="h-5 w-36" />
+                <Skeleton className="h-5 w-40" />
+                <Skeleton className="h-4 w-48" />
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Skeleton className="h-6 w-24 rounded-full" />
+            <Skeleton className="h-6 w-32 rounded-full" />
+          </div>
+        </div>
       </div>
-      <Skeleton className="h-48 w-full" />
+
+      <section className="space-y-3" aria-hidden="true">
+        <div className="space-y-1">
+          <Skeleton className="h-7 w-56" />
+          <Skeleton className="h-4 w-80 max-w-full" />
+        </div>
+        <RecordingInteractionRowsSkeleton />
+      </section>
+
+      <section className="space-y-3" aria-hidden="true">
+        <div className="space-y-1">
+          <Skeleton className="h-7 w-44" />
+          <Skeleton className="h-4 w-72 max-w-full" />
+        </div>
+        <RecordingFrameGridSkeleton />
+      </section>
     </div>
   );
 }
@@ -96,9 +162,11 @@ function ProcessedRecordingArtifact({
           </p>
         </div>
         {interactions.status === 'loading' ? (
-          <div role="status">
+          <div role="status" aria-live="polite" aria-busy="true">
             <span className="sr-only">Loading interaction evidence</span>
-            <Skeleton className="h-24 w-full" />
+            <div aria-hidden="true">
+              <RecordingInteractionRowsSkeleton />
+            </div>
           </div>
         ) : interactions.status === 'error' ? (
           interactions.code === 'not_found' ? (
@@ -137,7 +205,12 @@ function ProcessedRecordingArtifact({
         </div>
 
         {artifact.status === 'loading' ? (
-          <Skeleton className="h-56 w-full" />
+          <div role="status" aria-live="polite" aria-busy="true">
+            <span className="sr-only">Loading selected frames</span>
+            <div aria-hidden="true">
+              <RecordingFrameGridSkeleton />
+            </div>
+          </div>
         ) : artifact.status === 'error' ? (
           <RecordingErrorNotice code={artifact.code} onRetry={artifact.retry} />
         ) : (

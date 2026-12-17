@@ -29,11 +29,59 @@ function EditorSkeleton() {
       className="grid items-start gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]"
     >
       <span className="sr-only">Loading automation editor</span>
-      <div className="space-y-4">
-        <Skeleton className="h-20 rounded-xl" />
-        <Skeleton className="h-8 w-48 rounded-lg" />
+      <aside className="space-y-4" aria-hidden="true">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Skeleton className="h-3 w-20" />
+            <Skeleton className="h-5 w-16 rounded-full" />
+          </div>
+          <Skeleton className="h-9 w-48 max-w-full" />
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-5/6" />
+          </div>
+        </div>
+        <div className="space-y-0.5">
+          {[0, 1, 2].map((index) => (
+            <Skeleton
+              key={index}
+              className={
+                index === 0 ? 'h-8 w-full rounded-md bg-highlight/15' : 'h-8 w-full rounded-md'
+              }
+            />
+          ))}
+        </div>
+      </aside>
+
+      <div className="space-y-4" aria-hidden="true">
+        <div className="flex flex-col gap-6 overflow-hidden rounded-xl border bg-card py-6 shadow-sm">
+          <div className="space-y-5 px-6">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <Skeleton className="h-4 w-32" />
+                <Skeleton className="h-3 w-14" />
+              </div>
+              <Skeleton className="h-9 w-full rounded-md" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <Skeleton className="h-4 w-36" />
+                <Skeleton className="h-3 w-16" />
+              </div>
+              <Skeleton className="h-32 w-full rounded-md" />
+              <Skeleton className="h-3 w-80 max-w-full" />
+            </div>
+            <div className="space-y-1.5">
+              <Skeleton className="h-4 w-24" />
+              <Skeleton className="h-9 w-full rounded-md" />
+              <Skeleton className="h-3 w-96 max-w-full" />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 px-6">
+            <Skeleton className="ml-auto h-8 w-24 rounded-md" />
+          </div>
+        </div>
       </div>
-      <Skeleton className="h-64 rounded-xl" />
     </div>
   );
 }

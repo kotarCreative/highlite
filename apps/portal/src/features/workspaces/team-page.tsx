@@ -50,7 +50,7 @@ function MemberRow({
   isCurrentUser: boolean;
 }) {
   return (
-    <li className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-3 py-3">
+    <li className="flex flex-wrap items-center gap-3 px-3 py-3">
       <span
         aria-hidden="true"
         className="flex size-9 shrink-0 items-center justify-center rounded-full border border-border bg-secondary text-sm font-semibold text-foreground"
@@ -215,6 +215,10 @@ function PendingInvitationsCard({ invitations }: { invitations: OrganizationInvi
 
   const pendingInvitations = invitations.filter((invitation) => invitation.status === 'pending');
 
+  if (pendingInvitations.length === 0) {
+    return null;
+  }
+
   async function handleRevoke(invitationId: string) {
     if (revokingId) return;
     setRevokingId(invitationId);
@@ -250,52 +254,45 @@ function PendingInvitationsCard({ invitations }: { invitations: OrganizationInvi
           </Alert>
         ) : null}
 
-        {pendingInvitations.length === 0 ? (
-          <StatePanel compact tone="dashed" title="No pending invitations" />
-        ) : (
-          <ul className="space-y-2">
-            {pendingInvitations.map((invitation) => {
-              const pending = revokingId === invitation.id;
-              return (
-                <li
-                  key={invitation.id}
-                  className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-foreground">
-                      {invitation.email}
-                    </span>
-                    <span className="mt-0.5 block text-xs text-muted-foreground">
-                      {workspaceRoleLabel(invitation.role)} · expires{' '}
-                      {formatDate(invitation.expiresAt)}
-                    </span>
+        <ul className="divide-y divide-border rounded-lg border border-border">
+          {pendingInvitations.map((invitation) => {
+            const pending = revokingId === invitation.id;
+            return (
+              <li key={invitation.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-foreground">
+                    {invitation.email}
                   </span>
-                  <Badge variant="warning" className="font-normal">
-                    Pending
-                  </Badge>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="text-muted-foreground hover:text-destructive"
-                    disabled={Boolean(revokingId)}
-                    onClick={() => {
-                      void handleRevoke(invitation.id);
-                    }}
-                  >
-                    {pending ? (
-                      <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-                    ) : (
-                      <Trash2 aria-hidden="true" className="size-4" />
-                    )}
-                    <span className="sr-only">Revoke invitation for {invitation.email}</span>
-                    {pending ? 'Revoking…' : 'Revoke'}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {workspaceRoleLabel(invitation.role)} · expires{' '}
+                    {formatDate(invitation.expiresAt)}
+                  </span>
+                </span>
+                <Badge variant="warning" className="font-normal">
+                  Pending
+                </Badge>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground hover:text-destructive"
+                  disabled={Boolean(revokingId)}
+                  onClick={() => {
+                    void handleRevoke(invitation.id);
+                  }}
+                >
+                  {pending ? (
+                    <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+                  ) : (
+                    <Trash2 aria-hidden="true" className="size-4" />
+                  )}
+                  <span className="sr-only">Revoke invitation for {invitation.email}</span>
+                  {pending ? 'Revoking…' : 'Revoke'}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
       </CardContent>
     </Card>
   );
@@ -361,7 +358,9 @@ export function TeamPage({ orgId }: { orgId: string }) {
       />
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)] lg:items-start">
-        <section className="min-w-0 space-y-5" aria-labelledby="members-heading">
+        <section className="min-w-0 space-y-5" aria-label="Members and invitations">
+          {isAdmin ? <PendingInvitationsCard invitations={invitations} /> : null}
+
           <Card className="gap-4">
             <CardHeader className="gap-2">
               <CardTitle
@@ -381,7 +380,7 @@ export function TeamPage({ orgId }: { orgId: string }) {
                   description="Reload or ask the workspace owner to check membership."
                 />
               ) : (
-                <ul className="grid gap-2 2xl:grid-cols-2">
+                <ul className="divide-y divide-border rounded-lg border border-border">
                   {members.map((member) => (
                     <MemberRow
                       key={member.id}
@@ -393,8 +392,6 @@ export function TeamPage({ orgId }: { orgId: string }) {
               )}
             </CardContent>
           </Card>
-
-          {isAdmin ? <PendingInvitationsCard invitations={invitations} /> : null}
         </section>
 
         <aside className="min-w-0 space-y-5">

@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
-import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api } from '@/features/backend/api';
 import { toPortalError, type PortalError } from '@/features/backend/errors';
@@ -27,43 +26,46 @@ export function PortalLoading() {
 
 function WorkspaceSkeleton({ label }: { label: string }) {
   return (
-    <div className="space-y-6" role="status" aria-live="polite">
-      <div className="space-y-2">
-        <Skeleton className="h-3 w-24" />
-        <Skeleton className="h-9 w-64 max-w-full" />
-        <Skeleton className="h-4 w-80 max-w-full" />
-      </div>
-      <div className="space-y-2">
-        <span className="sr-only">{label}</span>
-        <Skeleton className="h-4 w-48" />
-      </div>
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-        <div className="space-y-4">
-          {[0, 1, 2].map((index) => (
-            <Card key={index} className="gap-4">
-              <CardHeader className="gap-2">
-                <Skeleton className="h-5 w-40" />
-                <Skeleton className="h-4 w-56" />
-              </CardHeader>
-              <CardContent className="space-y-2">
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-8 w-2/3" />
-              </CardContent>
-            </Card>
-          ))}
+    <div className="space-y-6" role="status" aria-live="polite" aria-busy="true">
+      <span className="sr-only">{label}</span>
+      <div
+        className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b pb-5"
+        aria-hidden="true"
+      >
+        <div className="min-w-0 max-w-prose space-y-2">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-10 w-64 max-w-full" />
         </div>
-        <Card className="h-fit gap-4">
-          <CardHeader className="gap-2">
-            <Skeleton className="h-5 w-32" />
-            <Skeleton className="h-4 w-48" />
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <Skeleton className="h-9 w-full" />
-            <Skeleton className="h-9 w-full" />
-            <Skeleton className="h-24 w-full" />
-            <Skeleton className="h-9 w-28" />
-          </CardContent>
-        </Card>
+        <Skeleton className="h-9 w-32 rounded-md" />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3" aria-hidden="true">
+        <Skeleton className="h-7 w-48 max-w-full" />
+        <Skeleton className="h-9 w-36 rounded-md" />
+      </div>
+
+      <div
+        className="divide-y divide-border rounded-xl border border-border bg-card"
+        aria-hidden="true"
+      >
+        {[0, 1, 2].map((index) => (
+          <div
+            key={index}
+            className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex min-w-0 items-start gap-3">
+              <Skeleton className="mt-0.5 size-9 shrink-0 rounded-lg" />
+              <div className="min-w-0 space-y-2">
+                <Skeleton className="h-5 w-44 max-w-full" />
+                <Skeleton className="h-4 w-64 max-w-full" />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Skeleton className="h-8 w-24 rounded-md" />
+              <Skeleton className="h-8 w-16 rounded-md" />
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

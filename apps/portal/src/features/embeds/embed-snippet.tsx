@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 
+import { Skeleton } from '@/components/ui/skeleton';
 import { CopyButton } from '@/features/portal/copy-button';
 import {
   createEmbedSnippet,
@@ -85,13 +86,9 @@ export function EmbedSnippet({
 
   if (result.status === 'loading') {
     return (
-      <span
-        className="inline-flex h-8 items-center text-xs text-muted-foreground"
-        role="status"
-        aria-label="Loading install snippet"
-      >
-        …
-      </span>
+      <div className="inline-flex" role="status" aria-label="Loading install snippet">
+        <Skeleton className="h-8 w-28 rounded-md" />
+      </div>
     );
   }
 

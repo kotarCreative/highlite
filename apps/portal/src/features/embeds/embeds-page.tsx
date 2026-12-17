@@ -25,14 +25,24 @@ function EmbedListSkeleton() {
           key={index}
           className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
         >
-          <div className="space-y-2">
-            <Skeleton className="h-5 w-40" />
-            <Skeleton className="h-4 w-56" />
+          <div className="min-w-0 space-y-1">
+            <Skeleton className="h-5 w-40 max-w-full" />
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <Skeleton className="size-3.5 shrink-0 rounded-sm" />
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-3 w-1 rounded-full" />
+              <Skeleton className="h-4 w-24" />
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Skeleton className="h-8 w-32" />
-            <Skeleton className="h-8 w-28" />
-            <Skeleton className="h-8 w-20" />
+          <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+            <div className="flex items-center gap-0.5">
+              <Skeleton className="mr-1 h-3 w-7" />
+              <Skeleton className="h-4 w-24" />
+              <Skeleton className="size-8 rounded-md" />
+              <Skeleton className="size-8 rounded-md" />
+            </div>
+            <Skeleton className="h-8 w-28 rounded-md" />
+            <Skeleton className="h-8 w-20 rounded-md" />
           </div>
         </div>
       ))}

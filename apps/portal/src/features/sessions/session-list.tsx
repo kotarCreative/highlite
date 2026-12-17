@@ -527,21 +527,66 @@ export function UnifiedSessionsList({
 
 export function SessionListSkeleton() {
   return (
-    <div
-      className="divide-y divide-border border-y border-border"
-      role="status"
-      aria-live="polite"
-      aria-busy="true"
-    >
+    <div className="space-y-3" role="status" aria-live="polite" aria-busy="true">
       <span className="sr-only">Loading sessions</span>
-      {[0, 1, 2].map((index) => (
-        <div key={index} className="space-y-2 px-3 py-3 sm:px-4">
-          <Skeleton className="h-5 w-52 max-w-full" />
-          <Skeleton className="h-4 w-40 max-w-full" />
-          <Skeleton className="h-4 w-full max-w-2xl" />
-          <Skeleton className="h-4 w-48 max-w-full" />
+      <div className="flex flex-wrap items-end gap-2" aria-hidden="true">
+        <Skeleton className="h-9 w-full max-w-sm rounded-md" />
+      </div>
+      <div className="space-y-3" aria-hidden="true">
+        <Skeleton className="h-3 w-32" />
+        <div className="divide-y divide-border border-y border-border">
+          <div className="flex items-start gap-3 px-3 py-3 sm:gap-4 sm:px-4">
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex min-w-0 items-start gap-2">
+                <Skeleton className="mt-1 size-4 shrink-0 rounded-sm" />
+                <Skeleton className="h-6 w-56 max-w-full" />
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <Skeleton className="h-3.5 w-28" />
+                <Skeleton className="h-3.5 w-36" />
+              </div>
+              <div className="space-y-1.5">
+                <Skeleton className="h-4 w-full max-w-3xl" />
+                <Skeleton className="h-4 w-4/5 max-w-2xl" />
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <Skeleton className="h-3.5 w-24" />
+                <Skeleton className="h-3.5 w-16" />
+              </div>
+            </div>
+            <Skeleton className="mt-1 size-4 shrink-0 rounded-sm" />
+          </div>
+
+          <div className="flex items-start gap-3 px-3 py-3 sm:gap-4 sm:px-4">
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <Skeleton className="size-4 shrink-0 rounded-sm" />
+                <Skeleton className="h-3.5 w-28" />
+                <Skeleton className="h-3.5 w-36" />
+              </div>
+              <Skeleton className="h-4 w-72 max-w-full" />
+              <div className="flex flex-wrap gap-1.5">
+                <Skeleton className="h-5 w-24 rounded-full" />
+                <Skeleton className="h-5 w-32 rounded-full" />
+              </div>
+            </div>
+            <Skeleton className="mt-1 size-4 shrink-0 rounded-sm" />
+          </div>
+
+          <div className="flex items-start gap-3 px-3 py-3 sm:gap-4 sm:px-4">
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <Skeleton className="size-4 shrink-0 rounded-sm" />
+                <Skeleton className="h-3.5 w-40" />
+              </div>
+              <Skeleton className="h-4 w-80 max-w-full" />
+              <div className="flex flex-wrap gap-1.5">
+                <Skeleton className="h-5 w-28 rounded-full" />
+              </div>
+            </div>
+          </div>
         </div>
-      ))}
+      </div>
     </div>
   );
 }

@@ -79,14 +79,53 @@ function SessionDetailSkeleton() {
   return (
     <div className="space-y-6" role="status" aria-live="polite" aria-busy="true">
       <span className="sr-only">Loading session</span>
-      <Skeleton className="h-5 w-24" />
-      <div className="space-y-3">
-        <Skeleton className="h-9 w-96 max-w-full" />
-        <Skeleton className="h-4 w-64 max-w-full" />
-        <Skeleton className="h-4 w-40 max-w-full" />
+      <div className="space-y-3" aria-hidden="true">
+        <Skeleton className="h-5 w-24" />
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b pb-5">
+          <div className="min-w-0 max-w-prose space-y-2">
+            <Skeleton className="h-9 w-96 max-w-full" />
+            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+              <Skeleton className="h-5 w-28" />
+              <Skeleton className="h-5 w-32" />
+              <Skeleton className="h-5 w-24" />
+            </div>
+          </div>
+          <Skeleton className="h-9 w-32 rounded-md" />
+        </div>
       </div>
-      <Skeleton className="h-48 w-full" />
-      <Skeleton className="h-32 w-full" />
+
+      <section className="space-y-3" aria-hidden="true">
+        <Skeleton className="h-7 w-36" />
+        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+          {[0, 1, 2].map((index) => (
+            <figure key={index} className="min-w-0">
+              <Skeleton className="aspect-[16/10] w-full rounded-lg" />
+              <figcaption className="mt-2 space-y-1">
+                <Skeleton className="h-3 w-20" />
+                <Skeleton className="h-4 w-3/4 max-w-full" />
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      </section>
+
+      <div
+        className="grid items-start gap-5 lg:grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))]"
+        aria-hidden="true"
+      >
+        {[0, 1].map((index) => (
+          <div key={index} className="rounded-xl border bg-card py-6 shadow-sm">
+            <div className="space-y-3 px-6">
+              <Skeleton className="h-6 w-32" />
+              <div className="space-y-1.5">
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-5/6" />
+                <Skeleton className="h-4 w-2/3" />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

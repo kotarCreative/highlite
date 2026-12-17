@@ -98,11 +98,87 @@ function AutomationDetailData({
 
   if (result.status === 'pending' || siteOptions.status === 'pending') {
     return (
-      <div role="status" aria-busy="true" aria-live="polite" className="space-y-4">
+      <div role="status" aria-busy="true" aria-live="polite" className="space-y-6">
         <span className="sr-only">Loading automation</span>
-        <Skeleton className="h-16 rounded-xl" />
-        <Skeleton className="h-72 rounded-xl" />
-        <Skeleton className="h-24 rounded-xl" />
+        <div className="flex flex-wrap items-center justify-between gap-3" aria-hidden="true">
+          <div className="flex flex-wrap items-center gap-2">
+            <Skeleton className="h-5 w-16 rounded-full" />
+            <Skeleton className="h-4 w-32" />
+            <Skeleton className="h-4 w-36" />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Skeleton className="h-8 w-16 rounded-md" />
+            <Skeleton className="h-8 w-16 rounded-md" />
+            <Skeleton className="h-8 w-16 rounded-md" />
+          </div>
+        </div>
+
+        <section className="space-y-3" aria-hidden="true">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div className="space-y-2">
+              <Skeleton className="h-7 w-56 max-w-full" />
+              <Skeleton className="h-4 w-80 max-w-full" />
+            </div>
+            <Skeleton className="h-5 w-28 rounded-full" />
+          </div>
+          <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Skeleton className="size-6 shrink-0 rounded-full" />
+                <Skeleton className="h-3 w-28" />
+                <Skeleton className="hidden h-3 w-20 sm:block" />
+              </div>
+              <div className="flex items-center gap-1">
+                <Skeleton className="size-6 rounded-md" />
+                <Skeleton className="h-4 w-8" />
+                <Skeleton className="size-6 rounded-md" />
+                <Skeleton className="h-6 w-10 rounded-md" />
+                <Skeleton className="h-6 w-12 rounded-md" />
+              </div>
+            </div>
+            <Skeleton className="h-[clamp(20rem,52vh,40rem)] w-full rounded-none" />
+            <div className="space-y-2 border-t px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Skeleton className="h-5 w-16 rounded-full" />
+                <Skeleton className="h-4 w-48 max-w-full" />
+                <Skeleton className="ml-auto h-3 w-16" />
+              </div>
+              <Skeleton className="h-4 w-full max-w-2xl" />
+            </div>
+            <div className="flex items-center gap-2 border-t px-4 py-2.5">
+              <Skeleton className="size-3.5 shrink-0 rounded-sm" />
+              <Skeleton className="h-3 w-36" />
+            </div>
+          </div>
+        </section>
+
+        <section className="space-y-2" aria-hidden="true">
+          <div className="flex items-center justify-between gap-2 border-b pb-2">
+            <div className="flex items-center gap-2">
+              <Skeleton className="h-6 w-32" />
+              <Skeleton className="h-5 w-8 rounded-full" />
+            </div>
+            <Skeleton className="size-8 rounded-md" />
+          </div>
+          <ul className="divide-y overflow-hidden rounded-xl border bg-card">
+            {[0, 1, 2].map((index) => (
+              <li
+                key={index}
+                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Skeleton className="size-4 shrink-0 rounded-sm" />
+                  <Skeleton className="h-5 w-16 shrink-0 rounded-full" />
+                  <Skeleton className="h-4 w-40 max-w-full" />
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <Skeleton className="h-3 w-16" />
+                  <Skeleton className="h-3 w-24" />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
     );
   }
