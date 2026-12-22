@@ -6,6 +6,7 @@ import {
   advanceWizard,
   canContinue,
   MAX_AUTOMATION_NAME,
+  toolsValidationMessage,
   validateBasics,
   validateTools,
   WIZARD_STEPS,
@@ -153,5 +154,26 @@ describe('guided automation wizard', () => {
     expect(canContinue('review', context({ generated: false }))).toBe(false);
     expect(canContinue('review', context({ generatedCurrent: false }))).toBe(false);
     expect(canContinue('review', context())).toBe(true);
+  });
+
+  it('describes the first models-and-tools validation problem', () => {
+    const base = {
+      prompt: 'Do it.',
+      modelId,
+      model: 'gpt-test',
+      judgeModelId: null,
+      judgeModel: null,
+      connectionIds: [toolId],
+    };
+    expect(toolsValidationMessage({ builder: base, availableConnectionIds: [toolId] })).toBeNull();
+    expect(
+      toolsValidationMessage({
+        builder: { ...base, model: null },
+        availableConnectionIds: [toolId],
+      }),
+    ).toContain('generation provider and model');
+    expect(toolsValidationMessage({ builder: base, availableConnectionIds: [] })).toContain(
+      'Reconnect',
+    );
   });
 });

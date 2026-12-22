@@ -1,6 +1,7 @@
 import { v } from 'convex/values';
 import type { Infer } from 'convex/values';
 import { action, internalMutation, internalQuery, mutation, query } from './_generated/server';
+import type { ActionCtx } from './_generated/server';
 import { internal } from './_generated/api';
 import type { Id } from './_generated/dataModel';
 import { appError } from './lib/errors';
@@ -15,9 +16,12 @@ import {
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
   normalizeWorkflowModelId,
+  parseAuthoringJson,
   parseAuthoringProviderResponse,
   parseAuthoringText,
+  parseAuthoringTurns,
   readAuthoringNoPlan,
+  readAuthoringQuestion,
   readAuthoringSearch,
   searchAuthoringTools,
   validateAuthoringDraftTools,
@@ -112,6 +116,37 @@ type GeneratedWorkflow = {
   plan: WorkflowPlan;
   steps: WorkflowPlanFlowStep[];
   judgeIncluded: boolean;
+};
+
+type AuthoringQuestionResult = {
+  kind: 'question';
+  question: string;
+  choices: string[];
+  outline: Array<{ label: string; unresolved: boolean }>;
+};
+
+type DesignWorkflowResult =
+  | { kind: 'ready'; plan: WorkflowPlan; steps?: WorkflowPlanFlowStep[]; judgeIncluded?: boolean }
+  | AuthoringQuestionResult;
+
+type AuthoringActionArgs = {
+  expectedOrgId: string;
+  prompt: string;
+  modelId: Id<'integrations'>;
+  model?: string;
+  connectionIds: Id<'integrations'>[];
+  judgeModelId?: Id<'integrations'> | null;
+  judgeModel?: string;
+  patch?: {
+    automationId: Id<'sessionAutomations'>;
+    revision: number;
+    instruction: string;
+  };
+};
+
+type AuthoringRunArgs = AuthoringActionArgs & {
+  turns?: Array<{ question: string; answer: string }>;
+  basePlan?: WorkflowPlan;
 };
 
 function pendingWrite(mode: string | undefined): boolean {
@@ -669,389 +704,475 @@ export const detail = query({
 });
 
 /** Build the exact plan and flowchart; side-effect free. */
-/**
- * One-time model authoring. The authoring model sees only the admin prompt and
- * eligible MCP tool metadata; it never sees a recording. The returned draft is
- * validated against live connections and the exact discovered schemas before
- * the canonical plan is returned.
- */
-export const generate = action({
-  args: {
-    expectedOrgId: v.string(),
-    prompt: v.string(),
-    /** Authoring provider connection. Distinct from any runtime judge step. */
-    modelId: v.id('integrations'),
-    /** Specific authoring model; defaults to the connection's configured model. */
-    model: v.optional(v.string()),
-    /** MCP connections the authoring model may choose from. */
-    connectionIds: v.array(v.id('integrations')),
-    /** Optional model connection for a runtime judge step. */
-    judgeModelId: v.optional(v.union(v.id('integrations'), v.null())),
-    /** Specific runtime model; defaults to the runtime connection's configured model. */
-    judgeModel: v.optional(v.string()),
-    /** Optional bounded patch against one saved draft revision. */
-    patch: v.optional(
+const authoringActionArgs = {
+  expectedOrgId: v.string(),
+  prompt: v.string(),
+  /** Authoring provider connection. Distinct from any runtime judge step. */
+  modelId: v.id('integrations'),
+  /** Specific authoring model; defaults to the connection's configured model. */
+  model: v.optional(v.string()),
+  /** MCP connections the authoring model may choose from. */
+  connectionIds: v.array(v.id('integrations')),
+  /** Optional model connection for a runtime judge step. */
+  judgeModelId: v.optional(v.union(v.id('integrations'), v.null())),
+  /** Specific runtime model; defaults to the runtime connection's configured model. */
+  judgeModel: v.optional(v.string()),
+  /** Optional bounded patch against one saved draft revision. */
+  patch: v.optional(
+    v.object({
+      automationId: v.id('sessionAutomations'),
+      revision: v.number(),
+      instruction: v.string(),
+    }),
+  ),
+};
+
+const generatedWorkflowValidator = v.object({
+  plan: workflowPlanValidator,
+  steps: v.array(workflowPlanFlowStepValidator),
+  judgeIncluded: v.boolean(),
+});
+
+const designWorkflowValidator = v.union(
+  v.object({
+    kind: v.literal('ready'),
+    plan: workflowPlanValidator,
+    steps: v.optional(v.array(workflowPlanFlowStepValidator)),
+    judgeIncluded: v.optional(v.boolean()),
+  }),
+  v.object({
+    kind: v.literal('question'),
+    question: v.string(),
+    choices: v.array(v.string()),
+    outline: v.array(
       v.object({
-        automationId: v.id('sessionAutomations'),
-        revision: v.number(),
-        instruction: v.string(),
+        label: v.string(),
+        unresolved: v.boolean(),
       }),
     ),
-  },
-  returns: v.object({
-    plan: workflowPlanValidator,
-    steps: v.array(workflowPlanFlowStepValidator),
-    judgeIncluded: v.boolean(),
   }),
-  handler: async (ctx, args): Promise<GeneratedWorkflow> => {
-    await ctx.runQuery(internal.integrationStore.requireAdminForAction, {
+);
+
+function wrapDesignResult(result: unknown): DesignWorkflowResult {
+  if (typeof result === 'object' && result !== null && !Array.isArray(result)) {
+    return { kind: 'ready', ...(result as GeneratedWorkflow) };
+  }
+  return { kind: 'ready', plan: result as WorkflowPlan };
+}
+
+/**
+ * Shared one-time model authoring. The authoring model sees only the admin
+ * prompt, explicit clarification turns, optional current plan, and eligible MCP
+ * tool metadata; it never sees a recording or invokes a tool. The returned
+ * draft is validated against live connections and the exact discovered schemas
+ * before the canonical plan is returned. Interactive design may instead return
+ * one bounded, non-executable clarification question.
+ */
+async function runAuthoring(
+  ctx: ActionCtx,
+  args: AuthoringRunArgs,
+  interactive: boolean,
+): Promise<GeneratedWorkflow | DesignWorkflowResult> {
+  await ctx.runQuery(internal.integrationStore.requireAdminForAction, {
+    expectedOrgId: args.expectedOrgId,
+  });
+
+  let turns: Array<{ question: string; answer: string }> | null = null;
+  let basePlan: WorkflowPlan | null = null;
+  if (interactive) {
+    if (args.turns !== undefined) {
+      const parsedTurns = parseAuthoringTurns(args.turns);
+      if (!parsedTurns.ok) return appError('invalid_workflow', parsedTurns.message);
+      turns = parsedTurns.value;
+    } else {
+      turns = [];
+    }
+    if (args.patch && args.basePlan !== undefined) {
+      return appError('invalid_workflow', 'Choose either a saved patch or a base plan.');
+    }
+    if (args.basePlan !== undefined) {
+      const validatedBase = validateWorkflowPlan(args.basePlan);
+      if (!validatedBase.ok) return appError('invalid_workflow', validatedBase.message);
+      basePlan = validatedBase.value;
+    }
+  }
+  if (args.connectionIds.length === 0) {
+    return appError('workflow_connections_required', 'Select at least one MCP connection.');
+  }
+  if (new Set(args.connectionIds).size !== args.connectionIds.length) {
+    return appError('invalid_workflow', 'Select distinct MCP connections.');
+  }
+  if (args.connectionIds.length > 5) {
+    return appError('invalid_workflow', 'Select up to five MCP connections.');
+  }
+  if (args.prompt.trim().length === 0 || args.prompt.length > 4_000) {
+    return appError('invalid_workflow', 'Enter a prompt of at most 4,000 characters.');
+  }
+  const requestedAuthoringModel =
+    args.model === undefined ? null : normalizeWorkflowModelId(args.model);
+  if (args.model !== undefined && requestedAuthoringModel === null) {
+    return appError('invalid_workflow', 'Choose a valid generation model.');
+  }
+  const requestedJudgeModel =
+    args.judgeModel === undefined ? null : normalizeWorkflowModelId(args.judgeModel);
+  if (args.judgeModel !== undefined && requestedJudgeModel === null) {
+    return appError('invalid_workflow', 'Choose a valid runtime model.');
+  }
+
+  let patchBase: {
+    plan: WorkflowPlan;
+    draft: AuthoringDraft;
+    instruction: string;
+    prompt: string;
+    runtimeModel?: string;
+  } | null = null;
+  if (args.patch) {
+    const instruction = parseAuthoringText(
+      args.patch.instruction,
+      WORKFLOW_AUTHORING_LIMITS.promptChars,
+      { allowLineBreaks: true },
+    );
+    if (!instruction.ok) {
+      return appError('invalid_workflow', 'Enter a patch instruction of at most 4,000 characters.');
+    }
+    const saved = await ctx.runQuery(internal.sessionAutomation.savedPlanForAction, {
+      expectedOrgId: args.expectedOrgId,
+      automationId: args.patch.automationId,
+      revision: args.patch.revision,
+    });
+    patchBase = {
+      plan: saved.plan,
+      draft: authoringDraftFromPlan(saved.plan),
+      instruction: instruction.value,
+      prompt: saved.prompt,
+      ...(saved.runtimeModel !== undefined ? { runtimeModel: saved.runtimeModel } : {}),
+    };
+  }
+  const basePlanDraft = basePlan ? authoringDraftFromPlan(basePlan) : null;
+
+  async function loadConnection(id: Id<'integrations'>) {
+    return await ctx.runQuery(internal.integrationStore.connectionForAction, {
+      id,
       expectedOrgId: args.expectedOrgId,
     });
-    if (args.connectionIds.length === 0) {
-      return appError('workflow_connections_required', 'Select at least one MCP connection.');
+  }
+
+  const authoring = await loadConnection(args.modelId);
+  if (
+    authoring.state !== 'connected' ||
+    !['openai', 'anthropic'].includes(authoring.providerId) ||
+    authoring.secret === null
+  ) {
+    return appError('workflow_authoring_failed', 'Choose a connected authoring model.');
+  }
+  const authoringSecret = await automationSecrets(
+    {
+      id: args.modelId,
+      providerId: authoring.providerId,
+      config: authoring.config,
+      secret: authoring.secret,
+    },
+    authoring.orgId,
+  );
+  if (!authoringSecret?.apiKey) {
+    return appError('workflow_authoring_failed', 'The authoring credential could not be read.');
+  }
+
+  const judgeModelId = args.judgeModelId ?? null;
+  if (
+    patchBase?.plan.steps.some(
+      (step) =>
+        (step.type === 'judge' || step.type === 'agent') && step.connectionId !== judgeModelId,
+    )
+  ) {
+    return appError('invalid_workflow', 'A patch must keep the saved runtime model.');
+  }
+  if (
+    basePlan?.steps.some(
+      (step) =>
+        (step.type === 'judge' || step.type === 'agent') && step.connectionId !== judgeModelId,
+    )
+  ) {
+    return appError('invalid_workflow', 'A base plan must keep the selected runtime model.');
+  }
+  let runtimeModel: string | null = null;
+  if (judgeModelId !== null) {
+    const judge = await loadConnection(judgeModelId);
+    if (
+      judge.state !== 'connected' ||
+      !['openai', 'anthropic'].includes(judge.providerId) ||
+      judge.secret === null
+    ) {
+      return appError('workflow_authoring_failed', 'Choose a connected runtime judgment model.');
     }
-    if (new Set(args.connectionIds).size !== args.connectionIds.length) {
-      return appError('invalid_workflow', 'Select distinct MCP connections.');
-    }
-    if (args.connectionIds.length > 5) {
-      return appError('invalid_workflow', 'Select up to five MCP connections.');
-    }
-    if (args.prompt.trim().length === 0 || args.prompt.length > 4_000) {
-      return appError('invalid_workflow', 'Enter a prompt of at most 4,000 characters.');
-    }
-    const requestedAuthoringModel =
-      args.model === undefined ? null : normalizeWorkflowModelId(args.model);
-    if (args.model !== undefined && requestedAuthoringModel === null) {
-      return appError('invalid_workflow', 'Choose a valid generation model.');
-    }
-    const requestedJudgeModel =
-      args.judgeModel === undefined ? null : normalizeWorkflowModelId(args.judgeModel);
-    if (args.judgeModel !== undefined && requestedJudgeModel === null) {
+    const configuredJudgeModel = judge.config.defaultModel?.trim();
+    if (configuredJudgeModel && !normalizeWorkflowModelId(configuredJudgeModel)) {
       return appError('invalid_workflow', 'Choose a valid runtime model.');
     }
-
-    let patchBase: {
-      plan: WorkflowPlan;
-      draft: AuthoringDraft;
-      instruction: string;
-      prompt: string;
-      runtimeModel?: string;
-    } | null = null;
-    if (args.patch) {
-      const instruction = parseAuthoringText(
-        args.patch.instruction,
-        WORKFLOW_AUTHORING_LIMITS.promptChars,
-        { allowLineBreaks: true },
-      );
-      if (!instruction.ok) {
-        return appError(
-          'invalid_workflow',
-          'Enter a patch instruction of at most 4,000 characters.',
-        );
-      }
-      const saved = await ctx.runQuery(internal.sessionAutomation.savedPlanForAction, {
-        expectedOrgId: args.expectedOrgId,
-        automationId: args.patch.automationId,
-        revision: args.patch.revision,
-      });
-      patchBase = {
-        plan: saved.plan,
-        draft: authoringDraftFromPlan(saved.plan),
-        instruction: instruction.value,
-        prompt: saved.prompt,
-        ...(saved.runtimeModel !== undefined ? { runtimeModel: saved.runtimeModel } : {}),
-      };
-    }
-
-    async function loadConnection(id: Id<'integrations'>) {
-      return await ctx.runQuery(internal.integrationStore.connectionForAction, {
-        id,
-        expectedOrgId: args.expectedOrgId,
-      });
-    }
-
-    const authoring = await loadConnection(args.modelId);
-    if (
-      authoring.state !== 'connected' ||
-      !['openai', 'anthropic'].includes(authoring.providerId) ||
-      authoring.secret === null
-    ) {
-      return appError('workflow_authoring_failed', 'Choose a connected authoring model.');
-    }
-    const authoringSecret = await automationSecrets(
-      {
-        id: args.modelId,
-        providerId: authoring.providerId,
-        config: authoring.config,
-        secret: authoring.secret,
-      },
-      authoring.orgId,
-    );
-    if (!authoringSecret?.apiKey) {
-      return appError('workflow_authoring_failed', 'The authoring credential could not be read.');
-    }
-
-    const judgeModelId = args.judgeModelId ?? null;
-    if (
-      patchBase?.plan.steps.some(
-        (step) =>
-          (step.type === 'judge' || step.type === 'agent') && step.connectionId !== judgeModelId,
-      )
-    ) {
+    runtimeModel =
+      requestedJudgeModel ??
+      configuredJudgeModel ??
+      (judge.providerId === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-4.1-mini');
+    if (patchBase?.runtimeModel && patchBase.runtimeModel !== runtimeModel) {
       return appError('invalid_workflow', 'A patch must keep the saved runtime model.');
     }
-    let runtimeModel: string | null = null;
-    if (judgeModelId !== null) {
-      const judge = await loadConnection(judgeModelId);
-      if (
-        judge.state !== 'connected' ||
-        !['openai', 'anthropic'].includes(judge.providerId) ||
-        judge.secret === null
-      ) {
-        return appError('workflow_authoring_failed', 'Choose a connected runtime judgment model.');
-      }
-      const configuredJudgeModel = judge.config.defaultModel?.trim();
-      if (configuredJudgeModel && !normalizeWorkflowModelId(configuredJudgeModel)) {
-        return appError('invalid_workflow', 'Choose a valid runtime model.');
-      }
-      runtimeModel =
-        requestedJudgeModel ??
-        configuredJudgeModel ??
-        (judge.providerId === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-4.1-mini');
-      if (patchBase?.runtimeModel && patchBase.runtimeModel !== runtimeModel) {
-        return appError('invalid_workflow', 'A patch must keep the saved runtime model.');
-      }
-    } else if (requestedJudgeModel !== null) {
-      return appError(
-        'invalid_workflow',
-        'Choose a runtime provider before choosing a runtime model.',
-      );
-    }
+  } else if (requestedJudgeModel !== null) {
+    return appError(
+      'invalid_workflow',
+      'Choose a runtime provider before choosing a runtime model.',
+    );
+  }
 
-    const descriptors: AuthoringToolDescriptor[] = [];
-    const officialLinearConnectionIds = new Set<string>();
-    let largeToolSchemas = 0;
-    let runtimeIncompatibleToolSchemas = 0;
-    for (const connectionId of args.connectionIds) {
-      const connection = await loadConnection(connectionId);
-      if (connection.state !== 'connected' || connection.secret === null) {
-        return appError(
-          'workflow_connections_required',
-          'Every selected MCP connection must be connected.',
-        );
-      }
-      if (mcpTargetFor(connection.providerId, connection.config)?.url === OFFICIAL_LINEAR_MCP_URL) {
-        officialLinearConnectionIds.add(connectionId);
-      }
-      const opened = await withMcpConnection(
-        {
-          connection: {
-            id: connectionId,
-            providerId: connection.providerId,
-            config: connection.config,
-            secret: connection.secret,
-          },
-          orgId: connection.orgId,
-          fetch,
-          credentials: { kind: 'ephemeral' },
-        },
-        async (mcp) => {
-          for (const tool of mcp.tools) {
-            // Discovery already filters tools by the catalog pins, workspace preset,
-            // and the MCP transport schema bound (32 KiB). Keep the exact schema for
-            // authoring and validation; only reject a schema the runtime can never
-            // accept even after conservative annotation compaction.
-            const schema = tool.inputSchema;
-            const runtimeSchema = runtimeToolInputSchema(schema);
-            if (runtimeSchema === null) {
-              runtimeIncompatibleToolSchemas += 1;
-              continue;
-            }
-            if (runtimeSchema.compacted) largeToolSchemas += 1;
-            descriptors.push({
-              connectionId,
-              connectionName: connection.label,
-              toolName: tool.name,
-              description: tool.description.slice(0, 500),
-              inputSchema: schema,
-              mode: mcpPlanMode(tool.mode),
-            });
-            if (descriptors.length > WORKFLOW_AUTHORING_LIMITS.tools) return 'too-many' as const;
-          }
-          return 'ok' as const;
-        },
-      );
-      if (!opened.ok) {
-        return appError(
-          'workflow_connections_required',
-          opened.code === 'credential_rejected'
-            ? 'A selected MCP credential could not be read.'
-            : 'A selected MCP connection did not list tools.',
-        );
-      }
-      if (opened.value === 'too-many') {
-        console.warn('Workflow authoring tool count exceeded', {
-          eligibleToolsSeen: descriptors.length,
-          limit: WORKFLOW_AUTHORING_LIMITS.tools,
-          largeToolSchemas,
-          runtimeIncompatibleToolSchemas,
-        });
-        return appError(
-          'workflow_authoring_failed',
-          'Too many eligible tools; select fewer MCP connections.',
-        );
-      }
-    }
-    const catalogDiagnostics = {
-      eligibleReads: descriptors.filter((tool) => tool.mode === 'read').length,
-      eligibleWrites: descriptors.filter((tool) => tool.mode === 'write').length,
-      largeToolSchemas,
-      runtimeIncompatibleToolSchemas,
-      officialLinearSaveIssueEligible: hasOfficialLinearSaveIssue(
-        descriptors,
-        officialLinearConnectionIds,
-      ),
-    };
-    if (descriptors.length === 0) {
-      console.warn('Workflow authoring found no eligible tools', catalogDiagnostics);
+  const descriptors: AuthoringToolDescriptor[] = [];
+  const officialLinearConnectionIds = new Set<string>();
+  let largeToolSchemas = 0;
+  let runtimeIncompatibleToolSchemas = 0;
+  for (const connectionId of args.connectionIds) {
+    const connection = await loadConnection(connectionId);
+    if (connection.state !== 'connected' || connection.secret === null) {
       return appError(
         'workflow_connections_required',
-        'The selected connections expose no eligible tools.',
+        'Every selected MCP connection must be connected.',
       );
     }
-
-    const requiredPatchTools: AuthoringToolDescriptor[] = [];
-    if (patchBase) {
-      const byKey = new Map(
-        descriptors.map((tool) => [`${tool.connectionId}\u0000${tool.toolName}`, tool]),
-      );
-      for (const step of patchBase.plan.steps) {
-        const toolRefs =
-          step.type === 'mcp'
-            ? [{ connectionId: step.connectionId, toolName: step.toolName, mode: step.mode }]
-            : step.type === 'agent'
-              ? step.tools
-              : [];
-        for (const ref of toolRefs) {
-          const descriptor = byKey.get(`${ref.connectionId}\u0000${ref.toolName}`);
-          if (!descriptor || descriptor.mode !== ref.mode) {
-            return appError(
-              'workflow_connections_required',
-              'The saved plan uses an MCP tool that is no longer eligible.',
-            );
+    if (mcpTargetFor(connection.providerId, connection.config)?.url === OFFICIAL_LINEAR_MCP_URL) {
+      officialLinearConnectionIds.add(connectionId);
+    }
+    const opened = await withMcpConnection(
+      {
+        connection: {
+          id: connectionId,
+          providerId: connection.providerId,
+          config: connection.config,
+          secret: connection.secret,
+        },
+        orgId: connection.orgId,
+        fetch,
+        credentials: { kind: 'ephemeral' },
+      },
+      async (mcp) => {
+        for (const tool of mcp.tools) {
+          // Discovery already filters tools by the catalog pins, workspace preset,
+          // and the MCP transport schema bound (32 KiB). Keep the exact schema for
+          // authoring and validation; only reject a schema the runtime can never
+          // accept even after conservative annotation compaction.
+          const schema = tool.inputSchema;
+          const runtimeSchema = runtimeToolInputSchema(schema);
+          if (runtimeSchema === null) {
+            runtimeIncompatibleToolSchemas += 1;
+            continue;
           }
-          if (!requiredPatchTools.includes(descriptor)) requiredPatchTools.push(descriptor);
+          if (runtimeSchema.compacted) largeToolSchemas += 1;
+          descriptors.push({
+            connectionId,
+            connectionName: connection.label,
+            toolName: tool.name,
+            description: tool.description.slice(0, 500),
+            inputSchema: schema,
+            mode: mcpPlanMode(tool.mode),
+          });
+          if (descriptors.length > WORKFLOW_AUTHORING_LIMITS.tools) return 'too-many' as const;
         }
-      }
-    }
-
-    const configuredModel = authoring.config.defaultModel?.trim();
-    if (configuredModel && !normalizeWorkflowModelId(configuredModel)) {
-      return appError('workflow_authoring_failed', 'Choose a valid generation model.');
-    }
-    const model =
-      requestedAuthoringModel ??
-      configuredModel ??
-      (authoring.providerId === 'openai' ? 'gpt-6-luna' : 'claude-sonnet-4-5');
-    const shortlist = patchBase
-      ? authoringPatchToolShortlist(descriptors, patchBase.instruction, patchBase.draft)
-      : authoringToolShortlist(descriptors, args.prompt);
-    const officialLinearSaveIssueShortlisted = hasOfficialLinearSaveIssue(
-      shortlist.matches,
-      officialLinearConnectionIds,
+        return 'ok' as const;
+      },
     );
-    const payload = patchBase
-      ? authoringPatchPayload({
-          provider: authoring.providerId,
-          model,
-          instruction: patchBase.instruction,
-          prompt: patchBase.prompt,
-          base: patchBase.draft,
-          descriptors,
-          judgeAvailable: judgeModelId !== null,
-          shortlist,
-        })
-      : authoringPayload({
-          provider: authoring.providerId,
-          model,
-          prompt: args.prompt,
-          descriptors,
-          judgeAvailable: judgeModelId !== null,
-          shortlist,
-        });
-    if (!payload) {
-      console.warn('Workflow authoring catalog payload exceeded', {
-        ...catalogDiagnostics,
-        shortlistedTools: shortlist.matches.length,
-        officialLinearSaveIssueShortlisted,
+    if (!opened.ok) {
+      return appError(
+        'workflow_connections_required',
+        opened.code === 'credential_rejected'
+          ? 'A selected MCP credential could not be read.'
+          : 'A selected MCP connection did not list tools.',
+      );
+    }
+    if (opened.value === 'too-many') {
+      console.warn('Workflow authoring tool count exceeded', {
+        eligibleToolsSeen: descriptors.length,
+        limit: WORKFLOW_AUTHORING_LIMITS.tools,
+        largeToolSchemas,
+        runtimeIncompatibleToolSchemas,
       });
-      return appError('workflow_authoring_failed', 'The selected tool metadata is too large.');
+      return appError(
+        'workflow_authoring_failed',
+        'Too many eligible tools; select fewer MCP connections.',
+      );
     }
+  }
+  const catalogDiagnostics = {
+    eligibleReads: descriptors.filter((tool) => tool.mode === 'read').length,
+    eligibleWrites: descriptors.filter((tool) => tool.mode === 'write').length,
+    largeToolSchemas,
+    runtimeIncompatibleToolSchemas,
+    officialLinearSaveIssueEligible: hasOfficialLinearSaveIssue(
+      descriptors,
+      officialLinearConnectionIds,
+    ),
+  };
+  if (descriptors.length === 0) {
+    console.warn('Workflow authoring found no eligible tools', catalogDiagnostics);
+    return appError(
+      'workflow_connections_required',
+      'The selected connections expose no eligible tools.',
+    );
+  }
 
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authoring.providerId === 'openai') {
-      headers.Authorization = `Bearer ${authoringSecret.apiKey}`;
-      if (authoring.config.organization) {
-        headers['OpenAI-Organization'] = authoring.config.organization;
+  const requiredPatchTools: AuthoringToolDescriptor[] = [];
+  const requiredBasePlan = patchBase?.plan ?? basePlan;
+  if (requiredBasePlan) {
+    const byKey = new Map(
+      descriptors.map((tool) => [`${tool.connectionId}\u0000${tool.toolName}`, tool]),
+    );
+    for (const step of requiredBasePlan.steps) {
+      const toolRefs =
+        step.type === 'mcp'
+          ? [{ connectionId: step.connectionId, toolName: step.toolName, mode: step.mode }]
+          : step.type === 'agent'
+            ? step.tools
+            : [];
+      for (const ref of toolRefs) {
+        const descriptor = byKey.get(`${ref.connectionId}\u0000${ref.toolName}`);
+        if (!descriptor || descriptor.mode !== ref.mode) {
+          return appError(
+            'workflow_connections_required',
+            patchBase
+              ? 'The saved plan uses an MCP tool that is no longer eligible.'
+              : 'The base plan uses an MCP tool that is no longer eligible.',
+          );
+        }
+        if (!requiredPatchTools.includes(descriptor)) requiredPatchTools.push(descriptor);
       }
-    } else {
-      headers['x-api-key'] = authoringSecret.apiKey;
-      headers['anthropic-version'] = '2023-06-01';
     }
-    // Keep tenant configuration and upstream content out of production logs.
-    const diagnostics = {
-      provider: authoring.providerId,
-      modelSource: requestedAuthoringModel
-        ? 'selected'
-        : configuredModel
-          ? 'configured'
-          : 'fallback',
-    };
-    const signal = AbortSignal.timeout(60_000);
-    const discovered = new Set<AuthoringToolDescriptor>(shortlist.matches);
-    for (const tool of requiredPatchTools) discovered.add(tool);
-    let searchCount = 0;
-    let repairCount = 0;
-    let modelRounds = 0;
-    const maxModelRounds =
-      1 + WORKFLOW_AUTHORING_LIMITS.searchRounds + WORKFLOW_AUTHORING_LIMITS.repairRounds;
+  }
 
-    function rejectionDiagnostics() {
-      const offered = [...discovered];
-      return {
-        ...diagnostics,
-        ...catalogDiagnostics,
-        shortlistedTools: shortlist.matches.length,
-        searchCount,
-        offeredReads: offered.filter((tool) => tool.mode === 'read').length,
-        offeredWrites: offered.filter((tool) => tool.mode === 'write').length,
-        officialLinearSaveIssueShortlisted,
-        officialLinearSaveIssueOffered: hasOfficialLinearSaveIssue(
-          offered,
-          officialLinearConnectionIds,
-        ),
+  const configuredModel = authoring.config.defaultModel?.trim();
+  if (configuredModel && !normalizeWorkflowModelId(configuredModel)) {
+    return appError('workflow_authoring_failed', 'Choose a valid generation model.');
+  }
+  const model =
+    requestedAuthoringModel ??
+    configuredModel ??
+    (authoring.providerId === 'openai' ? 'gpt-6-luna' : 'claude-sonnet-4-5');
+  const turnText = (turns ?? []).map((turn) => `${turn.question}\n${turn.answer}`).join('\n');
+  const shortlist = patchBase
+    ? authoringPatchToolShortlist(descriptors, patchBase.instruction, patchBase.draft)
+    : basePlanDraft
+      ? authoringPatchToolShortlist(
+          descriptors,
+          [args.prompt, turnText].filter(Boolean).join('\n'),
+          basePlanDraft,
+        )
+      : authoringToolShortlist(descriptors, turnText ? `${args.prompt}\n${turnText}` : args.prompt);
+  const officialLinearSaveIssueShortlisted = hasOfficialLinearSaveIssue(
+    shortlist.matches,
+    officialLinearConnectionIds,
+  );
+  const payload = patchBase
+    ? authoringPatchPayload({
+        provider: authoring.providerId,
+        model,
+        instruction: patchBase.instruction,
+        prompt: patchBase.prompt,
+        base: patchBase.draft,
+        descriptors,
         judgeAvailable: judgeModelId !== null,
-      };
+        shortlist,
+        ...(interactive ? { clarification: true, turns: turns ?? [] } : {}),
+      })
+    : authoringPayload({
+        provider: authoring.providerId,
+        model,
+        prompt: args.prompt,
+        descriptors,
+        judgeAvailable: judgeModelId !== null,
+        shortlist,
+        ...(interactive ? { clarification: true, turns: turns ?? [] } : {}),
+        ...(basePlan ? { basePlan } : {}),
+      });
+  if (!payload) {
+    console.warn('Workflow authoring catalog payload exceeded', {
+      ...catalogDiagnostics,
+      shortlistedTools: shortlist.matches.length,
+      officialLinearSaveIssueShortlisted,
+    });
+    return appError('workflow_authoring_failed', 'The selected tool metadata is too large.');
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (authoring.providerId === 'openai') {
+    headers.Authorization = `Bearer ${authoringSecret.apiKey}`;
+    if (authoring.config.organization) {
+      headers['OpenAI-Organization'] = authoring.config.organization;
     }
+  } else {
+    headers['x-api-key'] = authoringSecret.apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+  }
+  // Keep tenant configuration and upstream content out of production logs.
+  const diagnostics = {
+    provider: authoring.providerId,
+    modelSource: requestedAuthoringModel ? 'selected' : configuredModel ? 'configured' : 'fallback',
+  };
+  const signal = AbortSignal.timeout(60_000);
+  const discovered = new Set<AuthoringToolDescriptor>(shortlist.matches);
+  for (const tool of requiredPatchTools) discovered.add(tool);
+  let searchCount = 0;
+  let repairCount = 0;
+  let modelRounds = 0;
+  const maxModelRounds =
+    1 + WORKFLOW_AUTHORING_LIMITS.searchRounds + WORKFLOW_AUTHORING_LIMITS.repairRounds;
 
-    type CandidateResult =
-      | { ok: true; plan: WorkflowPlan; steps: WorkflowPlanFlowStep[] }
-      | {
-          ok: false;
-          stage: string;
-          message: string;
-          code?: 'invalid_workflow' | 'workflow_connections_required' | 'workflow_not_configured';
-        };
+  function rejectionDiagnostics() {
+    const offered = [...discovered];
+    return {
+      ...diagnostics,
+      ...catalogDiagnostics,
+      shortlistedTools: shortlist.matches.length,
+      searchCount,
+      offeredReads: offered.filter((tool) => tool.mode === 'read').length,
+      offeredWrites: offered.filter((tool) => tool.mode === 'write').length,
+      officialLinearSaveIssueShortlisted,
+      officialLinearSaveIssueOffered: hasOfficialLinearSaveIssue(
+        offered,
+        officialLinearConnectionIds,
+      ),
+      judgeAvailable: judgeModelId !== null,
+    };
+  }
 
-    async function validateCandidate(text: string): Promise<CandidateResult> {
-      const offered = [...discovered];
-      let draftValue: AuthoringDraft;
-      if (patchBase) {
+  type CandidateResult =
+    | { ok: true; plan: WorkflowPlan; steps: WorkflowPlanFlowStep[] }
+    | {
+        ok: false;
+        stage: string;
+        message: string;
+        code?: 'invalid_workflow' | 'workflow_connections_required' | 'workflow_not_configured';
+      };
+
+  async function validateCandidate(text: string): Promise<CandidateResult> {
+    const offered = [...discovered];
+    let draftValue: AuthoringDraft;
+    if (patchBase) {
+      const parsedPatch = parseAuthoringPatch(text);
+      if (!parsedPatch.ok) {
+        return { ok: false, stage: 'patch', message: parsedPatch.message };
+      }
+      const applied = applyAuthoringPatch(patchBase.draft, parsedPatch.value);
+      if (!applied.ok) {
+        return { ok: false, stage: 'apply', message: applied.message };
+      }
+      draftValue = applied.value;
+    } else if (basePlanDraft) {
+      const parsed = parseAuthoringJson(text);
+      const isPatch =
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        Object.prototype.hasOwnProperty.call(parsed, 'operations');
+      if (isPatch) {
         const parsedPatch = parseAuthoringPatch(text);
         if (!parsedPatch.ok) {
           return { ok: false, stage: 'patch', message: parsedPatch.message };
         }
-        const applied = applyAuthoringPatch(patchBase.draft, parsedPatch.value);
+        const applied = applyAuthoringPatch(basePlanDraft, parsedPatch.value);
         if (!applied.ok) {
           return { ok: false, stage: 'apply', message: applied.message };
         }
@@ -1063,153 +1184,226 @@ export const generate = action({
         }
         draftValue = draft.value;
       }
-      const checked = validateAuthoringDraftTools(draftValue, offered);
-      if (!checked.ok) {
-        return { ok: false, stage: 'tools', message: checked.message };
+    } else {
+      const draft = parseAuthoringDraft(text, { judgeAvailable: judgeModelId !== null });
+      if (!draft.ok) {
+        return { ok: false, stage: 'parse', message: draft.message };
       }
-      const built = buildWorkflowPlanFromDraft(checked.value, offered, judgeModelId);
-      if (!built.ok) {
-        return { ok: false, stage: 'plan', message: built.message };
-      }
-      const validated = await ctx.runQuery(internal.sessionAutomation.validatePlan, {
-        expectedOrgId: args.expectedOrgId,
-        plan: built.value,
-        ...(runtimeModel !== null ? { judgeModel: runtimeModel } : {}),
-      });
-      if (!validated.ok) {
-        return {
-          ok: false,
-          stage: 'gate',
-          message: validated.message,
-          code: validated.code,
-        };
-      }
-      return { ok: true, plan: validated.plan, steps: validated.steps };
+      draftValue = draft.value;
     }
+    const checked = validateAuthoringDraftTools(draftValue, offered);
+    if (!checked.ok) {
+      return { ok: false, stage: 'tools', message: checked.message };
+    }
+    const built = buildWorkflowPlanFromDraft(checked.value, offered, judgeModelId);
+    if (!built.ok) {
+      return { ok: false, stage: 'plan', message: built.message };
+    }
+    const validated = await ctx.runQuery(internal.sessionAutomation.validatePlan, {
+      expectedOrgId: args.expectedOrgId,
+      plan: built.value,
+      ...(runtimeModel !== null ? { judgeModel: runtimeModel } : {}),
+    });
+    if (!validated.ok) {
+      return {
+        ok: false,
+        stage: 'gate',
+        message: validated.message,
+        code: validated.code,
+      };
+    }
+    return { ok: true, plan: validated.plan, steps: validated.steps };
+  }
 
-    function repairMessage(message: string): string {
+  function repairMessage(message: string): string {
+    if (patchBase) {
       return [
-        patchBase
-          ? 'Your patch failed server validation.'
-          : 'Your workflow draft failed server validation.',
+        'Your patch failed server validation.',
         `Validation error: ${message}`,
-        patchBase
-          ? 'Return ONLY one corrected JSON patch object with operations and reason that fixes this error and preserves every unchanged step. Do not repeat invalid operations or add prose or markdown.'
-          : 'Return ONLY one corrected JSON workflow object with version, start, steps, and reason that fixes this error. Use only eligible tools from the provided metadata. Do not add prose or markdown.',
+        interactive
+          ? 'Return ONLY one corrected JSON patch object with operations and reason that fixes this error and preserves every unchanged step, or one valid clarification question object if a required detail is missing. Do not add prose or markdown.'
+          : 'Return ONLY one corrected JSON patch object with operations and reason that fixes this error and preserves every unchanged step. Do not repeat invalid operations or add prose or markdown.',
       ].join('\n');
     }
+    if (basePlanDraft) {
+      return [
+        'Your workflow edit failed server validation.',
+        `Validation error: ${message}`,
+        'Return ONLY one corrected complete JSON workflow object with version, start, steps, and reason (or one corrected JSON patch object with operations and reason) that fixes this error and preserves unchanged steps where possible. Do not add prose or markdown.',
+        ...(interactive
+          ? [
+              'You may instead return one valid clarification question object if a required detail is missing.',
+            ]
+          : []),
+      ].join('\n');
+    }
+    return [
+      'Your workflow draft failed server validation.',
+      `Validation error: ${message}`,
+      interactive
+        ? 'Return ONLY one corrected JSON workflow object with version, start, steps, and reason that fixes this error, or one valid clarification question object if a required detail is missing. Use only eligible tools from the provided metadata. Do not add prose or markdown.'
+        : 'Return ONLY one corrected JSON workflow object with version, start, steps, and reason that fixes this error. Use only eligible tools from the provided metadata. Do not add prose or markdown.',
+    ].join('\n');
+  }
 
-    for (;;) {
-      if (modelRounds >= maxModelRounds) {
+  for (;;) {
+    if (modelRounds >= maxModelRounds) {
+      return appError(
+        'workflow_authoring_failed',
+        'The authoring model exceeded its response limit.',
+      );
+    }
+    modelRounds += 1;
+    let response: Response;
+    try {
+      response = await fetch(
+        authoring.providerId === 'openai'
+          ? 'https://api.openai.com/v1/chat/completions'
+          : 'https://api.anthropic.com/v1/messages',
+        {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          headers,
+          body: JSON.stringify(payload),
+        },
+      );
+    } catch {
+      console.warn('Workflow authoring provider request failed', {
+        ...diagnostics,
+        failure: signal.aborted ? 'timeout' : 'transport',
+      });
+      return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
+    }
+    if (!response.ok) {
+      console.warn('Workflow authoring provider request failed', {
+        ...diagnostics,
+        failure: 'http',
+        status: response.status,
+      });
+      await response.body?.cancel();
+      return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
+    }
+    const upstream = await automationJson(response, 64 * 1_024);
+    const text = parseAuthoringProviderResponse(authoring.providerId, upstream);
+    if (!text)
+      return appError('workflow_authoring_failed', 'The authoring model returned no plan.');
+
+    let failure: Extract<CandidateResult, { ok: false }> | null = null;
+    const search = readAuthoringSearch(text);
+    if (search === null) {
+      failure = {
+        ok: false,
+        stage: 'search',
+        message:
+          'The tool catalog search was invalid. Return either a valid search_tools object or a complete workflow JSON object.',
+      };
+    } else if (search !== undefined) {
+      if (searchCount >= WORKFLOW_AUTHORING_LIMITS.searchRounds) {
         return appError(
           'workflow_authoring_failed',
-          'The authoring model exceeded its response limit.',
+          'Tool catalog search was invalid or exceeded its limit.',
         );
       }
-      modelRounds += 1;
-      let response: Response;
-      try {
-        response = await fetch(
-          authoring.providerId === 'openai'
-            ? 'https://api.openai.com/v1/chat/completions'
-            : 'https://api.anthropic.com/v1/messages',
-          {
-            method: 'POST',
-            redirect: 'error',
-            signal,
-            headers,
-            body: JSON.stringify(payload),
-          },
-        );
-      } catch {
-        console.warn('Workflow authoring provider request failed', {
-          ...diagnostics,
-          failure: signal.aborted ? 'timeout' : 'transport',
-        });
-        return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
-      }
-      if (!response.ok) {
-        console.warn('Workflow authoring provider request failed', {
-          ...diagnostics,
-          failure: 'http',
-          status: response.status,
-        });
-        await response.body?.cancel();
-        return appError('workflow_authoring_failed', 'The authoring model was unavailable.');
-      }
-      const upstream = await automationJson(response, 64 * 1_024);
-      const text = parseAuthoringProviderResponse(authoring.providerId, upstream);
-      if (!text)
-        return appError('workflow_authoring_failed', 'The authoring model returned no plan.');
-
-      let failure: Extract<CandidateResult, { ok: false }> | null = null;
-      const search = readAuthoringSearch(text);
-      if (search === null) {
-        failure = {
-          ok: false,
-          stage: 'search',
-          message:
-            'The tool catalog search was invalid. Return either a valid search_tools object or a complete workflow JSON object.',
-        };
-      } else if (search !== undefined) {
-        if (searchCount >= WORKFLOW_AUTHORING_LIMITS.searchRounds) {
-          return appError(
-            'workflow_authoring_failed',
-            'Tool catalog search was invalid or exceeded its limit.',
-          );
+      searchCount += 1;
+      const results = searchAuthoringTools(descriptors, search);
+      for (const tool of results.matches) discovered.add(tool);
+      payload.messages.push(
+        { role: 'assistant', content: JSON.stringify({ action: 'search_tools', ...search }) },
+        { role: 'user', content: JSON.stringify({ searchResults: results }) },
+      );
+      continue;
+    } else {
+      if (interactive) {
+        const question = readAuthoringQuestion(text);
+        if (question !== undefined) {
+          if (question.ok) {
+            return { kind: 'question', ...question.value };
+          }
+          failure = { ok: false, stage: 'question', message: question.message };
         }
-        searchCount += 1;
-        const results = searchAuthoringTools(descriptors, search);
-        for (const tool of results.matches) discovered.add(tool);
-        payload.messages.push(
-          { role: 'assistant', content: JSON.stringify({ action: 'search_tools', ...search }) },
-          { role: 'user', content: JSON.stringify({ searchResults: results }) },
-        );
-        continue;
-      } else {
+      }
+      if (!failure) {
         const candidate = await validateCandidate(text);
         if (candidate.ok) {
-          return {
+          const generated: GeneratedWorkflow = {
             plan: candidate.plan,
             steps: candidate.steps,
             judgeIncluded: candidate.plan.steps.some(
               (step) => step.type === 'judge' || step.type === 'agent',
             ),
           };
+          return interactive ? wrapDesignResult(generated) : generated;
         }
         failure = candidate;
       }
+    }
 
-      const noRunnablePlan =
-        !patchBase && failure.stage === 'parse' && readAuthoringNoPlan(text) !== null;
-      console.warn(
-        patchBase
-          ? 'Workflow authoring rejected the model patch'
-          : 'Workflow authoring rejected the model draft',
-        {
-          ...rejectionDiagnostics(),
-          stage: noRunnablePlan ? 'no_plan' : failure.stage,
-          repairAttempt: repairCount,
-        },
-      );
-      if (noRunnablePlan) {
-        return appError(
-          'workflow_no_runnable_plan',
-          'The authoring model found no runnable plan with the selected tools and runtime model.',
-        );
-      }
-      if (failure.code && failure.code !== 'invalid_workflow') {
-        return appError(failure.code, failure.message);
-      }
-      if (repairCount >= WORKFLOW_AUTHORING_LIMITS.repairRounds) {
-        return appError('invalid_workflow', failure.message);
-      }
-      repairCount += 1;
-      payload.messages.push(
-        { role: 'assistant', content: text },
-        { role: 'user', content: repairMessage(failure.message) },
+    const noRunnablePlan =
+      !patchBase &&
+      !basePlanDraft &&
+      failure.stage === 'parse' &&
+      readAuthoringNoPlan(text) !== null;
+    console.warn(
+      patchBase
+        ? 'Workflow authoring rejected the model patch'
+        : 'Workflow authoring rejected the model draft',
+      {
+        ...rejectionDiagnostics(),
+        stage: noRunnablePlan ? 'no_plan' : failure.stage,
+        repairAttempt: repairCount,
+      },
+    );
+    if (noRunnablePlan) {
+      return appError(
+        'workflow_no_runnable_plan',
+        'The authoring model found no runnable plan with the selected tools and runtime model.',
       );
     }
+    if (failure.code && failure.code !== 'invalid_workflow') {
+      return appError(failure.code, failure.message);
+    }
+    if (repairCount >= WORKFLOW_AUTHORING_LIMITS.repairRounds) {
+      return appError('invalid_workflow', failure.message);
+    }
+    repairCount += 1;
+    payload.messages.push(
+      { role: 'assistant', content: text },
+      { role: 'user', content: repairMessage(failure.message) },
+    );
+  }
+}
+
+export const generate = action({
+  args: authoringActionArgs,
+  returns: generatedWorkflowValidator,
+  handler: async (ctx, args): Promise<GeneratedWorkflow> => {
+    return (await runAuthoring(ctx, args, false)) as GeneratedWorkflow;
+  },
+});
+
+/**
+ * Interactive authoring: same inputs as generate plus bounded clarification
+ * turns and an optional current plan for iterative edits. Returns either a
+ * ready generated workflow or one non-executable clarification question. It
+ * never persists turns or plans and never invokes a tool.
+ */
+export const design = action({
+  args: {
+    ...authoringActionArgs,
+    turns: v.optional(
+      v.array(
+        v.object({
+          question: v.string(),
+          answer: v.string(),
+        }),
+      ),
+    ),
+    basePlan: v.optional(workflowPlanValidator),
+  },
+  returns: designWorkflowValidator,
+  handler: async (ctx, args): Promise<DesignWorkflowResult> => {
+    return (await runAuthoring(ctx, args, true)) as DesignWorkflowResult;
   },
 });
 

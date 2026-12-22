@@ -107,10 +107,12 @@ function edgeOpacity(edge: WorkflowGraphEdge): number {
 function WorkflowNodeButton({
   node,
   selected,
+  disabled = false,
   onSelect,
 }: {
   node: WorkflowGraphNode;
   selected: boolean;
+  disabled?: boolean;
   onSelect: (id: string) => void;
 }) {
   const presentation = NODE_PRESENTATION[node.kind];
@@ -120,12 +122,16 @@ function WorkflowNodeButton({
     <button
       type="button"
       data-workflow-node
+      data-workflow-node-id={node.id}
       aria-current={selected ? 'step' : undefined}
       title={node.detail}
+      disabled={disabled}
       onClick={() => onSelect(node.id)}
       className={cn(
         'absolute flex flex-col overflow-hidden rounded-2xl border px-3.5 py-3 text-left shadow-sm transition-[border-color,box-shadow,background-color] outline-none',
-        'hover:border-foreground/30 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring',
+        'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring',
+        !disabled && 'hover:border-foreground/30',
+        'disabled:cursor-not-allowed disabled:opacity-60',
         presentation.surface,
         selected && 'border-foreground/40 shadow-md ring-2 ring-ring/40',
       )}
@@ -247,13 +253,27 @@ export function WorkflowCanvas({
   plan,
   steps,
   framed = false,
+  disabled = false,
+  onSelectStep,
 }: {
   plan: WorkflowPlan;
   steps: readonly WorkflowPlanFlowStep[];
   framed?: boolean;
+  disabled?: boolean;
+  /** Called when the user selects a plan step by click or keyboard. */
+  onSelectStep?: (id: string) => void;
 }) {
   const graph = useMemo(() => buildWorkflowGraph(plan, steps), [plan, steps]);
   const { selectedId, setSelectedId, selected, stepCount } = useStepInspector(graph);
+
+  const selectNode = useCallback(
+    (id: string) => {
+      if (disabled) return;
+      setSelectedId(id);
+      if (id !== WORKFLOW_TRIGGER_NODE_ID) onSelectStep?.(id);
+    },
+    [disabled, onSelectStep, setSelectedId],
+  );
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
@@ -625,7 +645,8 @@ export function WorkflowCanvas({
               key={node.id}
               node={node}
               selected={node.id === selectedId}
-              onSelect={setSelectedId}
+              disabled={disabled}
+              onSelect={selectNode}
             />
           ))}
         </div>

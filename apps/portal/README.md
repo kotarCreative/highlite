@@ -629,10 +629,8 @@ models, connections, and latest plan. **Delete** confirms before permanently rem
 automation, its saved and enabled revisions, and its run history; any active or queued runs stop
 and its activation can no longer dispatch captures.
 
-Choose **New automation** to start the three-step walkthrough: **Name & prompt**, **Models &
-tools**, then **Generate, review & save**. The step title and description sit beside one form card
-for the current step on wide screens and stack on narrow ones; Back and Continue validate the
-current step. In the first step, assign the automation to one registered site or leave it on
+Choose **New automation** to open the conversational designer. Give the automation a name,
+describe its goal, and assign it to one registered site or leave it on
 **All sites**. A site-targeted automation runs only when a processed capture was uploaded from
 that exact site; **All sites** keeps the workspace-wide behavior (and remains the compatibility
 state for older automations without a target). The trigger is fixed: a new portal recording from
@@ -643,8 +641,11 @@ model** when the prompt should analyze the recording or include relevant screens
 **Off** keeps the plan deterministic and generation returns an actionable error instead of a
 runnable plan when analysis is required. The selected generation and runtime models are saved
 with the draft and bound to the exact enable approval; the enabled revision pins the runtime
-model so changing a provider connection default later does not silently change it. Choose
-**Generate**. The authoring model sees only the prompt and
+model so changing a provider connection default later does not silently change it.
+
+Send the request in chat. If a required detail is missing, the assistant can show a provisional
+outline and ask a question. Type an answer or select a suggested reply. The outline cannot run
+or be enabled. The authoring model receives the prompt, follow-up turns, any plan being edited and
 eligible MCP tool metadata (names, descriptions, modes, and input schemas); it never sees a
 recording. Tool metadata is eligible up to the 32 KiB MCP transport bound. The exact schema
 validates the plan; runtime grants conservatively remove only JSON Schema annotations when
@@ -652,7 +653,12 @@ needed to stay within the executor's 8 KiB protocol bound and fail closed if sti
 It proposes a bounded plan; the server validates the exact tools, argument mappings,
 and live connection pins. Validation failures are returned to the authoring model for a bounded
 number of repair attempts before an error is shown, then the executable flowchart appears.
-Regenerate after edits or use **Save & enable** to save the latest revision and enable it
+Select a step and describe a change, or ask for an edit to the whole plan. Undo and redo let you
+compare versions during this editing session. Chat history and undo history are not saved with
+the automation. **Code Mode** shows the compiled source. **Simulation** lets you explore branches
+locally with synthetic inputs and mock responses; it does not call integrations or verify live access.
+
+Use **Save & enable** to save the latest revision and enable it
 automatically. There is no separate approval checkbox. If enabling fails, the saved revision stays
 intact, the previous active revision remains active, and the error stays visible for retry.
 

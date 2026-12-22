@@ -1,7 +1,8 @@
 import { Link } from '@tanstack/react-router';
-import { ChevronDown, Workflow } from 'lucide-react';
+import { ChevronDown, Settings2, Workflow } from 'lucide-react';
 import { useId } from 'react';
 
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import type { Id } from '@/features/backend/api';
@@ -18,6 +19,8 @@ import {
   modelChoicesForConnection,
 } from './automation-model';
 import type { ConnectionChoice, ModelChoice } from './automation-model';
+import type { SiteOption } from './types';
+import { MAX_AUTOMATION_NAME } from './workflow-wizard';
 
 export const SELECT_CLASS =
   'h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground shadow-xs transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60';
@@ -448,5 +451,213 @@ export function WorkflowSetupPanel({
         </div>
       </div>
     </div>
+  );
+}
+
+export type WorkflowDesignerSettingsProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  disabled: boolean;
+  showErrors: boolean;
+  name: string;
+  onNameChange: (value: string) => void;
+  nameError: string | null;
+  embedId: Id<'embeds'> | null;
+  onEmbedIdChange: (id: Id<'embeds'> | null) => void;
+  sites: readonly SiteOption[];
+  siteError: string | null;
+  siteMissing: boolean;
+  toolsError: string | null;
+  modelId: Id<'integrations'> | null;
+  model: string | null;
+  onModelChange: (id: Id<'integrations'> | null, model: string | null) => void;
+  onModelSelect: (model: string) => void;
+  judgeModelId: Id<'integrations'> | null;
+  judgeModel: string | null;
+  onJudgeChange: (id: Id<'integrations'> | null, model: string | null) => void;
+  onJudgeModelSelect: (model: string) => void;
+  connections: readonly IntegrationConnection[];
+  providers: readonly IntegrationProvider[];
+  connectionIds: readonly Id<'integrations'>[];
+  onConnectionIdsChange: (ids: Id<'integrations'>[]) => void;
+  summary: string;
+};
+
+/**
+ * Accessible automation settings shared by the conversational designer:
+ * name/site validation plus the existing model, runtime model, and MCP choices.
+ */
+export function WorkflowDesignerSettings({
+  open,
+  onOpenChange,
+  disabled,
+  showErrors,
+  name,
+  onNameChange,
+  nameError,
+  embedId,
+  onEmbedIdChange,
+  sites,
+  siteError,
+  siteMissing,
+  toolsError,
+  modelId,
+  model,
+  onModelChange,
+  onModelSelect,
+  judgeModelId,
+  judgeModel,
+  onJudgeChange,
+  onJudgeModelSelect,
+  connections,
+  providers,
+  connectionIds,
+  onConnectionIdsChange,
+  summary,
+}: WorkflowDesignerSettingsProps) {
+  const baseId = useId();
+  const panelId = `${baseId}-settings-panel`;
+  const nameId = `${baseId}-automation-name`;
+  const nameErrorId = `${nameId}-error`;
+  const siteId = `${baseId}-automation-site`;
+  const siteHelpId = `${siteId}-help`;
+  const siteErrorId = `${siteId}-error`;
+  const toolsErrorId = `${baseId}-tools-error`;
+  const nameInvalid = showErrors && nameError !== null;
+  const siteInvalid = siteMissing || (showErrors && siteError !== null);
+
+  return (
+    <section
+      aria-label="Workflow settings"
+      className="overflow-hidden rounded-xl border bg-card shadow-sm"
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => onOpenChange(!open)}
+        className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <span className="flex min-w-0 items-start gap-3">
+          <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg border bg-background text-foreground">
+            <Settings2 aria-hidden="true" className="size-4" />
+          </span>
+          <span className="min-w-0">
+            <span className="block font-serif text-lg font-semibold">Workflow settings</span>
+            <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">{summary}</span>
+          </span>
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            'mt-1 size-4 shrink-0 text-muted-foreground transition-transform',
+            open && 'rotate-180',
+          )}
+        />
+      </button>
+
+      <div id={panelId} hidden={!open} className="border-t px-4 py-4">
+        <div className="@container space-y-5">
+          <div className="grid gap-4 @lg:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <Label htmlFor={nameId}>Automation name</Label>
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  {name.length} / {MAX_AUTOMATION_NAME}
+                </span>
+              </div>
+              <Input
+                id={nameId}
+                value={name}
+                maxLength={MAX_AUTOMATION_NAME}
+                disabled={disabled}
+                aria-invalid={nameInvalid}
+                aria-describedby={nameErrorId}
+                onChange={(event) => onNameChange(event.target.value)}
+                placeholder="Create a follow-up when a checkout bug repeats"
+              />
+              <p id={nameErrorId} role="alert" className="min-h-4 text-xs text-destructive">
+                {nameInvalid ? nameError : ''}
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor={siteId}>Assigned site</Label>
+              <select
+                id={siteId}
+                value={embedId ?? ''}
+                disabled={disabled}
+                aria-invalid={siteInvalid}
+                aria-describedby={`${siteHelpId} ${siteErrorId}`}
+                className={SELECT_CLASS}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  onEmbedIdChange(next === '' ? null : (next as Id<'embeds'>));
+                }}
+              >
+                <option value="">All sites</option>
+                {siteMissing && embedId !== null ? (
+                  <option value={embedId} disabled>
+                    Site removed — choose another
+                  </option>
+                ) : null}
+                {sites.map((site) => (
+                  <option key={site.id} value={site.id}>
+                    {site.name} — {site.origin}
+                  </option>
+                ))}
+              </select>
+              <p id={siteHelpId} className="text-xs leading-5 text-muted-foreground">
+                Only processed captures from the assigned site start this automation. All sites
+                allows any registered site.
+                {sites.length === 0 ? (
+                  <>
+                    {' '}
+                    No sites are registered yet.{' '}
+                    <Link
+                      to="/admin"
+                      className="font-medium text-foreground underline underline-offset-4"
+                    >
+                      Register a site in Admin → Sites
+                    </Link>
+                    .
+                  </>
+                ) : null}
+              </p>
+              <p id={siteErrorId} role="alert" className="min-h-4 text-xs text-destructive">
+                {siteInvalid ? siteError : ''}
+              </p>
+            </div>
+          </div>
+
+          {showErrors && toolsError ? (
+            <p
+              id={toolsErrorId}
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs leading-5 text-destructive"
+            >
+              {toolsError}
+            </p>
+          ) : null}
+
+          <ModelsAndToolsFields
+            idPrefix="designer"
+            modelId={modelId}
+            model={model}
+            onModelChange={onModelChange}
+            onModelSelect={onModelSelect}
+            judgeModelId={judgeModelId}
+            judgeModel={judgeModel}
+            onJudgeChange={onJudgeChange}
+            onJudgeModelSelect={onJudgeModelSelect}
+            connections={connections}
+            providers={providers}
+            connectionIds={connectionIds}
+            onConnectionIdsChange={onConnectionIdsChange}
+            disabled={disabled}
+          />
+        </div>
+      </div>
+    </section>
   );
 }

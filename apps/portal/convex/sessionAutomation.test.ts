@@ -24,7 +24,7 @@ import {
   mintWorkflowPlanApproval,
   verifyWorkflowPlanApproval,
 } from './automations/workflowPlanApproval';
-import { buildWorkflowPlan } from './automations/workflowPlan';
+import { buildWorkflowPlan, compileWorkflowPlanSource } from './automations/workflowPlan';
 import type { WorkflowPlan } from './automations/workflowPlan';
 import { WORKFLOW_AUTHORING_LIMITS } from './automations/workflowAuthoring';
 
@@ -2417,6 +2417,597 @@ describe('generic workflow authoring', () => {
     const row = await t.run(async (ctx) => ctx.db.get('sessionAutomations', draft.id));
     expect(row?.plan).toEqual(fixture.plan);
     expect(row?.revision).toBe(draft.revision);
+  });
+});
+
+describe('interactive workflow design', () => {
+  test('design returns a wrapped ready workflow without persisting state', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'design-ready');
+    const readyDraft = authoringDraft(fixture.toolId);
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(readyDraft) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await fixture.caller.action(api.sessionAutomation.design, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: 'Look up a record and create a note.',
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+      judgeModelId: null,
+    });
+    expect(result.kind).toBe('ready');
+    if (result.kind !== 'ready') throw new Error('Expected a ready design.');
+    expect(result.judgeIncluded).toBe(false);
+    expect(result.steps?.length).toBeGreaterThan(0);
+    expect(result.plan.steps).toContainEqual(
+      expect.objectContaining({ type: 'mcp', toolName: 'lookup', mode: 'read' }),
+    );
+    expect(
+      calls.filter(({ url }) => url === 'https://api.openai.com/v1/chat/completions'),
+    ).toHaveLength(1);
+    const rows = await t.run(async (ctx) => ctx.db.query('sessionAutomations').collect());
+    expect(rows).toEqual([]);
+  });
+
+  test('design asks one targeted clarification with a non-executable outline and optional choices', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'design-question');
+    const question = {
+      kind: 'question',
+      question: 'Which Linear team should receive the issue?',
+      choices: ['Engineering', 'Design'],
+      outline: [
+        { label: 'Read the recording', unresolved: false },
+        { label: 'Create the issue in the selected team', unresolved: true },
+      ],
+    };
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(question) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await fixture.caller.action(api.sessionAutomation.design, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+      judgeModelId: null,
+    });
+    expect(result).toEqual({
+      kind: 'question',
+      question: question.question,
+      choices: question.choices,
+      outline: question.outline,
+    });
+    const providerCall = calls.find(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    const body = JSON.stringify(providerCall?.body);
+    expect(body).toContain('clarification question');
+    expect(body).toContain('non-executable');
+    const mcpMethods = calls
+      .filter(({ url }) => url === MCP_URL)
+      .map(({ body }) => (body as { method?: string } | undefined)?.method);
+    expect(mcpMethods).not.toContain('tools/call');
+    const rows = await t.run(async (ctx) => ctx.db.query('sessionAutomations').collect());
+    expect(rows).toEqual([]);
+  });
+
+  test('design includes bounded turns as untrusted data and returns ready after answers', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'design-turns');
+    const turns = Array.from({ length: 12 }, (_, index) => ({
+      question: `Question ${index + 1}?`,
+      answer: `Answer ${index + 1}.`,
+    }));
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      authoringDraft: authoringDraft(fixture.toolId),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await fixture.caller.action(api.sessionAutomation.design, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+      judgeModelId: null,
+      turns,
+    });
+    expect(result.kind).toBe('ready');
+    const providerCall = calls.find(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    const messages = (providerCall?.body as { messages: Array<{ role: string; content: string }> })
+      ?.messages;
+    expect(messages?.[0]?.content).toContain('turns');
+    expect(messages?.[0]?.content).toContain('untrusted bounded data');
+    const user = JSON.parse(messages?.at(-1)?.content ?? '{}') as { turns?: unknown };
+    expect(user.turns).toEqual(turns);
+  });
+
+  test('design flows from clarification question through answer to validated compiled plan and save', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'design-e2e');
+    const question = {
+      kind: 'question',
+      question: 'Which team should receive the issue?',
+      choices: ['Engineering', 'Design'],
+      outline: [
+        { label: 'Look up the recorded issue details', unresolved: false },
+        { label: 'Create the note for the chosen team', unresolved: true },
+      ],
+    };
+    const readyDraft = authoringDraft(fixture.toolId, { judge: true });
+    const completed = readyDraft.steps.find(
+      (step) => step.type === 'stop' && step.outcome === 'completed',
+    );
+    if (!completed) throw new Error('Expected a completed stop.');
+    completed.reason = 'Created the note in the Engineering team.';
+    let providerCalls = 0;
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      provider: () => {
+        providerCalls += 1;
+        const content = providerCalls === 1 ? JSON.stringify(question) : JSON.stringify(readyDraft);
+        return Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content },
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const baseArgs = {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: 'Look up the record and create a note in the chosen team.',
+      modelId: fixture.modelId,
+      model: 'gpt-test',
+      connectionIds: [fixture.toolId],
+      judgeModelId: fixture.modelId,
+      judgeModel: 'gpt-test',
+    };
+
+    const asked = await fixture.caller.action(api.sessionAutomation.design, {
+      ...baseArgs,
+      turns: [],
+    });
+    expect(asked).toEqual({
+      kind: 'question',
+      question: question.question,
+      choices: question.choices,
+      outline: question.outline,
+    });
+    if (asked.kind !== 'question') throw new Error('Expected a clarification question.');
+    const answer = 'Engineering';
+    const ready = await fixture.caller.action(api.sessionAutomation.design, {
+      ...baseArgs,
+      turns: [{ question: asked.question, answer }],
+    });
+    expect(ready.kind).toBe('ready');
+    if (ready.kind !== 'ready') throw new Error('Expected a ready design.');
+    expect(ready.judgeIncluded).toBe(true);
+    expect(ready.steps?.map((step) => step.type)).toEqual(
+      expect.arrayContaining(['mcp', 'judge', 'condition', 'stop']),
+    );
+    expect(ready.plan.steps).toContainEqual(
+      expect.objectContaining({
+        type: 'judge',
+        connectionId: fixture.modelId,
+        contextStepId: 's0',
+      }),
+    );
+    expect(ready.plan.steps).toContainEqual(
+      expect.objectContaining({ type: 'mcp', toolName: 'lookup', mode: 'read' }),
+    );
+    expect(ready.plan.steps).toContainEqual(
+      expect.objectContaining({ type: 'mcp', toolName: 'create_note', mode: 'write' }),
+    );
+    expect(ready.plan.steps).toContainEqual(
+      expect.objectContaining({ type: 'condition', sourceStepId: 's1', equals: true }),
+    );
+    expect(ready.plan.steps).toContainEqual(
+      expect.objectContaining({
+        type: 'stop',
+        outcome: 'completed',
+        reason: 'Created the note in the Engineering team.',
+      }),
+    );
+
+    const providerRequests = calls.filter(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    expect(providerRequests).toHaveLength(2);
+    for (const request of providerRequests) {
+      expect(request.body).toMatchObject({
+        model: 'gpt-test',
+        max_completion_tokens: WORKFLOW_AUTHORING_LIMITS.outputTokens,
+      });
+    }
+    const firstRequest = providerRequests[0];
+    const secondRequest = providerRequests[1];
+    if (!firstRequest || !secondRequest) throw new Error('Expected two provider requests.');
+    const firstMessages = (
+      firstRequest.body as { messages: Array<{ role: string; content: string }> }
+    ).messages;
+    expect(firstMessages[0]?.content).toContain('clarification question');
+    expect(JSON.parse(firstMessages.at(-1)?.content ?? '{}')).toMatchObject({
+      prompt: baseArgs.prompt,
+      turns: [],
+    });
+    expect(JSON.parse(firstMessages.at(-1)?.content ?? '{}')).not.toHaveProperty('basePlan');
+    const secondMessages = (
+      secondRequest.body as { messages: Array<{ role: string; content: string }> }
+    ).messages;
+    expect(secondMessages[0]?.content).toContain('untrusted bounded data');
+    expect(JSON.parse(secondMessages.at(-1)?.content ?? '{}').turns).toEqual([
+      { question: asked.question, answer },
+    ]);
+    const mcpMethods = calls
+      .filter(({ url }) => url === MCP_URL)
+      .map(({ body }) => (body as { method?: string } | undefined)?.method);
+    expect(mcpMethods).not.toContain('tools/call');
+
+    const source = compileWorkflowPlanSource(ready.plan);
+    expect(source).toContain('if (text.trim().length === 0)');
+    expect(source).toContain('await tools.step["s0"](args0)');
+    expect(source).toContain('await tools.agent.judge({ step: "s1"');
+    expect(source).toContain('await tools.step["s3"](args3)');
+    expect(source).toContain(
+      'return { status: "completed", reason: "Created the note in the Engineering team.", stepId: "s4" }',
+    );
+
+    const created = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Clarified workflow',
+      prompt: baseArgs.prompt,
+      modelId: fixture.modelId,
+      model: 'gpt-test',
+      judgeModelId: fixture.modelId,
+      judgeModel: 'gpt-test',
+      plan: ready.plan,
+    });
+    expect(created.plan).toEqual(ready.plan);
+    expect(created.revision).toBe(1);
+    expect(created.planPreview?.approvalToken).toBeTruthy();
+    expect(created.planPreview?.steps).toEqual(ready.steps);
+    const saved = await fixture.caller.mutation(api.sessionAutomation.save, {
+      expectedOrgId: fixture.seed.orgId,
+      automationId: created.id,
+      name: 'Clarified workflow saved',
+      prompt: baseArgs.prompt,
+      modelId: fixture.modelId,
+      model: 'gpt-test',
+      judgeModelId: fixture.modelId,
+      judgeModel: 'gpt-test',
+      revision: created.revision,
+      plan: ready.plan,
+    });
+    expect(saved.revision).toBe(2);
+    expect(saved.plan).toEqual(ready.plan);
+    expect(saved.planPreview?.approvalToken).toBeTruthy();
+    const stored = await t.run(async (ctx) => ctx.db.get('sessionAutomations', created.id));
+    expect(stored?.plan).toEqual(ready.plan);
+    if (!stored?.plan) throw new Error('Expected a saved workflow plan.');
+    expect(compileWorkflowPlanSource(stored.plan)).toBe(source);
+    expect(await t.run(async (ctx) => ctx.db.query('sessionAutomationRuns').collect())).toEqual([]);
+  });
+
+  test('design edits from basePlan and returns the updated canonical plan', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'design-base-plan');
+    const draft = authoringDraft(fixture.toolId, { judge: true });
+    const completed = draft.steps.find(
+      (step) => step.type === 'stop' && step.outcome === 'completed',
+    );
+    if (!completed) throw new Error('Expected a completed stop.');
+    completed.reason = 'Updated from the current plan.';
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(draft) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await fixture.caller.action(api.sessionAutomation.design, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+      judgeModelId: fixture.modelId,
+      basePlan: fixture.plan,
+    });
+    expect(result.kind).toBe('ready');
+    if (result.kind !== 'ready') throw new Error('Expected a ready edit.');
+    expect(result.judgeIncluded).toBe(true);
+    expect(result.plan.steps).toContainEqual(
+      expect.objectContaining({
+        type: 'stop',
+        outcome: 'completed',
+        reason: 'Updated from the current plan.',
+      }),
+    );
+    const providerCall = calls.find(
+      ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+    );
+    const messages = (providerCall?.body as { messages: Array<{ role: string; content: string }> })
+      ?.messages;
+    const user = JSON.parse(messages?.at(-1)?.content ?? '{}') as {
+      basePlan?: WorkflowPlan;
+    };
+    expect(user.basePlan).toEqual(fixture.plan);
+    const rows = await t.run(async (ctx) => ctx.db.query('sessionAutomations').collect());
+    expect(rows).toEqual([]);
+  });
+
+  test('design accepts bounded patch operations against basePlan', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'design-base-plan-patch');
+    const judge = fixture.plan.steps.find((step) => step.type === 'judge');
+    if (!judge || judge.type !== 'judge') throw new Error('Expected a judge step.');
+    const patch = {
+      operations: [
+        {
+          op: 'replace',
+          step: {
+            id: judge.id,
+            type: 'judge',
+            instruction: 'Updated instruction from the base plan.',
+            contextStepId: judge.contextStepId,
+            next: judge.next,
+          },
+        },
+      ],
+      reason: 'Update the judgment instruction.',
+    };
+    const { fetchMock } = mockFetch({
+      frames: [],
+      provider: () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: JSON.stringify(patch) },
+            },
+          ],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await fixture.caller.action(api.sessionAutomation.design, {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+      judgeModelId: fixture.modelId,
+      basePlan: fixture.plan,
+    });
+    expect(result.kind).toBe('ready');
+    if (result.kind !== 'ready') throw new Error('Expected a ready edit.');
+    expect(result.plan.steps).toContainEqual(
+      expect.objectContaining({
+        id: judge.id,
+        type: 'judge',
+        instruction: 'Updated instruction from the base plan.',
+      }),
+    );
+  });
+
+  test('design repairs a malformed clarification question with bounded feedback', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'design-question-repair');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let providerCalls = 0;
+    const { fetchMock, calls } = mockFetch({
+      frames: [],
+      provider: () => {
+        providerCalls += 1;
+        const content =
+          providerCalls === 1
+            ? JSON.stringify({
+                kind: 'question',
+                question: 'Which team?',
+                choices: ['Engineering'],
+                outline: [{ label: 'Create the issue', unresolved: true, steps: [] }],
+              })
+            : JSON.stringify({
+                kind: 'question',
+                question: 'Which team should receive the issue?',
+                choices: ['Engineering'],
+                outline: [{ label: 'Create the issue', unresolved: true }],
+              });
+        return Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { role: 'assistant', content },
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const result = await fixture.caller.action(api.sessionAutomation.design, {
+        expectedOrgId: fixture.seed.orgId,
+        prompt: PROMPT,
+        modelId: fixture.modelId,
+        connectionIds: [fixture.toolId],
+        judgeModelId: null,
+      });
+      expect(result).toEqual({
+        kind: 'question',
+        question: 'Which team should receive the issue?',
+        choices: ['Engineering'],
+        outline: [{ label: 'Create the issue', unresolved: true }],
+      });
+      expect(providerCalls).toBe(2);
+      const providerCallsLogged = calls.filter(
+        ({ url }) => url === 'https://api.openai.com/v1/chat/completions',
+      );
+      expect(providerCallsLogged).toHaveLength(2);
+      expect(JSON.stringify(providerCallsLogged[1]?.body)).toContain(
+        'non-executable label and unresolved flag',
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('design bounds repeated malformed clarification repairs', async () => {
+    const t = newTest();
+    const fixture = await setupConnections(t, 'design-question-repair-limit');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let providerCalls = 0;
+    const { fetchMock } = mockFetch({
+      frames: [],
+      provider: () => {
+        providerCalls += 1;
+        return Response.json({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                role: 'assistant',
+                content: JSON.stringify({
+                  kind: 'question',
+                  question: 'Which team?',
+                  choices: [],
+                  outline: [{ label: 'Do it', unresolved: true, steps: [] }],
+                }),
+              },
+            },
+          ],
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(
+        fixture.caller.action(api.sessionAutomation.design, {
+          expectedOrgId: fixture.seed.orgId,
+          prompt: PROMPT,
+          modelId: fixture.modelId,
+          connectionIds: [fixture.toolId],
+          judgeModelId: null,
+        }),
+      ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+      expect(providerCalls).toBe(1 + WORKFLOW_AUTHORING_LIMITS.repairRounds);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('design rejects invalid turns, conflicting bases, and invalid base plans before calling the model', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'design-invalid-inputs');
+    const { fetchMock, calls } = mockFetch({ frames: [] });
+    vi.stubGlobal('fetch', fetchMock);
+    const baseArgs = {
+      expectedOrgId: fixture.seed.orgId,
+      prompt: PROMPT,
+      modelId: fixture.modelId,
+      connectionIds: [fixture.toolId],
+      judgeModelId: fixture.modelId,
+    };
+    const invalidTurns = [
+      Array.from({ length: 13 }, (_, index) => ({
+        question: `Question ${index}`,
+        answer: `Answer ${index}`,
+      })),
+      [{ question: 'x'.repeat(501), answer: 'ok' }],
+      [{ question: 'ok', answer: 'y'.repeat(1_001) }],
+      [{ question: '', answer: 'ok' }],
+    ];
+    for (const turns of invalidTurns) {
+      await expect(
+        fixture.caller.action(api.sessionAutomation.design, { ...baseArgs, turns }),
+      ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+    }
+    const invalidBase = JSON.parse(JSON.stringify(fixture.plan)) as WorkflowPlan;
+    const first = invalidBase.steps[0]!;
+    if (!('next' in first)) throw new Error('Expected a next edge.');
+    first.next = 's0';
+    await expect(
+      fixture.caller.action(api.sessionAutomation.design, {
+        ...baseArgs,
+        basePlan: invalidBase,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+    const draft = await fixture.caller.mutation(api.sessionAutomation.createDraft, {
+      expectedOrgId: fixture.seed.orgId,
+      name: 'Conflict target',
+      prompt: PROMPT,
+      plan: fixture.plan,
+    });
+    await expect(
+      fixture.caller.action(api.sessionAutomation.design, {
+        ...baseArgs,
+        basePlan: fixture.plan,
+        patch: {
+          automationId: draft.id,
+          revision: draft.revision,
+          instruction: 'Change it.',
+        },
+      }),
+    ).rejects.toMatchObject({ data: { code: 'invalid_workflow' } });
+    expect(calls).toHaveLength(0);
+  });
+
+  test('design revalidates basePlan tools against live selected connections before calling the model', async () => {
+    const t = newTest();
+    const fixture = await setupPlan(t, 'design-base-ineligible');
+    const foreign = await seedConnection(t, {
+      workspaceId: fixture.workspaceId,
+      orgId: fixture.seed.orgId,
+      providerId: PROVIDER,
+      config: {},
+      secret: { token: MCP_TOKEN },
+    });
+    const basePlan = JSON.parse(JSON.stringify(fixture.plan)) as WorkflowPlan;
+    const toolStep = basePlan.steps.find((step) => step.type === 'mcp');
+    if (!toolStep || toolStep.type !== 'mcp') throw new Error('Expected an MCP step.');
+    toolStep.connectionId = foreign;
+    const { fetchMock, calls } = mockFetch({ frames: [] });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      fixture.caller.action(api.sessionAutomation.design, {
+        expectedOrgId: fixture.seed.orgId,
+        prompt: PROMPT,
+        modelId: fixture.modelId,
+        connectionIds: [fixture.toolId],
+        judgeModelId: fixture.modelId,
+        basePlan,
+      }),
+    ).rejects.toMatchObject({ data: { code: 'workflow_connections_required' } });
+    expect(calls.some(({ url }) => url === 'https://api.openai.com/v1/chat/completions')).toBe(
+      false,
+    );
   });
 });
 

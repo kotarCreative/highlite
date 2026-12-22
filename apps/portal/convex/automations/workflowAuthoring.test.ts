@@ -6,7 +6,9 @@ import {
   normalizeWorkflowModelId,
   buildWorkflowPlanFromDraft,
   parseAuthoringDraft,
+  parseAuthoringTurns,
   readAuthoringNoPlan,
+  readAuthoringQuestion,
   readAuthoringSearch,
   searchAuthoringTools,
   validateAuthoringDraftTools,
@@ -106,7 +108,7 @@ describe('workflow authoring prompt', () => {
   it.each(['openai', 'anthropic'])(
     'grounds %s plans in eligible tools and outcomes',
     (provider) => {
-      const prompt = 'Look up the recording reference in Search.';
+      const prompt = 'Look up the recording reference.\r\n\tUse Search.';
       const shortlist = authoringToolShortlist(descriptors.slice(0, 1), prompt);
       const payload = authoringPayload({
         provider,
@@ -228,6 +230,14 @@ describe('workflow authoring prompt', () => {
     expect(search).toBeTruthy();
     expect(searchAuthoringTools(descriptors, search!).matches).toEqual([descriptors[0]]);
     expect(readAuthoringSearch('{"action":"search_tools","query":"x","mode":"admin"}')).toBeNull();
+  });
+
+  it('includes a named integration even when only another app matches the action', () => {
+    const slack = { ...descriptors[3]!, connectionName: 'Slack', connectionId: 'slack' };
+    const tools = [descriptors[2]!, slack, descriptors[4]!];
+    const shortlist = authoringToolShortlist(tools, 'Create a record and notify Slack');
+    expect(shortlist.matches).toEqual([descriptors[2], slack]);
+    expect(searchAuthoringTools(tools, { query: 'Slack', mode: 'read' }).matches).toEqual([]);
   });
 
   it('ranks exact tokens and operation plus entity matches for prompt shortlists', () => {
@@ -830,5 +840,154 @@ describe('workflow authoring draft graph', () => {
     expect(buildWorkflowPlanFromDraft(checkedDominance.value, descriptors, 'judge-model').ok).toBe(
       false,
     );
+  });
+});
+
+describe('interactive authoring parsing', () => {
+  it('accepts one bounded clarification question with optional choices and a non-executable outline', () => {
+    expect(
+      readAuthoringQuestion(
+        JSON.stringify({
+          kind: 'question',
+          question: 'Which Linear team should receive the issue?',
+          choices: ['Engineering', 'Design'],
+          outline: [
+            { label: 'Read the recording', unresolved: false },
+            { label: 'Create the issue in the selected team', unresolved: true },
+          ],
+        }),
+      ),
+    ).toEqual({
+      ok: true,
+      value: {
+        question: 'Which Linear team should receive the issue?',
+        choices: ['Engineering', 'Design'],
+        outline: [
+          { label: 'Read the recording', unresolved: false },
+          { label: 'Create the issue in the selected team', unresolved: true },
+        ],
+      },
+    });
+    expect(
+      readAuthoringQuestion(
+        JSON.stringify({
+          question: 'What should happen when the recording is empty?',
+          outline: [],
+        }),
+      ),
+    ).toEqual({
+      ok: true,
+      value: {
+        question: 'What should happen when the recording is empty?',
+        choices: [],
+        outline: [],
+      },
+    });
+    expect(readAuthoringQuestion(JSON.stringify({ version: 1, start: 's0', steps: [] }))).toBe(
+      undefined,
+    );
+    expect(readAuthoringQuestion('{"action":"search_tools","query":"issue"}')).toBe(undefined);
+  });
+
+  it('rejects executable, malformed, and oversized clarification shapes', () => {
+    const base = {
+      kind: 'question',
+      question: 'Which team?',
+      choices: ['Engineering'],
+      outline: [{ label: 'Create the issue', unresolved: true }],
+    };
+    const invalid: unknown[] = [
+      { ...base, steps: [] },
+      { ...base, plan: { version: 1, start: 's0', steps: [] } },
+      { ...base, outline: [{ label: 'Create the issue', unresolved: true, toolName: 'save' }] },
+      { ...base, outline: [{ label: 'Create the issue', unresolved: 'yes' }] },
+      { ...base, question: 'x'.repeat(501) },
+      { ...base, choices: Array.from({ length: 9 }, (_, index) => `c${index}`) },
+      { ...base, choices: ['x'.repeat(201)] },
+      { ...base, outline: Array.from({ length: 17 }, () => ({ label: 'x', unresolved: true })) },
+      { ...base, outline: [{ label: 'x'.repeat(301), unresolved: true }] },
+      { kind: 'question', question: 'Which team?' },
+    ];
+    for (const value of invalid) {
+      expect(readAuthoringQuestion(JSON.stringify(value))?.ok).toBe(false);
+    }
+    expect(
+      readAuthoringQuestion(
+        JSON.stringify({ kind: 'question', question: 'Which team?', choices: [], outline: [] }),
+      ),
+    ).toEqual({ ok: true, value: { question: 'Which team?', choices: [], outline: [] } });
+  });
+
+  it('validates explicit bounded turns with maximum lengths', () => {
+    const turns = Array.from({ length: 12 }, (_, index) => ({
+      question: `Question ${index}`,
+      answer: `Answer ${index}`,
+    }));
+    expect(parseAuthoringTurns(turns)).toEqual({ ok: true, value: turns });
+    expect(parseAuthoringTurns([{ question: ' q ', answer: ' a ' }])).toEqual({
+      ok: true,
+      value: [{ question: 'q', answer: 'a' }],
+    });
+    expect(parseAuthoringTurns([{ question: 'x'.repeat(500), answer: 'y'.repeat(1_000) }]).ok).toBe(
+      true,
+    );
+    const invalid: unknown[] = [
+      [...turns, { question: 'Too many', answer: 'No.' }],
+      [{ question: 'x'.repeat(501), answer: 'ok' }],
+      [{ question: 'ok', answer: 'y'.repeat(1_001) }],
+      [{ question: '', answer: 'ok' }],
+      [{ question: 'ok', answer: '   ' }],
+      [{ question: 'ok', answer: 'ok', extra: true }],
+      'not turns',
+    ];
+    for (const value of invalid) expect(parseAuthoringTurns(value).ok).toBe(false);
+  });
+
+  it('includes clarification turns and base plan as bounded untrusted payload data', () => {
+    const parsed = parseAuthoringDraft(
+      JSON.stringify({
+        version: 1,
+        start: 's0',
+        steps: [
+          {
+            id: 's0',
+            type: 'mcp',
+            connectionId: 'search-conn',
+            toolName: 'search_records',
+            arguments: [{ name: 'query', source: { kind: 'input' } }],
+            next: 's1',
+          },
+          { id: 's1', type: 'stop', outcome: 'completed', reason: 'Read.' },
+        ],
+        reason: 'Read a record.',
+      }),
+      { judgeAvailable: false },
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const built = buildWorkflowPlanFromDraft(parsed.value, descriptors, null);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const payload = authoringPayload({
+      provider: 'openai',
+      model: 'test-model',
+      prompt: 'Look up the record and create a note.',
+      descriptors,
+      judgeAvailable: false,
+      clarification: true,
+      turns: [{ question: 'Which team?', answer: 'Engineering' }],
+      basePlan: built.value,
+    });
+    const messages = (payload?.messages ?? []) as Array<{ role: string; content: string }>;
+    const system = messages[0]?.content ?? '';
+    expect(system).toContain('clarification question');
+    expect(system).toContain('non-executable');
+    expect(system).toContain('basePlan');
+    expect(system).toContain('untrusted bounded data');
+    expect(JSON.parse(messages.at(-1)!.content)).toMatchObject({
+      prompt: 'Look up the record and create a note.',
+      turns: [{ question: 'Which team?', answer: 'Engineering' }],
+      basePlan: built.value,
+    });
   });
 });

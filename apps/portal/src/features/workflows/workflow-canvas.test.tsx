@@ -66,4 +66,18 @@ describe('workflow canvas', () => {
     expect(markup).toContain('Tracker. title ← recording text · summary ← text from s0');
     expect(markup).toContain('Approved write arguments:');
   });
+
+  it('accepts step-target callbacks and disables node selection when disabled', () => {
+    const markup = renderToStaticMarkup(
+      createElement(WorkflowCanvas, {
+        plan,
+        steps,
+        disabled: true,
+        onSelectStep: () => {},
+      }),
+    );
+
+    expect(markup).toMatch(/<button[^>]*data-workflow-node-id="s0"[^>]*disabled=""/);
+    expect(markup).toMatch(/<button[^>]*data-workflow-node-id="s1"[^>]*disabled=""/);
+  });
 });

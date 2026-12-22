@@ -103,18 +103,29 @@ export type ToolsValues = {
   availableConnectionIds: readonly string[];
 };
 
-export function validateTools(values: ToolsValues): boolean {
+export function toolsValidationMessage(values: ToolsValues): string | null {
   const { builder, availableConnectionIds } = values;
-  if (builder.prompt.trim().length === 0) return false;
-  if (builder.modelId === null || !builder.model?.trim()) return false;
-  if (builder.judgeModelId !== null ? !builder.judgeModel?.trim() : builder.judgeModel !== null) {
-    return false;
+  if (builder.prompt.trim().length === 0) return 'Describe the workflow first.';
+  if (builder.modelId === null || !builder.model?.trim()) {
+    return 'Choose a generation provider and model.';
   }
-  if (builder.connectionIds.length === 0) return false;
-  if (builder.connectionIds.length > 5) return false;
-  if (new Set(builder.connectionIds).size !== builder.connectionIds.length) return false;
+  if (builder.judgeModelId !== null ? !builder.judgeModel?.trim() : builder.judgeModel !== null) {
+    return 'Choose a runtime model or turn runtime judgment off.';
+  }
+  if (builder.connectionIds.length === 0) return 'Select at least one connected MCP connection.';
+  if (builder.connectionIds.length > 5) return 'Select up to five MCP connections.';
+  if (new Set(builder.connectionIds).size !== builder.connectionIds.length) {
+    return 'Select each MCP connection once.';
+  }
   const available = new Set(availableConnectionIds);
-  return builder.connectionIds.every((id) => available.has(id));
+  if (!builder.connectionIds.every((id) => available.has(id))) {
+    return 'Reconnect the selected MCP connections or choose connected ones.';
+  }
+  return null;
+}
+
+export function validateTools(values: ToolsValues): boolean {
+  return toolsValidationMessage(values) === null;
 }
 
 export type WizardContext = {
