@@ -9,6 +9,7 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as automations_agentRunner from "../automations/agentRunner.js";
 import type * as automations_automationExecutor from "../automations/automationExecutor.js";
 import type * as automations_automationModel from "../automations/automationModel.js";
 import type * as automations_automationSecrets from "../automations/automationSecrets.js";
@@ -74,6 +75,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  "automations/agentRunner": typeof automations_agentRunner;
   "automations/automationExecutor": typeof automations_automationExecutor;
   "automations/automationModel": typeof automations_automationModel;
   "automations/automationSecrets": typeof automations_automationSecrets;
