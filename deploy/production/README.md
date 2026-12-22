@@ -75,6 +75,27 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Interactive automation designer — 2026-12-21
+
+- **Commit:** `12288f9`. The workflow editor adds an interactive conversational automation designer:
+  clarification questions, a live partial outline/flowchart, iterative edits with undo, a Code Mode
+  preview, and local simulation. Generated Convex bindings were refreshed separately in `58677db`.
+- **Convex:** production `useful-salamander-394` was already deployed from `12288f9` with message
+  `portal 12288f9 interactive automation designer`; it was not redeployed for this rollout. No
+  schema, index, environment, secret, executor, processor, or trial changes.
+- **Portal Worker:** version `233bc413-1866-4efb-aae4-86c701299b66` at 100%, deployment
+  `9322cea5-cbce-499f-b27c-8d634e9753ce`, message `portal 58677db931ab`. Previous rollback version:
+  `d6a52c58-6141-4809-9b71-969b73b09949` (deployment `cc76e57c-2420-445e-910b-d19864ec60b5`,
+  message `portal 6c483fc71228`). Live `/embed/v2.js` SHA-256 remains
+  `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`.
+- **Verification:** Root `pnpm check` passed in the bindings commit hook, and the production deploy
+  script passed build, dry run, and publish. Live `/` returned 307, `/workflows/new` and `/sign-in`
+  returned 200, and `/embed/v2.js` returned 200 with the unchanged SHA-256 above. The Convex
+  production deployment responded 200 and lists the `sessionAutomation.js:design` function. No
+  browser interaction or live AI run was verified.
+- **Rollback:** roll the Worker back to version `d6a52c58-6141-4809-9b71-969b73b09949`; no
+  Convex, executor, processor, or trial rollback is needed.
+
 ## Session viewer polish — 2026-12-17
 
 - **Commit:** `6c483fc`. Processed recording and session detail frames now render as padded cards
