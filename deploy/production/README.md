@@ -99,10 +99,20 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   `/sessions` and `/embed/v2.js`. New executor Quick Tunnel DNS propagation took several minutes
   before the public origin resolved.
 - **Trial restore:** started `highlite-landing-trial.service` and
-  `highlite-landing-trial-tunnel.service`, updated the tracked
+  `highlite-landing-trial-tunnel.service` and updated the tracked
   `VITE_HIGHLITE_TRIAL_ENDPOINT` in [`portal.env.example`](portal.env.example) to the new trial
-  tunnel, and will republish the Worker from this release. The old pre-reboot trial endpoint no
-  longer resolves.
+  tunnel. Republished the Worker from commit `8082a3e` as version
+  `05b0d484-6887-4b78-9919-75c990faca54` at 100%, deployment message `portal 8082a3ed3b45`;
+  previous rollback version: `74a8f4e3-da9b-4310-9c79-0d1efa28d305` (capture origin secret change).
+  The old pre-reboot trial endpoint no longer resolves.
+- **Trial verification:** the public trial endpoint resolved after a short Quick Tunnel DNS delay;
+  `GET /compile` returned `405`, allowed-origin preflight returned `204`, an unapproved origin
+  returned `403`, and an allowed-origin malformed ZIP returned `400`. Live `/` returned `307` and
+  `/sessions`, `/sign-in`, `/workflows/new`, `/embed/v2.js`, and `/embed/compiler-v2.wasm`
+  returned `200`. `/embed/v2.js` SHA-256 is unchanged at
+  `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`; the rebuilt
+  `/embed/compiler-v2.wasm` SHA-256 is
+  `45998e5b4be97aeaa24c5b840e00e4c6902edd427e1f04ba81e6bbf234dd96a0`.
 
 ## Interactive automation designer — 2026-12-21
 
