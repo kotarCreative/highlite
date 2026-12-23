@@ -75,6 +75,27 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Simplified automation editor — 2026-12-23
+
+- **Commit:** `4c0261f`
+  (`4c0261f1c9409c34f945a0f9549a59bb89856ce2`). The portal guided automation editor is simplified
+  into three steps: **Name & prompt**, **Models & tools**, and **Generate, review & save**.
+  Existing valid plans open directly on review, chat is available on demand, optional patch
+  disclosure is shown, and save/enable actions remain visible. Docs were updated.
+- **Portal Worker:** version `20b1da4e-e0b2-40c5-a8b4-fe29342a0e2d` at 100%, deployment
+  `32140b01-6923-423a-a89f-9ef1ab236860`, message `portal 4c0261f1c940`. Previous rollback
+  version: `05b0d484-6887-4b78-9919-75c990faca54` (deployment
+  `65bf104c-e212-4be2-833c-3eefe8b75a58`, message `portal 8082a3ed3b45`). Live `/embed/v2.js`
+  SHA-256 remains `1e6204229395c072e290d8d257d940f2a5a1dfe3bf767b2986a377434e4691eb`.
+- **No other deployment change:** no Convex, executor, capture processor, landing trial, tunnel,
+  relay, schema, or secret changes.
+- **Verification:** root `pnpm check` passed pre-commit; deploy-portal build, dry-run, and publish
+  passed. Live `/` returned 307; `/workflows`, `/workflows/new`, and `/sign-in` returned 200; and
+  `/embed/v2.js` returned 200 with the unchanged SHA-256 above. Authenticated live editor
+  interaction was not verified.
+- **Rollback:** roll the Worker back to version `05b0d484-6887-4b78-9919-75c990faca54`; no Convex,
+  executor, capture processor, landing trial, tunnel, relay, schema, or secret rollback is needed.
+
 ## Session execution recovery — 2026-12-23
 
 - **Cause:** Homebox rebooted at 03:49 CST. The boot-enabled capture Quick Tunnel restarted with
