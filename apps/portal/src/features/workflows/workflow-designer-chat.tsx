@@ -1,5 +1,5 @@
 import { LoaderCircle, MessageSquare, Send } from 'lucide-react';
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -32,6 +32,8 @@ export type WorkflowDesignerChatProps = {
   composerPlaceholder: string;
   composerHelp: string;
   sendLabel: string;
+  /** Allow the primary action to submit with an empty composer (for prompt-only generation). */
+  canSendWithoutText?: boolean;
 };
 
 const MESSAGE_KIND_LABELS: Partial<Record<DesignerChatMessage['kind'], string>> = {
@@ -67,31 +69,46 @@ export function WorkflowDesignerChat({
   composerPlaceholder,
   composerHelp,
   sendLabel,
+  canSendWithoutText = false,
 }: WorkflowDesignerChatProps) {
   const headingId = useId();
   const replyId = useId();
   const helpId = `${replyId}-help`;
+  const threadRef = useRef<HTMLDivElement>(null);
   const activeQuestionIndex = question ? lastQuestionIndex(messages) : -1;
   const blocked = disabled || pending || turnsAtLimit;
+  const sendDisabled = blocked || (composerValue.trim().length === 0 && !canSendWithoutText);
+
+  // Reveal the newest turn (including clarifying questions and their suggested
+  // replies) on mount and when the conversation advances, without reacting to
+  // composer typing or page scrolling. Keep observing content size for the
+  // current turn because wrapping and spacing can settle a frame after paint.
+  useEffect(() => {
+    const thread = threadRef.current;
+    if (!thread) return;
+    const revealLatest = () => {
+      thread.scrollTop = thread.scrollHeight;
+    };
+    revealLatest();
+    if (typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver(revealLatest);
+    observer.observe(thread);
+    for (const child of thread.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [messages, pending, question]);
 
   return (
     <section
       aria-labelledby={headingId}
-      className="flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card shadow-sm"
+      className="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-background"
     >
-      <header className="flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3">
-        <div className="flex min-w-0 items-start gap-2.5">
-          <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-highlight text-highlight-foreground">
-            <MessageSquare aria-hidden="true" className="size-4" />
-          </span>
-          <div className="min-w-0">
-            <h2 id={headingId} className="font-serif text-lg font-semibold">
-              Designer chat
-            </h2>
-            <p className="text-xs leading-5 text-muted-foreground">
-              Not saved. Every reply and clarification guides the next draft.
-            </p>
-          </div>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <MessageSquare aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <h2 id={headingId} className="font-serif text-base font-semibold">
+            Designer chat
+          </h2>
         </div>
         <Badge variant="outline" className="font-normal">
           {turnsCount} / {MAX_DESIGN_TURNS} replies
@@ -99,17 +116,14 @@ export function WorkflowDesignerChat({
       </header>
 
       <div
-        className="min-h-48 flex-1 space-y-3 overflow-y-auto px-4 py-4"
+        ref={threadRef}
+        className="max-h-72 min-h-32 flex-1 space-y-2.5 overflow-y-auto px-3 py-3"
         aria-live="polite"
         aria-relevant="additions text"
       >
         {messages.length === 0 ? (
-          <div className="rounded-lg border border-dashed bg-muted/20 px-4 py-5">
-            <p className="text-sm leading-6 font-medium">Describe the workflow you want.</p>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              The designer can ask clarifying questions with suggested replies before drafting the
-              exact plan. Nothing runs while you design.
-            </p>
+          <div className="rounded-md border border-dashed bg-muted/20 px-3 py-4 text-sm">
+            Describe the workflow you want.
           </div>
         ) : (
           <ol className="space-y-3" aria-label="Designer conversation">
@@ -199,7 +213,7 @@ export function WorkflowDesignerChat({
       </div>
 
       <form
-        className="space-y-2 border-t px-4 py-3"
+        className="space-y-2 border-t px-3 py-2.5"
         onSubmit={(event) => {
           event.preventDefault();
           onSend();
@@ -230,7 +244,7 @@ export function WorkflowDesignerChat({
         </div>
         <Textarea
           id={replyId}
-          rows={3}
+          rows={2}
           maxLength={composerMaxLength}
           value={composerValue}
           disabled={blocked}
@@ -240,23 +254,15 @@ export function WorkflowDesignerChat({
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
               event.preventDefault();
-              if (!blocked && composerValue.trim().length > 0) onSend();
+              if (!blocked && (composerValue.trim().length > 0 || canSendWithoutText)) onSend();
             }
           }}
         />
         <p id={helpId} className="text-xs leading-5 text-muted-foreground">
           {composerHelp}
         </p>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">
-            Enter adds a line break. Ctrl or ⌘ + Enter sends.
-          </span>
-          <Button
-            type="submit"
-            size="sm"
-            variant="highlight"
-            disabled={blocked || composerValue.trim().length === 0}
-          >
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button type="submit" size="sm" variant="highlight" disabled={sendDisabled}>
             <Send aria-hidden="true" />
             {sendLabel}
           </Button>

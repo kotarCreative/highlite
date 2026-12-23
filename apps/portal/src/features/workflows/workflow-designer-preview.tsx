@@ -6,7 +6,6 @@ import {
   Code2,
   FlaskConical,
   ListTree,
-  MousePointerClick,
   Play,
   RotateCcw,
   ShieldAlert,
@@ -72,10 +71,10 @@ function OutlinePreview({ items }: { items: readonly WorkflowDesignerOutlineItem
       aria-live="polite"
       className="overflow-hidden rounded-xl border bg-card shadow-sm"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="grid size-6 shrink-0 place-items-center rounded-full bg-highlight text-highlight-foreground">
-            <ListTree aria-hidden="true" className="size-3.5" />
+          <span className="grid size-5 shrink-0 place-items-center rounded-full bg-highlight text-highlight-foreground">
+            <ListTree aria-hidden="true" className="size-3" />
           </span>
           <h3 id={headingId} className="text-sm font-semibold">
             Live outline
@@ -88,23 +87,17 @@ function OutlinePreview({ items }: { items: readonly WorkflowDesignerOutlineItem
             {unresolvedCount > 0 ? `${unresolvedCount} unresolved` : 'All resolved'}
           </Badge>
         </div>
-        <span className="text-[11px] text-muted-foreground">Updates as the plan takes shape</span>
       </div>
 
       {items.length === 0 ? (
-        <p className="px-4 py-4 text-sm leading-6 text-muted-foreground">
-          No outline steps yet. They will appear here as the workflow is described.
-        </p>
+        <p className="px-3 py-3 text-sm text-muted-foreground">No outline steps yet.</p>
       ) : (
         <ol className="divide-y" aria-label="Plan outline">
           {items.map((item, index) => (
             <li
               key={`${index}-${item.label}`}
               data-outline-unresolved={item.unresolved ? 'true' : 'false'}
-              className={cn(
-                'flex items-start gap-3 px-4 py-2.5',
-                item.unresolved && 'bg-warning/5',
-              )}
+              className={cn('flex items-start gap-3 px-3 py-2', item.unresolved && 'bg-warning/5')}
             >
               <span
                 aria-hidden="true"
@@ -134,9 +127,8 @@ function OutlinePreview({ items }: { items: readonly WorkflowDesignerOutlineItem
       )}
 
       {unresolvedCount > 0 ? (
-        <p className="border-t bg-muted/20 px-4 py-2 text-xs leading-5 text-muted-foreground">
-          Unresolved items still need exact tools, arguments, or connections before this plan can
-          run.
+        <p className="border-t bg-muted/20 px-3 py-2 text-xs leading-5 text-muted-foreground">
+          Resolve remaining items before this plan can run.
         </p>
       ) : null}
     </section>
@@ -153,7 +145,7 @@ function updateMockState(
 }
 
 const SIMULATION_LIMITATIONS =
-  'Local simulation only. It walks this plan with local mocks and never calls MCP tools, models, the Convex broker, or selected frames/session context. It does not enforce live schemas, permissions, or write budgets and creates no run history.';
+  'Local only. Never calls MCP tools, models, the broker, frames, or session context; no live permissions, budgets, or run history.';
 
 const SIMULATION_STATUS_PRESENTATION: Record<
   WorkflowSimulationResult['status'],
@@ -179,7 +171,7 @@ const SIMULATION_STATUS_PRESENTATION: Record<
 function TraceEntry({ entry, index }: { entry: WorkflowSimulationTraceEntry; index: number }) {
   const argumentEntries = entry.arguments ? Object.entries(entry.arguments) : [];
   return (
-    <li data-simulation-step-id={entry.stepId} className="rounded-lg border bg-background/60 p-3.5">
+    <li data-simulation-step-id={entry.stepId} className="rounded-lg border bg-background/60 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="grid size-5 shrink-0 place-items-center rounded-full bg-secondary font-mono text-[10px] font-semibold text-secondary-foreground">
           {index + 1}
@@ -193,7 +185,7 @@ function TraceEntry({ entry, index }: { entry: WorkflowSimulationTraceEntry; ind
       {argumentEntries.length > 0 ? (
         <div className="mt-2">
           <p className="text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
-            Resolved mock arguments
+            Mock arguments
           </p>
           <pre className="mt-1 max-h-40 overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap break-words">
             {argumentEntries.map(([name, value]) => `${name}: ${JSON.stringify(value)}`).join('\n')}
@@ -230,35 +222,29 @@ export function WorkflowCodeModePanel({ plan }: { plan: WorkflowPlan }) {
   }, [plan]);
 
   return (
-    <div className="space-y-3 p-3 sm:p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-1">
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Braces aria-hidden="true" className="size-3.5" />
-            Read-only Code Mode script
-          </h3>
-          <p className="max-w-2xl text-xs leading-5 text-muted-foreground">
-            Compiled from this exact plan by the canonical workflow compiler. This preview never
-            evaluates or executes the script; approved runs use the isolated executor.
-          </p>
-        </div>
+    <div className="space-y-2.5 p-3 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+          <Braces aria-hidden="true" className="size-3.5" />
+          Compiled Code Mode script
+        </h3>
         <Badge variant="outline" className="font-normal">
           Not executed
         </Badge>
       </div>
+      <p className="max-w-3xl text-xs leading-5 text-muted-foreground">
+        Compiled from this plan by the canonical workflow compiler. Nothing runs here; approved runs
+        use the isolated executor.
+      </p>
       <pre
         tabIndex={0}
         aria-label="Compiled Code Mode script"
-        className="max-h-[28rem] overflow-auto rounded-lg border bg-muted/30 p-4 font-mono text-xs leading-5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="max-h-[28rem] overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
         <code>
           {compiled.ok ? compiled.source : 'This plan could not be compiled for preview.'}
         </code>
       </pre>
-      <p className="text-[11px] leading-5 text-muted-foreground">
-        The script is display-only: no eval, no network, no broker calls, and no writes occur from
-        this tab.
-      </p>
     </div>
   );
 }
@@ -303,13 +289,13 @@ export function WorkflowSimulationPanel({
         : 'Simulation stopped with a failure.';
 
   return (
-    <div className="space-y-4 p-3 sm:p-4">
+    <div className="space-y-3 p-3 sm:p-4">
       <div
         role="note"
         aria-label="Simulation limitations"
-        className="flex items-start gap-2.5 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2.5"
+        className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/5 px-2.5 py-2"
       >
-        <ShieldAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+        <ShieldAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-warning" />
         <p className="text-xs leading-5 text-muted-foreground">{SIMULATION_LIMITATIONS}</p>
       </div>
 
@@ -336,8 +322,7 @@ export function WorkflowSimulationPanel({
           onChange={(event) => update((current) => ({ ...current, input: event.target.value }))}
         />
         <p id={inputHelpId} className="text-xs leading-5 text-muted-foreground">
-          Used only by this local simulation; nothing is saved or sent to a model or tool. Clear it
-          to test the empty-input guard.
+          Local only; nothing is saved or sent. Clear it to test the empty-input guard.
         </p>
       </div>
 
@@ -346,7 +331,7 @@ export function WorkflowSimulationPanel({
           {mcpSteps.map((step) => {
             const fieldId = `${baseId}-tool-${step.id}`;
             return (
-              <div key={step.id} className="space-y-1.5 rounded-lg border bg-background/60 p-3">
+              <div key={step.id} className="space-y-1.5 rounded-lg border bg-background/60 p-2.5">
                 <Label htmlFor={fieldId} className="text-xs font-medium">
                   Mock {step.mode} response · {step.toolName}{' '}
                   <span className="font-mono text-[10px] text-muted-foreground">({step.id})</span>
@@ -368,8 +353,7 @@ export function WorkflowSimulationPanel({
                   }
                 />
                 <p className="text-[11px] leading-4 text-muted-foreground">
-                  Returned as mock step text. `result_field` reads JSON scalar fields from this
-                  text.
+                  Returned as step text; `result_field` reads JSON scalar fields from it.
                 </p>
               </div>
             );
@@ -383,7 +367,7 @@ export function WorkflowSimulationPanel({
               reason: '',
             };
             return (
-              <div key={step.id} className="space-y-2 rounded-lg border bg-background/60 p-3">
+              <div key={step.id} className="space-y-2 rounded-lg border bg-background/60 p-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label id={decisionLabelId} className="text-xs font-medium">
                     Mock judgment · {step.id}
@@ -436,7 +420,7 @@ export function WorkflowSimulationPanel({
                     htmlFor={reasonId}
                     className="text-[11px] font-normal text-muted-foreground"
                   >
-                    Mock reason (feeds judge_reason bindings)
+                    Mock reason
                   </Label>
                   <Input
                     id={reasonId}
@@ -460,7 +444,7 @@ export function WorkflowSimulationPanel({
           {agentSteps.map((step) => {
             const fieldId = `${baseId}-agent-${step.id}`;
             return (
-              <div key={step.id} className="space-y-1.5 rounded-lg border bg-background/60 p-3">
+              <div key={step.id} className="space-y-1.5 rounded-lg border bg-background/60 p-2.5">
                 <Label htmlFor={fieldId} className="text-xs font-medium">
                   Mock agent final text · {step.id}
                 </Label>
@@ -488,7 +472,7 @@ export function WorkflowSimulationPanel({
         </div>
       ) : null}
 
-      <section aria-labelledby={resultHeadingId} aria-live="polite" className="space-y-3">
+      <section aria-labelledby={resultHeadingId} aria-live="polite" className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h4 id={resultHeadingId} className="flex items-center gap-1.5 text-sm font-semibold">
@@ -499,12 +483,12 @@ export function WorkflowSimulationPanel({
               {presentation.label}
             </Badge>
           </div>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-[11px] text-muted-foreground tabular-nums">
             {result.trace.length} step{result.trace.length === 1 ? '' : 's'} visited
           </span>
         </div>
 
-        <div className={cn('rounded-lg border px-3 py-2.5', presentation.tone)}>
+        <div className={cn('rounded-lg border px-3 py-2', presentation.tone)}>
           <p className="text-sm font-medium">{statusText}</p>
           {result.reason ? (
             <p className="mt-1 text-xs leading-5 break-words whitespace-pre-wrap text-muted-foreground">
@@ -520,9 +504,7 @@ export function WorkflowSimulationPanel({
             ))}
           </ol>
         ) : (
-          <p className="text-xs leading-5 text-muted-foreground">
-            No steps ran during this simulation.
-          </p>
+          <p className="text-xs leading-5 text-muted-foreground">No steps ran.</p>
         )}
       </section>
     </div>
@@ -571,22 +553,21 @@ export function WorkflowDesignerPreview({
       <section
         role="status"
         aria-label="Workflow preview"
-        className="rounded-xl border border-dashed bg-muted/20 px-6 py-10 text-center"
+        className="rounded-xl border border-dashed bg-muted/20 px-6 py-8 text-center"
       >
-        <span className="mx-auto grid size-11 place-items-center rounded-full bg-highlight text-highlight-foreground">
-          <Workflow aria-hidden="true" className="size-5" />
+        <span className="mx-auto grid size-10 place-items-center rounded-full bg-highlight text-highlight-foreground">
+          <Workflow aria-hidden="true" className="size-4" />
         </span>
-        <h3 className="mt-3 font-serif text-xl font-semibold tracking-tight">Workflow preview</h3>
-        <p className="mx-auto mt-1.5 max-w-md text-sm leading-6 text-muted-foreground">
-          Describe the workflow to see a live outline, the exact interactive flowchart, the compiled
-          Code Mode script, and a local simulation.
+        <h3 className="mt-2.5 font-serif text-lg font-semibold tracking-tight">Workflow preview</h3>
+        <p className="mx-auto mt-1 max-w-sm text-sm leading-5 text-muted-foreground">
+          Describe the workflow to see its plan.
         </p>
       </section>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-3">
       {outline !== undefined ? <OutlinePreview items={outline} /> : null}
 
       {plan ? (
@@ -594,11 +575,11 @@ export function WorkflowDesignerPreview({
           aria-label="Workflow designer preview"
           className="overflow-hidden rounded-xl border bg-card shadow-sm"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-3 py-2 sm:px-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-2.5 py-1.5 sm:px-3">
             <div
               role="tablist"
               aria-label="Workflow preview views"
-              className="flex flex-wrap items-center gap-1"
+              className="flex flex-wrap items-center gap-0.5"
             >
               {PREVIEW_TABS.map((tab, index) => {
                 const Icon = tab.icon;
@@ -614,7 +595,7 @@ export function WorkflowDesignerPreview({
                     aria-controls={panelId(tab.id)}
                     tabIndex={selected ? 0 : -1}
                     variant={selected ? 'secondary' : 'ghost'}
-                    size="sm"
+                    size="xs"
                     disabled={disabled}
                     onClick={() => setActiveTab(tab.id)}
                     onKeyDown={(event) => handleTabKeyDown(event, index)}
@@ -626,9 +607,14 @@ export function WorkflowDesignerPreview({
                 );
               })}
             </div>
-            <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <ShieldAlert aria-hidden="true" className="size-3.5" />
-              Read-only preview · nothing runs
+            <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span className="tabular-nums">
+                {flowSteps.length} step{flowSteps.length === 1 ? '' : 's'}
+              </span>
+              <span className="flex items-center gap-1" title="Nothing runs from this preview">
+                <ShieldAlert aria-hidden="true" className="size-3.5" />
+                Read-only
+              </span>
             </span>
           </div>
 
@@ -638,17 +624,8 @@ export function WorkflowDesignerPreview({
               id={panelId('flowchart')}
               aria-labelledby={tabId('flowchart')}
               tabIndex={0}
-              className="space-y-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+              className="focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-3 sm:px-4">
-                <p className="flex items-center gap-1.5 text-xs leading-5 text-muted-foreground">
-                  <MousePointerClick aria-hidden="true" className="size-3.5 shrink-0" />
-                  Select any step with a click or keyboard (Enter or Space) to target it for edits.
-                </p>
-                <Badge variant="outline" className="font-normal">
-                  {flowSteps.length} step{flowSteps.length === 1 ? '' : 's'}
-                </Badge>
-              </div>
               <WorkflowCanvas
                 plan={plan}
                 steps={flowSteps}
@@ -683,9 +660,8 @@ export function WorkflowDesignerPreview({
           ) : null}
         </section>
       ) : outline !== undefined ? (
-        <p className="rounded-lg border border-dashed bg-muted/20 px-4 py-3 text-center text-xs leading-5 text-muted-foreground">
-          The interactive flowchart, read-only Code Mode script, and local simulation appear once
-          the workflow plan is complete.
+        <p className="rounded-lg border border-dashed bg-muted/20 px-3 py-2.5 text-center text-xs leading-5 text-muted-foreground">
+          The interactive preview appears once the plan is complete.
         </p>
       ) : null}
     </div>

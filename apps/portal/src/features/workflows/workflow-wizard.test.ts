@@ -5,6 +5,9 @@ import { emptyBuilder } from './plan-workflow-model';
 import {
   advanceWizard,
   canContinue,
+  canNavigateToWizardStep,
+  isWizardStepComplete,
+  wizardStartStep,
   MAX_AUTOMATION_NAME,
   toolsValidationMessage,
   validateBasics,
@@ -148,6 +151,72 @@ describe('guided automation wizard', () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  it('allows direct jumps only when each step prerequisite is valid', () => {
+    expect(canNavigateToWizardStep('basics', context())).toBe(true);
+    expect(canNavigateToWizardStep('tools', context())).toBe(true);
+    expect(canNavigateToWizardStep('review', context())).toBe(true);
+    expect(canNavigateToWizardStep('tools', context({ basics: { name: '', prompt: '' } }))).toBe(
+      false,
+    );
+    expect(
+      canNavigateToWizardStep(
+        'review',
+        context({
+          builder: {
+            prompt: 'Do it.',
+            modelId,
+            model: null,
+            judgeModelId: null,
+            judgeModel: null,
+            connectionIds: [toolId],
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      advanceWizard(
+        'tools',
+        context({
+          builder: {
+            prompt: 'Do it.',
+            modelId,
+            model: null,
+            judgeModelId: null,
+            judgeModel: null,
+            connectionIds: [toolId],
+          },
+        }),
+      ),
+    ).toEqual({ step: 'tools', advanced: false });
+  });
+
+  it('reports step completion and opens valid saved plans directly on review', () => {
+    expect(isWizardStepComplete('basics', context())).toBe(true);
+    expect(isWizardStepComplete('tools', context())).toBe(true);
+    expect(isWizardStepComplete('review', context())).toBe(true);
+    expect(isWizardStepComplete('review', context({ generated: false }))).toBe(false);
+    expect(isWizardStepComplete('review', context({ generatedCurrent: false }))).toBe(false);
+
+    expect(wizardStartStep(context(), false)).toBe('basics');
+    expect(wizardStartStep(context(), true)).toBe('review');
+    expect(wizardStartStep(context({ basics: { name: '', prompt: '' } }), true)).toBe('basics');
+    expect(
+      wizardStartStep(
+        context({
+          builder: {
+            prompt: 'Do it.',
+            modelId,
+            model: null,
+            judgeModelId: null,
+            judgeModel: null,
+            connectionIds: [toolId],
+          },
+        }),
+        true,
+      ),
+    ).toBe('tools');
   });
 
   it('does not advance to review without a current generated plan', () => {

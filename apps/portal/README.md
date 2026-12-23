@@ -629,46 +629,55 @@ models, connections, and latest plan. **Delete** confirms before permanently rem
 automation, its saved and enabled revisions, and its run history; any active or queued runs stop
 and its activation can no longer dispatch captures.
 
-Choose **New automation** to open the conversational designer. Give the automation a name,
-describe its goal, and assign it to one registered site or leave it on
-**All sites**. A site-targeted automation runs only when a processed capture was uploaded from
-that exact site; **All sites** keeps the workspace-wide behavior (and remains the compatibility
-state for older automations without a target). The trigger is fixed: a new portal recording from
-the assigned site (or any site) finishes processing successfully.
-Choose a generation provider and then a specific model, select the MCP connections it may use,
-and choose whether to allow an optional runtime judgment provider and model. Choose a **Runtime
-model** when the prompt should analyze the recording or include relevant screenshots; leaving it
-**Off** keeps the plan deterministic and generation returns an actionable error instead of a
-runnable plan when analysis is required. The selected generation and runtime models are saved
-with the draft and bound to the exact enable approval; the enabled revision pins the runtime
-model so changing a provider connection default later does not silently change it.
+Choose **New automation** to open the three-step guided editor: **Name & prompt**, **Models &
+tools**, and **Generate, review & save**, with **Back**/**Continue** and current-step validation. A
+saved automation with valid settings opens directly on review; otherwise it opens the first step
+that needs attention.
 
-Send the request in chat. If a required detail is missing, the assistant can show a provisional
-outline and ask a question. Type an answer or select a suggested reply. The outline cannot run
-or be enabled. The authoring model receives the prompt, follow-up turns, any plan being edited and
-eligible MCP tool metadata (names, descriptions, modes, and input schemas); it never sees a
-recording. Tool metadata is eligible up to the 32 KiB MCP transport bound. The exact schema
-validates the plan; runtime grants conservatively remove only JSON Schema annotations when
-needed to stay within the executor's 8 KiB protocol bound and fail closed if still too large.
-It proposes a bounded plan; the server validates the exact tools, argument mappings,
-and live connection pins. Validation failures are returned to the authoring model for a bounded
-number of repair attempts before an error is shown, then the executable flowchart appears.
-Select a step and describe a change, or ask for an edit to the whole plan. Undo and redo let you
-compare versions during this editing session. Chat history and undo history are not saved with
-the automation. **Code Mode** shows the compiled source. **Simulation** lets you explore branches
-locally with synthetic inputs and mock responses; it does not call integrations or verify live access.
+On **Name & prompt**, give the automation a name, describe its goal in the workflow prompt, and
+assign it to one registered site or leave it on **All sites**. A site-targeted automation runs only
+when a processed capture was uploaded from that exact site; **All sites** keeps the workspace-wide
+behavior (and remains the compatibility state for older automations without a target). The trigger
+is fixed: a new portal recording from the assigned site (or any site) finishes processing
+successfully.
 
-Use **Save & enable** to save the latest revision and enable it
-automatically. There is no separate approval checkbox. If enabling fails, the saved revision stays
-intact, the previous active revision remains active, and the error stays visible for retry.
+On **Models & tools**, choose a generation provider and then a specific model, select up to five
+MCP connections it may use, and choose whether to allow an optional runtime judgment provider and
+model. Choose a **Runtime model** when the prompt should analyze the recording or include relevant
+screenshots; leaving it **Off** keeps the plan deterministic and generation returns an actionable
+error instead of a runnable plan when analysis is required. The selected generation and runtime
+models are saved with the draft and bound to the exact enable approval; the enabled revision pins
+the runtime model so changing a provider connection default later does not silently change it.
 
-To change a saved plan without regenerating it, open **Edit → Patch plan**. Describe only the
-change you want, such as “Use a concise Linear title based on what failed in the recording.
-Keep the issue description and destination unchanged.” **Preview patch** sits inline with
-**Regenerate full plan** and lists the affected steps beside the updated flow; rejected patches get
-the same bounded validation repair turns. **Save & enable** saves the patched revision and enables
-it automatically. The original prompt stays unchanged, and the previous active revision remains
-active if enabling fails.
+On **Generate, review & save**, use **Generate plan** to draft from the saved prompt and optional
+instructions. If a required detail is missing, the assistant can show a provisional outline and ask
+a question; answer it or select a suggested reply. The outline cannot run or be enabled. The
+optional chat can also request changes or clarifications; the authoring model receives the prompt,
+follow-up turns, any plan being edited, and eligible MCP tool metadata (names, descriptions, modes,
+and input schemas), and never sees a recording. Tool metadata is eligible up to the 32 KiB MCP
+transport bound. The exact schema validates the plan; runtime grants conservatively remove only
+JSON Schema annotations when needed to stay within the executor's 8 KiB protocol bound and fail
+closed if still too large. It proposes a bounded plan; the server validates the exact tools,
+argument mappings, and live connection pins. Validation failures are returned to the authoring
+model for a bounded number of repair attempts before an error is shown, then the executable
+flowchart appears. Select a step and describe a change, or ask for an edit to the whole plan. Undo
+and redo let you compare versions during this editing session. Chat history and undo history are
+not saved with the automation. **Code Mode** shows the compiled source. **Simulation** lets you
+explore branches locally with synthetic inputs and mock responses; it does not call integrations
+or verify live access.
+
+Use **Save & enable** to save the latest revision and enable it automatically. There is no separate
+approval checkbox. If enabling fails, the saved revision stays intact, the previous active revision
+remains active, and the error stays visible for retry.
+
+For a saved automation, the optional **Patch saved plan** disclosure allows a focused change
+without regenerating the plan from the prompt. Open the disclosure, describe only the change you
+want, such as “Use a concise Linear title based on what failed in the recording. Keep the issue
+description and destination unchanged.”, and select **Preview patch** to review the affected steps.
+**Regenerate full plan** regenerates from the saved prompt. Rejected patches get the same bounded
+validation repair turns. **Save & enable** saves the patched revision and enables it automatically.
+The original prompt stays unchanged, and the previous active revision remains active if enabling
+fails.
 
 For example: “When a recording shows a bug, create a Linear issue for the Engineering team.”
 Select a Linear connection that permits writes and a runtime model so the plan can decide whether

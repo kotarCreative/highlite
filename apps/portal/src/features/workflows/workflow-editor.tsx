@@ -1,7 +1,9 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useAction, useMutation } from 'convex/react';
 import {
+  ArrowLeft,
   ArrowRight,
+  ChevronDown,
   History,
   LoaderCircle,
   MessageSquare,
@@ -10,20 +12,17 @@ import {
   Save,
   Undo2,
   WandSparkles,
-  Workflow,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { ErrorNotice } from '@/components/portal/error-notice';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { api } from '@/features/backend/api';
 import type { Id } from '@/features/backend/api';
 import { toPortalError } from '@/features/backend/errors';
 import type { IntegrationsOverview } from '@/features/integrations/types';
-import { Eyebrow, MarkerUnderline } from '@/features/portal/brand';
 import { cn } from '@/lib/utils';
 import { workflowPlanFlow, type WorkflowPlan } from '../../../convex/automations/workflowPlan';
 import { isConnected, MAX_AUTOMATION_PROMPT, mcpConnectionChoices } from './automation-model';
@@ -77,8 +76,25 @@ import type {
   SelectedDesignStep,
 } from './workflow-designer-model';
 import { WorkflowDesignerPreview } from './workflow-designer-preview';
-import { WorkflowDesignerSettings } from './workflow-setup';
-import { toolsValidationMessage, validateBasics, validateTools } from './workflow-wizard';
+import {
+  AutomationBasicsFields,
+  AutomationWizardNav,
+  SavedPlanPatchPanel,
+} from './workflow-editor-steps';
+import { ModelsAndToolsFields } from './workflow-setup';
+import {
+  advanceWizard,
+  canContinue,
+  canNavigateToWizardStep,
+  toolsValidationMessage,
+  validateBasics,
+  validateTools,
+  WIZARD_STEPS,
+  wizardStartStep,
+  wizardStepBefore,
+  wizardStepIndex,
+} from './workflow-wizard';
+import type { WizardContext, WizardStepId } from './workflow-wizard';
 import { automationStatusPresentation, resolveSiteTarget } from './workflow-detail-model';
 
 const stepEntrance =
@@ -226,6 +242,14 @@ function patchBlockedReason(args: {
   return 'Choose a generation model and connected tools to patch this plan.';
 }
 
+export function shouldShowHistoryControls(args: {
+  versionCount: number;
+  canUndo: boolean;
+  canRedo: boolean;
+}): boolean {
+  return args.versionCount > 1 || args.canUndo || args.canRedo;
+}
+
 export function AutomationEditor({
   expectedOrgId,
   integrations,
@@ -253,8 +277,31 @@ export function AutomationEditor({
     ? builderFromDraft(initial.draft, integrations.connections, integrations.providers)
     : emptyBuilder();
   const initialResult = initialPlanResult(initial, connectionLabels);
+  const availableSiteIds = useMemo(() => sites.map((site) => site.id), [sites]);
+  const availableConnectionIds = useMemo(
+    () =>
+      mcpConnectionChoices(integrations.connections, integrations.providers)
+        .filter(({ connection }) => isConnected(connection))
+        .map(({ connection }) => connection._id),
+    [integrations.connections, integrations.providers],
+  );
+  const initialStep = wizardStartStep(
+    {
+      basics: {
+        name: initial?.name ?? '',
+        prompt: initialBuilder.prompt,
+        embedId: initial?.draft.embedId ?? null,
+      },
+      builder: initialBuilder,
+      availableConnectionIds,
+      availableSiteIds,
+      generated: initialResult !== null,
+      generatedCurrent: initialResult !== null,
+    },
+    Boolean(initial?.draft.plan),
+  );
 
-  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [step, setStep] = useState<WizardStepId>(initialStep);
   const [attempted, setAttempted] = useState(false);
   const [automationId, setAutomationId] = useState<Id<'sessionAutomations'> | null>(
     initial?.id ?? null,
@@ -265,9 +312,6 @@ export function AutomationEditor({
   const [savedRevision, setSavedRevision] = useState(initial?.draft.revision ?? 0);
   const [activeRevision, setActiveRevision] = useState(initial?.activeRevision ?? null);
   const [lifecycle, setLifecycle] = useState<AutomationLifecycle>(initial?.status ?? 'draft');
-  const [savedPreview, setSavedPreview] = useState<WorkflowPlanPreview | null>(
-    initial?.planPreview ?? null,
-  );
   const [generated, setGenerated] = useState<GenerateResult | null>(initialResult);
   const [generatedBuilder, setGeneratedBuilder] = useState<BuilderState | null>(() =>
     initialResult ? initialBuilder : null,
@@ -277,10 +321,11 @@ export function AutomationEditor({
   const [patchInstruction, setPatchInstruction] = useState('');
   const [patchBase, setPatchBase] = useState<GenerateResult | null>(null);
   const [patchedSteps, setPatchedSteps] = useState<DesignerPatchSummary | null>(null);
-  const patchId = useId();
-  const patchHeadingId = useId();
+  const [patchOpen, setPatchOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
   const versionSelectId = useId();
-  const chatHeadingId = useId();
+  const previewHeadingId = useId();
+  const chatPanelId = useId();
   const [pending, setPending] = useState<PendingOperation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [messages, setMessages] = useState<DesignerChatMessage[]>(() => seedMessages(initial));
@@ -318,18 +363,36 @@ export function AutomationEditor({
     [],
   );
 
-  const availableSiteIds = sites.map((site) => site.id);
+  useEffect(() => {
+    if (question !== null || outline !== null || selectedStepId !== null) setChatOpen(true);
+  }, [question, outline, selectedStepId]);
+
   const baseBasics = { name, prompt: builder.prompt, embedId };
   const basicsValidation = validateBasics(baseBasics, availableSiteIds);
   const siteResolution = resolveSiteTarget(embedId, sites);
   const siteMissing = embedId !== null && siteResolution.missing;
-  const chosenMcp = mcpConnectionChoices(integrations.connections, integrations.providers);
-  const availableConnectionIds = chosenMcp
-    .filter(({ connection }) => isConnected(connection))
-    .map(({ connection }) => connection._id);
   const toolsError = toolsValidationMessage({ builder, availableConnectionIds });
   const generatedCurrent = !generationInputsChanged(builder, generatedBuilder);
   const designUnresolved = isDesignUnresolved({ question, outline });
+  const wizardContext: WizardContext = {
+    basics: baseBasics,
+    builder,
+    availableConnectionIds,
+    availableSiteIds,
+    generated: generated !== null,
+    generatedCurrent,
+  };
+  const currentValid = canContinue(step, wizardContext);
+  const canGenerateFromPrompt =
+    !generated &&
+    !designUnresolved &&
+    basicsValidation.ok &&
+    builder.prompt.length <= MAX_AUTOMATION_PROMPT &&
+    canContinue('tools', wizardContext);
+  const chatLockedOpen = designUnresolved || selectedStepId !== null;
+  const chatVisible = chatOpen || chatLockedOpen;
+  const stepIndex = wizardStepIndex(step);
+  const stepMeta = WIZARD_STEPS[stepIndex]!;
   const flowSteps = useMemo(
     () =>
       generated
@@ -361,14 +424,6 @@ export function AutomationEditor({
     promptMatches &&
     patchKeepsRuntimeModel &&
     toolsError === null;
-  const preview =
-    !dirty &&
-    automationId !== null &&
-    savedRevision > 0 &&
-    savedPreview?.revision === savedRevision &&
-    (activeRevision === null || activeRevision !== savedRevision)
-      ? savedPreview
-      : null;
   const activeSame = activeRevision !== null && activeRevision === savedRevision;
   const statusPresentation = automationStatusPresentation(lifecycle);
   const settingsValid =
@@ -412,7 +467,7 @@ export function AutomationEditor({
         label: 'Describe the workflow',
         placeholder:
           'When a recording shows a repeated checkout failure, look up an existing report and create a new one only if none is found.',
-        help: 'The designer sees this prompt, your suggested replies, and eligible tool metadata—never recordings.',
+        help: 'The designer sees your prompt and tool metadata, never recordings.',
         send: 'Design plan',
       }
     : question
@@ -422,20 +477,20 @@ export function AutomationEditor({
             question.choices.length > 0
               ? 'Choose a suggested reply or type your answer.'
               : 'Type your answer to continue designing.',
-          help: 'Answer the designer’s question to finish a reviewable plan.',
+          help: 'Answer to finish the plan.',
           send: 'Send answer',
         }
       : !generated
         ? {
-            label: 'Add instructions or generate the plan',
-            placeholder: 'Generate a plan from the saved prompt, or add a detail first.',
-            help: 'Clarification replies and change requests stay in context while you design.',
+            label: 'Add optional instructions',
+            placeholder: 'Optional details for the first draft.',
+            help: 'Leave blank to generate from your saved prompt.',
             send: 'Generate plan',
           }
         : {
             label: 'Request a change',
             placeholder: 'Use a shorter title for the write step, or describe another adjustment.',
-            help: 'The designer receives your original prompt, earlier replies, and the current draft. Select a step to target it.',
+            help: 'Select a step to target it, or describe the change.',
             send: 'Request change',
           };
 
@@ -451,13 +506,50 @@ export function AutomationEditor({
 
   function markEdited() {
     setDirty(true);
-    setSavedPreview(null);
     setError(null);
   }
 
   function showValidationErrors() {
     setAttempted(true);
-    setSettingsOpen(true);
+    if (!validateBasics(baseBasics, availableSiteIds).ok) {
+      setStep('basics');
+      return;
+    }
+    if (toolsError !== null) setStep('tools');
+  }
+
+  function goToStep(target: WizardStepId) {
+    if (pendingRef.current !== null || target === step) return;
+    if (!canNavigateToWizardStep(target, wizardContext)) {
+      const fallback =
+        target === 'review' && canNavigateToWizardStep('tools', wizardContext) ? 'tools' : 'basics';
+      setStep(fallback);
+      setAttempted(true);
+      setError(null);
+      return;
+    }
+    setStep(target);
+    setAttempted(false);
+    setError(null);
+  }
+
+  function nextStep() {
+    if (pendingRef.current !== null) return;
+    setAttempted(true);
+    const result = advanceWizard(step, wizardContext);
+    if (!result.advanced) return;
+    setStep(result.step);
+    setAttempted(false);
+    setError(null);
+  }
+
+  function backStep() {
+    if (pendingRef.current !== null) return;
+    const previous = wizardStepBefore(step);
+    if (!previous) return;
+    setStep(previous);
+    setAttempted(false);
+    setError(null);
   }
 
   function invalidateDesignRequests() {
@@ -547,7 +639,6 @@ export function AutomationEditor({
     setPatchBase(null);
     setPatchedSteps(null);
     setDirty(true);
-    setSavedPreview(null);
     setQuestion(null);
     setQuestionBasePlan(null);
     setOutline(null);
@@ -656,10 +747,38 @@ export function AutomationEditor({
     markEdited();
   }
 
+  function generateFromPrompt() {
+    if (pendingRef.current !== null || generated || designUnresolved) return;
+    if (!validDesignInputs(builder)) {
+      showValidationErrors();
+      return;
+    }
+    setAttempted(false);
+    setComposer('');
+    const hasPromptMessage = messagesRef.current.some(
+      (message) => message.role === 'user' && message.kind === 'prompt',
+    );
+    if (!hasPromptMessage) {
+      appendMessage({ role: 'user', kind: 'prompt', text: builder.prompt });
+    }
+    const nextTurns = [...turnsRef.current];
+    turnsRef.current = nextTurns;
+    setTurns(nextTurns);
+    void runDesignCall({
+      kind: nextTurns.length === 0 ? 'initial' : 'change',
+      builder,
+      turns: nextTurns,
+      basePlan: null,
+    });
+  }
+
   function submitComposer() {
     if (pendingRef.current !== null) return;
     const text = composer.trim();
-    if (!text) return;
+    if (text.length === 0) {
+      if (canGenerateFromPrompt) generateFromPrompt();
+      return;
+    }
     if (question) {
       answerQuestion(text);
       return;
@@ -778,7 +897,6 @@ export function AutomationEditor({
     setError(null);
     setFailedAttempt(null);
     setDirty(true);
-    setSavedPreview(null);
   }
 
   function undoPlanVersion() {
@@ -907,7 +1025,6 @@ export function AutomationEditor({
           });
       setAutomationId(result.id);
       setSavedRevision(result.revision);
-      setSavedPreview(result.planPreview ?? null);
       const savedResult: GenerateResult = {
         ...generated,
         plan: result.plan ?? generated.plan,
@@ -919,6 +1036,7 @@ export function AutomationEditor({
       setPatchBase(null);
       setPatchedSteps(null);
       setPatchInstruction('');
+      setPatchOpen(false);
       setDirty(false);
       setLifecycle(result.status);
       const currentHistory = historyRef.current;
@@ -1014,16 +1132,6 @@ export function AutomationEditor({
                   ? `Revision ${savedRevision} is saved and enabled.`
                   : `Revision ${savedRevision} is saved.`
                 : 'Not saved yet.';
-  const settingsSummary = [
-    name.trim() || 'Untitled automation',
-    embedId === null
-      ? 'All sites'
-      : siteResolution.site
-        ? siteResolution.site.name
-        : 'Site removed',
-    builder.model?.trim() || 'No model selected',
-    `${builder.connectionIds.length} MCP connection${builder.connectionIds.length === 1 ? '' : 's'}`,
-  ].join(' · ');
   const previewBadge = designPending
     ? 'Designing'
     : designUnresolved
@@ -1034,353 +1142,406 @@ export function AutomationEditor({
           : 'Stale plan'
         : 'Waiting for plan';
 
+  const showHistoryControls = shouldShowHistoryControls({ versionCount, canUndo, canRedo });
+
   return (
-    <div className="space-y-4">
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <Eyebrow>Conversational designer</Eyebrow>
+    <div className="grid items-start gap-4 lg:grid-cols-[210px_minmax(0,1fr)] lg:gap-6">
+      <aside className="space-y-2">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span
+            role="status"
+            aria-live="polite"
+            className="text-[11px] font-medium text-muted-foreground"
+          >
+            Step {stepIndex + 1} of {WIZARD_STEPS.length}
+          </span>
           <Badge variant={statusPresentation.variant} className="font-normal">
             {statusPresentation.label}
           </Badge>
-          {activeRevision !== null ? (
-            <span className="text-xs text-muted-foreground">Revision {activeRevision} active</span>
-          ) : null}
         </div>
-        <h2 className="font-serif text-2xl font-semibold tracking-tight sm:text-3xl">
-          <MarkerUnderline>Design the workflow</MarkerUnderline>
-        </h2>
-        <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          Describe the workflow in chat, answer clarifying questions, and refine the exact plan with
-          a live read-only preview. Nothing runs until you save and enable a revision.
-        </p>
-      </div>
-
-      {error ? (
-        <ErrorNotice
-          title="Couldn’t update the automation"
-          description={error}
-          onRetry={failedAttempt ? retryDesign : undefined}
-          retryLabel="Retry design"
+        <AutomationWizardNav
+          currentStep={step}
+          context={wizardContext}
+          disabled={pending !== null}
+          onJump={goToStep}
         />
-      ) : null}
+        {activeRevision !== null ? (
+          <p className="px-1 text-[11px] text-muted-foreground">Revision {activeRevision} active</p>
+        ) : null}
+      </aside>
 
-      <WorkflowDesignerSettings
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        disabled={pending !== null}
-        showErrors={attempted}
-        name={name}
-        onNameChange={(value) => {
-          invalidateDesignRequests();
-          setName(value);
-          setFailedAttempt(null);
-          markEdited();
-        }}
-        nameError={basicsValidation.nameError}
-        embedId={embedId}
-        onEmbedIdChange={(id) => {
-          invalidateDesignRequests();
-          setEmbedId(id);
-          setFailedAttempt(null);
-          markEdited();
-        }}
-        sites={sites}
-        siteError={basicsValidation.siteError}
-        siteMissing={siteMissing}
-        toolsError={toolsError}
-        modelId={builder.modelId}
-        model={builder.model}
-        onModelChange={(id, model) => {
-          updateBuilder({ ...builder, modelId: id, model });
-        }}
-        onModelSelect={(model) => {
-          updateBuilder({ ...builder, model });
-        }}
-        judgeModelId={builder.judgeModelId}
-        judgeModel={builder.judgeModel}
-        onJudgeChange={(id, model) => {
-          updateBuilder({ ...builder, judgeModelId: id, judgeModel: model });
-        }}
-        onJudgeModelSelect={(model) => {
-          updateBuilder({ ...builder, judgeModel: model });
-        }}
-        connections={integrations.connections}
-        providers={integrations.providers}
-        connectionIds={builder.connectionIds}
-        onConnectionIdsChange={(ids) => {
-          updateBuilder({ ...builder, connectionIds: ids });
-        }}
-        summary={settingsSummary}
-      />
-
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
-        <div className={cn('min-w-0', stepEntrance)}>
-          <WorkflowDesignerChat
-            messages={messages}
-            question={question}
-            selectedStep={selectedStep}
-            composerValue={composer}
-            composerMaxLength={
-              builder.prompt.trim().length === 0 ? MAX_AUTOMATION_PROMPT : MAX_DESIGN_ANSWER
-            }
-            onComposerChange={setComposer}
-            onSend={submitComposer}
-            onChoice={(choice) => answerQuestion(choice)}
-            onClearSelectedStep={() => setSelectedStepId(null)}
-            turnsCount={turns.length}
-            turnsAtLimit={turnsAtLimit}
-            pending={designPending}
-            pendingLabel={designProgress}
-            disabled={otherPending}
-            composerLabel={composerState.label}
-            composerPlaceholder={composerState.placeholder}
-            composerHelp={composerState.help}
-            sendLabel={composerState.send}
+      <div className="min-w-0 space-y-3">
+        {error ? (
+          <ErrorNotice
+            title="Couldn’t update the automation"
+            description={error}
+            onRetry={failedAttempt ? retryDesign : undefined}
+            retryLabel="Retry design"
           />
-        </div>
+        ) : null}
 
-        <div className={cn('min-w-0 space-y-4', stepEntrance)}>
-          <section
-            aria-labelledby={chatHeadingId}
-            className="overflow-hidden rounded-xl border bg-card shadow-sm"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-highlight text-highlight-foreground">
-                  <Workflow aria-hidden="true" className="size-4" />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 id={chatHeadingId} className="font-serif text-lg font-semibold">
-                      Live preview
-                    </h2>
-                    <Badge variant="outline" className="font-normal">
-                      {previewBadge}
-                    </Badge>
-                  </div>
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    Read-only preview. Select a step to target it from chat, or inspect the exact
-                    flowchart, Code Mode script, and local simulation.
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {versionCount > 0 ? (
-                  <>
-                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                      <History aria-hidden="true" className="size-3.5" />
-                      Version {history.index + 1} of {versionCount}
-                    </span>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label="Undo plan edit"
-                      disabled={pending !== null || !canUndo}
-                      onClick={undoPlanVersion}
-                    >
-                      <Undo2 aria-hidden="true" />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label="Redo plan edit"
-                      disabled={pending !== null || !canRedo}
-                      onClick={redoPlanVersion}
-                    >
-                      <Redo2 aria-hidden="true" />
-                    </Button>
-                    <label htmlFor={versionSelectId} className="sr-only">
-                      Choose plan version
-                    </label>
-                    <select
-                      id={versionSelectId}
-                      value={history.index}
-                      disabled={pending !== null || versionCount < 2}
-                      aria-label="Choose plan version"
-                      className="h-7 rounded-md border border-border bg-background px-1.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60"
-                      onChange={(event) => selectPlanVersion(Number(event.target.value))}
-                    >
-                      {history.versions.map((version, index) => (
-                        <option key={version.id} value={index}>
-                          Version {index + 1} — {version.label}
-                        </option>
-                      ))}
-                    </select>
-                  </>
-                ) : null}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={pending !== null || question !== null || !builder.prompt.trim()}
-                  onClick={regeneratePlan}
-                >
-                  <WandSparkles aria-hidden="true" />
-                  {generated ? 'Regenerate full plan' : 'Generate plan'}
-                </Button>
-              </div>
-            </div>
-            {generated && !generatedCurrent ? (
-              <p
-                role="status"
-                className="border-b bg-warning/10 px-4 py-2 text-xs leading-5 text-muted-foreground"
-              >
-                Settings changed after this plan was drafted. Update or regenerate the plan before
-                saving; the earlier plan cannot be saved.
-              </p>
-            ) : null}
-            <div className="px-3 py-3 sm:px-4">
-              <WorkflowDesignerPreview
-                plan={livePreviewPlan}
-                steps={livePreviewPlan ? flowSteps : undefined}
-                outline={outline ?? undefined}
-                onSelectStep={(id) => {
-                  if (pendingRef.current === null && generatedCurrent) setSelectedStepId(id);
-                }}
+        <Card role="region" aria-label={stepMeta.title} className="gap-0 overflow-hidden py-0">
+          <CardContent className={cn(step === 'review' ? 'px-4 py-4 sm:px-5' : 'px-6 py-5')}>
+            {step === 'basics' ? (
+              <AutomationBasicsFields
                 disabled={pending !== null}
+                showErrors={attempted}
+                name={name}
+                onNameChange={(value) => {
+                  invalidateDesignRequests();
+                  setName(value);
+                  setFailedAttempt(null);
+                  markEdited();
+                }}
+                nameError={basicsValidation.nameError}
+                prompt={builder.prompt}
+                onPromptChange={(value) => {
+                  updateBuilder({ ...builder, prompt: value });
+                }}
+                promptError={basicsValidation.promptError}
+                embedId={embedId}
+                onEmbedIdChange={(id) => {
+                  invalidateDesignRequests();
+                  setEmbedId(id);
+                  setFailedAttempt(null);
+                  markEdited();
+                }}
+                sites={sites}
+                siteError={basicsValidation.siteError}
+                siteMissing={siteMissing}
               />
-            </div>
-          </section>
+            ) : null}
 
-          {automationId && savedRevision > 0 ? (
-            <section
-              aria-labelledby={patchHeadingId}
-              className="space-y-2.5 rounded-xl border bg-card p-4 shadow-sm"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 id={patchHeadingId} className="font-serif text-lg font-semibold">
-                  Patch saved plan
-                </h2>
-                <Badge variant="outline" className="font-normal">
-                  Saved revision {savedRevision}
-                </Badge>
+            {step === 'tools' ? (
+              <div className={cn('space-y-4', stepEntrance)}>
+                {attempted && toolsError ? (
+                  <p
+                    id="wizard-tools-error"
+                    role="alert"
+                    className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs leading-5 text-destructive"
+                  >
+                    {toolsError}
+                  </p>
+                ) : null}
+                <ModelsAndToolsFields
+                  idPrefix="wizard"
+                  modelId={builder.modelId}
+                  model={builder.model}
+                  onModelChange={(id, model) => {
+                    updateBuilder({ ...builder, modelId: id, model });
+                  }}
+                  onModelSelect={(model) => {
+                    updateBuilder({ ...builder, model });
+                  }}
+                  judgeModelId={builder.judgeModelId}
+                  judgeModel={builder.judgeModel}
+                  onJudgeChange={(id, model) => {
+                    updateBuilder({ ...builder, judgeModelId: id, judgeModel: model });
+                  }}
+                  onJudgeModelSelect={(model) => {
+                    updateBuilder({ ...builder, judgeModel: model });
+                  }}
+                  connections={integrations.connections}
+                  providers={integrations.providers}
+                  connectionIds={builder.connectionIds}
+                  onConnectionIdsChange={(ids) => {
+                    updateBuilder({ ...builder, connectionIds: ids });
+                  }}
+                  disabled={pending !== null}
+                />
               </div>
-              <Label htmlFor={patchId}>Patch plan</Label>
-              <p id={`${patchId}-help`} className="text-xs leading-5 text-muted-foreground">
-                Request a change to the saved plan. The authoring model sees your request and saved
-                plan, not recordings; your prompt and enabled revision stay unchanged.
-                {patchBase ? ' Previewing again replaces this unsaved patch.' : ''}
-              </p>
-              <Textarea
-                id={patchId}
-                aria-describedby={`${patchId}-help`}
-                rows={2}
-                value={patchInstruction}
-                maxLength={MAX_AUTOMATION_PROMPT}
-                placeholder="Use a specific issue title based on what failed in the recording."
-                disabled={pending !== null || !canPatch}
-                onChange={(event) => setPatchInstruction(event.target.value)}
-              />
-              <div className="flex flex-wrap items-center gap-2">
+            ) : null}
+
+            {step === 'review' ? (
+              <div className={cn('space-y-3', stepEntrance)}>
+                <section
+                  aria-label="Save and enable"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={pending !== null}
+                      onClick={backStep}
+                    >
+                      <ArrowLeft aria-hidden="true" /> Back
+                    </Button>
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      className="flex min-w-0 items-center gap-1.5 text-xs leading-5 text-muted-foreground"
+                    >
+                      {pending !== null ? (
+                        <LoaderCircle
+                          aria-hidden="true"
+                          className="size-3.5 shrink-0 animate-spin"
+                        />
+                      ) : null}
+                      {statusText}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={canSave ? 'highlight' : 'outline'}
+                      disabled={pending !== null || !canSave}
+                      onClick={() => void saveAndEnable()}
+                    >
+                      <Save aria-hidden="true" />
+                      Save &amp; enable
+                    </Button>
+                    {activeRevision !== null ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={pending !== null}
+                        onClick={() => void pauseAutomation()}
+                      >
+                        <Pause aria-hidden="true" /> Pause enabled
+                      </Button>
+                    ) : null}
+                    {initial === null && automationId ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={pending !== null}
+                        onClick={() =>
+                          void navigate({
+                            to: '/workflows/$automationId',
+                            params: { automationId },
+                          })
+                        }
+                      >
+                        Open automation <ArrowRight aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                  </div>
+                </section>
+
+                {basicsValidation.siteError && attempted ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {basicsValidation.siteError}
+                  </p>
+                ) : null}
+
+                <section aria-labelledby={previewHeadingId} className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h2 id={previewHeadingId} className="font-serif text-lg font-semibold">
+                        Live preview
+                      </h2>
+                      <Badge variant="outline" className="font-normal">
+                        {previewBadge}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {showHistoryControls ? (
+                        <>
+                          {versionCount > 1 ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                              <History aria-hidden="true" className="size-3.5" />
+                              Version {history.index + 1} of {versionCount}
+                            </span>
+                          ) : null}
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label="Undo plan edit"
+                            disabled={pending !== null || !canUndo}
+                            onClick={undoPlanVersion}
+                          >
+                            <Undo2 aria-hidden="true" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label="Redo plan edit"
+                            disabled={pending !== null || !canRedo}
+                            onClick={redoPlanVersion}
+                          >
+                            <Redo2 aria-hidden="true" />
+                          </Button>
+                          {versionCount > 1 ? (
+                            <>
+                              <label htmlFor={versionSelectId} className="sr-only">
+                                Choose plan version
+                              </label>
+                              <select
+                                id={versionSelectId}
+                                value={history.index}
+                                disabled={pending !== null || versionCount < 2}
+                                aria-label="Choose plan version"
+                                className="h-7 rounded-md border border-border bg-background px-1.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring disabled:opacity-60"
+                                onChange={(event) => selectPlanVersion(Number(event.target.value))}
+                              >
+                                {history.versions.map((version, index) => (
+                                  <option key={version.id} value={index}>
+                                    Version {index + 1} — {version.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </>
+                          ) : null}
+                        </>
+                      ) : null}
+                      {!generated ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="highlight"
+                          disabled={pending !== null || !canGenerateFromPrompt}
+                          onClick={generateFromPrompt}
+                        >
+                          <WandSparkles aria-hidden="true" />
+                          Generate plan
+                        </Button>
+                      ) : (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              pending !== null || question !== null || !builder.prompt.trim()
+                            }
+                            onClick={regeneratePlan}
+                          >
+                            <WandSparkles aria-hidden="true" />
+                            Regenerate full plan
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={chatVisible ? 'secondary' : 'outline'}
+                            aria-expanded={chatVisible}
+                            aria-controls={chatPanelId}
+                            disabled={pending !== null || chatLockedOpen}
+                            onClick={() => setChatOpen(!chatVisible)}
+                          >
+                            <MessageSquare aria-hidden="true" />
+                            Request a change
+                            <ChevronDown
+                              aria-hidden="true"
+                              className={cn(
+                                'size-3.5 transition-transform',
+                                chatVisible && 'rotate-180',
+                              )}
+                            />
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {generated && !generatedCurrent ? (
+                    <p
+                      role="status"
+                      className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs leading-5 text-muted-foreground"
+                    >
+                      Settings changed. Regenerate before saving.
+                    </p>
+                  ) : null}
+
+                  {chatVisible ? (
+                    <div id={chatPanelId}>
+                      <WorkflowDesignerChat
+                        messages={messages}
+                        question={question}
+                        selectedStep={selectedStep}
+                        composerValue={composer}
+                        composerMaxLength={
+                          builder.prompt.trim().length === 0
+                            ? MAX_AUTOMATION_PROMPT
+                            : MAX_DESIGN_ANSWER
+                        }
+                        onComposerChange={setComposer}
+                        onSend={submitComposer}
+                        onChoice={(choice) => answerQuestion(choice)}
+                        onClearSelectedStep={() => setSelectedStepId(null)}
+                        turnsCount={turns.length}
+                        turnsAtLimit={turnsAtLimit}
+                        pending={designPending}
+                        pendingLabel={designProgress}
+                        disabled={otherPending}
+                        composerLabel={composerState.label}
+                        composerPlaceholder={composerState.placeholder}
+                        composerHelp={composerState.help}
+                        sendLabel={composerState.send}
+                        canSendWithoutText={canGenerateFromPrompt}
+                      />
+                    </div>
+                  ) : null}
+
+                  <WorkflowDesignerPreview
+                    plan={livePreviewPlan}
+                    steps={livePreviewPlan ? flowSteps : undefined}
+                    outline={outline ?? undefined}
+                    onSelectStep={(id) => {
+                      if (pendingRef.current === null && generatedCurrent) {
+                        setSelectedStepId(id);
+                      }
+                    }}
+                    disabled={pending !== null}
+                  />
+                </section>
+
+                {automationId && savedRevision > 0 ? (
+                  <SavedPlanPatchPanel
+                    savedRevision={savedRevision}
+                    open={patchOpen}
+                    onOpenChange={setPatchOpen}
+                    instruction={patchInstruction}
+                    onInstructionChange={setPatchInstruction}
+                    canPatch={canPatch}
+                    blockedReason={patchBlocked}
+                    pending={pending !== null}
+                    patchedSteps={patchedSteps}
+                    onPreviewPatch={() => void patchPlan()}
+                  />
+                ) : null}
+              </div>
+            ) : null}
+          </CardContent>
+
+          {step !== 'review' ? (
+            <CardFooter className="flex flex-wrap items-center gap-2 border-t px-6 py-4">
+              {wizardStepBefore(step) ? (
                 <Button
                   type="button"
-                  size="sm"
                   variant="outline"
-                  disabled={pending !== null || !canPatch || patchInstruction.trim().length === 0}
-                  onClick={() => void patchPlan()}
+                  size="sm"
+                  disabled={pending !== null}
+                  onClick={backStep}
                 >
-                  <WandSparkles aria-hidden="true" />
-                  Preview patch
+                  <ArrowLeft aria-hidden="true" /> Back
                 </Button>
-                {!canPatch ? (
-                  <p className="text-xs leading-5 text-muted-foreground">{patchBlocked}</p>
-                ) : null}
-              </div>
-              {patchedSteps ? (
-                <div role="status" className="space-y-1 rounded-lg border bg-muted/20 p-3 text-sm">
-                  <p className="font-medium">Unsaved patch</p>
-                  {Object.entries(patchedSteps).map(([change, ids]) =>
-                    ids.length ? (
-                      <p key={change} className="text-xs break-words text-muted-foreground">
-                        <span className="capitalize">{change}</span>: {ids.join(', ')}
-                      </p>
-                    ) : null,
-                  )}
-                </div>
               ) : null}
-            </section>
-          ) : null}
-
-          <section
-            aria-label="Save and enable"
-            className="space-y-3 rounded-xl border bg-card p-4 shadow-sm"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-1">
-                <p
-                  role="status"
-                  aria-live="polite"
-                  className="flex items-center gap-1.5 text-xs leading-5 text-muted-foreground"
-                >
-                  {pending !== null ? (
-                    <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
-                  ) : (
-                    <MessageSquare aria-hidden="true" className="size-3.5 shrink-0" />
-                  )}
-                  {statusText}
-                </p>
-                <p className="text-xs leading-5 text-muted-foreground">
-                  Saving creates or updates this revision and immediately enables it with the fresh
-                  server approval token. If enabling fails, the saved revision stays intact.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                {attempted && !currentValid ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    Complete this step to continue.
+                  </p>
+                ) : null}
                 <Button
                   type="button"
+                  variant="highlight"
                   size="sm"
-                  variant={canSave ? 'highlight' : 'outline'}
-                  disabled={pending !== null || !canSave}
-                  onClick={() => void saveAndEnable()}
+                  disabled={pending !== null}
+                  onClick={nextStep}
                 >
-                  <Save aria-hidden="true" />
-                  Save &amp; enable
+                  Continue <ArrowRight aria-hidden="true" />
                 </Button>
-                {activeRevision !== null ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={pending !== null}
-                    onClick={() => void pauseAutomation()}
-                  >
-                    <Pause aria-hidden="true" /> Pause enabled
-                  </Button>
-                ) : null}
-                {initial === null && automationId ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={pending !== null}
-                    onClick={() =>
-                      void navigate({
-                        to: '/workflows/$automationId',
-                        params: { automationId },
-                      })
-                    }
-                  >
-                    Open automation <ArrowRight aria-hidden="true" />
-                  </Button>
-                ) : null}
               </div>
-            </div>
-
-            {basicsValidation.siteError && attempted ? (
-              <p role="alert" className="text-xs text-destructive">
-                {basicsValidation.siteError}
-              </p>
-            ) : null}
-
-            {!preview && !activeSame && automationId && savedRevision > 0 && !dirty ? (
-              <p className="text-xs leading-5 text-muted-foreground">
-                Enabling is unavailable until the saved plan and its connections validate. Generate
-                again after reconnecting.
-              </p>
-            ) : null}
-          </section>
-        </div>
+            </CardFooter>
+          ) : null}
+        </Card>
       </div>
     </div>
   );

@@ -12,19 +12,17 @@ export const WIZARD_STEPS: readonly WizardStep[] = [
   {
     id: 'basics',
     title: 'Name & prompt',
-    description:
-      'Describe what should happen after a recording is processed and choose which sites can start this automation.',
+    description: 'Name the automation, set its prompt, and choose its site.',
   },
   {
     id: 'tools',
     title: 'Models & tools',
-    description:
-      'Choose a model to draft the plan and the tools it can use. A separate runtime model is optional.',
+    description: 'Pick models, runtime analysis, and MCP connections.',
   },
   {
     id: 'review',
     title: 'Generate, review & save',
-    description: 'Review each step, then save to enable this revision.',
+    description: 'Generate, review, and save to enable this revision.',
   },
 ] as const;
 
@@ -156,6 +154,56 @@ export function canContinue(step: WizardStepId, context: WizardContext): boolean
   }
 }
 
+/**
+ * Navigation prerequisites for a step. Earlier steps remain reachable so input
+ * can always be corrected, while forward jumps require every prerequisite to
+ * validate. Saved automations with valid settings can therefore jump directly
+ * to review without walking through the earlier steps.
+ */
+export function canNavigateToWizardStep(step: WizardStepId, context: WizardContext): boolean {
+  const basicsValid = validateBasics(context.basics, context.availableSiteIds).ok;
+  switch (step) {
+    case 'basics':
+      return true;
+    case 'tools':
+      return basicsValid;
+    case 'review':
+      return (
+        basicsValid &&
+        validateTools({
+          builder: context.builder,
+          availableConnectionIds: context.availableConnectionIds,
+        })
+      );
+  }
+}
+
+export function isWizardStepComplete(step: WizardStepId, context: WizardContext): boolean {
+  switch (step) {
+    case 'basics':
+      return validateBasics(context.basics, context.availableSiteIds).ok;
+    case 'tools':
+      return (
+        validateBasics(context.basics, context.availableSiteIds).ok &&
+        validateTools({
+          builder: context.builder,
+          availableConnectionIds: context.availableConnectionIds,
+        })
+      );
+    case 'review':
+      return canNavigateToWizardStep('review', context) && canContinue('review', context);
+  }
+}
+
+/** Open saved plans on review when their settings are valid; otherwise fix the first invalid step. */
+export function wizardStartStep(context: WizardContext, hasSavedPlan: boolean): WizardStepId {
+  if (!hasSavedPlan) return 'basics';
+  if (!canNavigateToWizardStep('review', context)) {
+    return canNavigateToWizardStep('tools', context) ? 'tools' : 'basics';
+  }
+  return 'review';
+}
+
 /** Advance only when the current step is valid; otherwise stay put. */
 export function advanceWizard(
   step: WizardStepId,
@@ -163,5 +211,7 @@ export function advanceWizard(
 ): { step: WizardStepId; advanced: boolean } {
   if (!canContinue(step, context)) return { step, advanced: false };
   const next = wizardStepAfter(step);
-  return next === null ? { step, advanced: false } : { step: next, advanced: true };
+  if (next === null) return { step, advanced: false };
+  if (!canNavigateToWizardStep(next, context)) return { step, advanced: false };
+  return { step: next, advanced: true };
 }

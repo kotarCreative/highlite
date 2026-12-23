@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Id } from '@/features/backend/api';
 import type { IntegrationConnection, IntegrationProvider } from '@/features/integrations/types';
-import { WorkflowDesignerSettings, WorkflowSetupPanel } from './workflow-setup';
+import { ModelsAndToolsFields } from './workflow-setup';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, children }: { to: string; children: ReactNode }) =>
@@ -93,13 +93,10 @@ function render(overrides: {
   model?: string | null;
   judgeModelId?: Id<'integrations'> | null;
   judgeModel?: string | null;
+  connectionIds?: readonly Id<'integrations'>[];
 }): string {
   return renderToStaticMarkup(
-    createElement(WorkflowSetupPanel, {
-      open: true,
-      onOpenChange: () => undefined,
-      prompt: 'Create one issue when the recording shows the bug.',
-      onPromptChange: () => undefined,
+    createElement(ModelsAndToolsFields, {
       modelId: overrides.modelId === undefined ? connections[0]._id : overrides.modelId,
       model: overrides.model === undefined ? 'workspace/custom-model-v1' : overrides.model,
       onModelChange: () => undefined,
@@ -111,20 +108,18 @@ function render(overrides: {
       onJudgeModelSelect: () => undefined,
       connections: overrides.connections ?? connections,
       providers,
-      connectionIds: [connections[2]._id],
+      connectionIds: overrides.connectionIds ?? [connections[2]._id],
       onConnectionIdsChange: () => undefined,
       disabled: false,
-      summary: 'Prompt set · Research model · Runtime judgment on · 1 MCP connection',
     }),
   );
 }
 
-describe('workflow setup presentation', () => {
-  it('starts with the prompt and leaves the trigger to the canvas', () => {
+describe('models and tools presentation', () => {
+  it('presents generation before MCP connections and leaves the trigger to the canvas', () => {
     const markup = render({});
 
-    expect(markup.indexOf('id="automation-prompt"')).toBeLessThan(markup.indexOf('Generate with'));
-    expect(markup.indexOf('Generate with')).toBeLessThan(markup.indexOf('MCP connections'));
+    expect(markup.indexOf('Generation')).toBeLessThan(markup.indexOf('MCP connections'));
     expect(markup).not.toContain('Fixed trigger');
     expect(markup).not.toContain('Trigger:');
     expect(markup).not.toContain('Session processed');
@@ -144,10 +139,11 @@ describe('workflow setup presentation', () => {
     expect(markup).not.toContain('>Connected<');
     expect(markup).not.toContain('Reconnect first');
     expect(markup).toContain('Reconnect to use');
+    expect(markup).toContain('Only tools allowed by each connection’s permission are offered.');
     expect(markup).toContain('1 of 5 selected.');
   });
 
-  it('offers provider and model pickers for generation and optional runtime', () => {
+  it('offers labeled provider and model pickers for generation and optional runtime', () => {
     const markup = render({});
 
     expect(markup).toContain('workflow-authoring-provider');
@@ -156,9 +152,46 @@ describe('workflow setup presentation', () => {
     expect(markup).toContain('workflow-runtime-model');
     expect(markup).toContain('>Provider</label>');
     expect(markup).toContain('>Model</label>');
+    expect(markup).toContain('>Runtime provider</label>');
+    expect(markup).toContain('>Runtime model</label>');
+    expect(markup.match(/>Provider<\/label>/g)).toHaveLength(1);
+    expect(markup.match(/>Model<\/label>/g)).toHaveLength(1);
     expect(markup).toContain('<option value="">Off</option>');
-    expect(markup).toContain('Runtime model');
+    expect(markup).toContain('Runtime analysis');
     expect(markup).not.toContain('one tool-free');
+
+    for (const field of [
+      'workflow-authoring-provider',
+      'workflow-authoring-model',
+      'workflow-runtime-provider',
+      'workflow-runtime-model',
+    ]) {
+      const label = markup.match(new RegExp(`for="([^"]*${field}[^"]*)"`));
+      expect(label).not.toBeNull();
+      expect(markup).toContain(`id="${label![1]}"`);
+    }
+  });
+
+  it('keeps runtime analysis collapsed until enabled, then keeps configured choices open', () => {
+    const off = render({ judgeModelId: null, judgeModel: null });
+    expect(off).toContain('Runtime analysis');
+    expect(off).toContain('>Off<');
+    expect(off).not.toContain('>On<');
+    expect(off).toContain('hidden=""');
+
+    const on = render({});
+    expect(on).toContain('>On<');
+    expect(on).not.toContain('hidden=""');
+  });
+
+  it('disables unselected MCP connections when the limit is reached', () => {
+    const markup = render({
+      connectionIds: ['a', 'b', 'c', 'd', 'e'] as Id<'integrations'>[],
+    });
+
+    expect(markup).toContain('5 of 5 selected.');
+    expect(markup).toContain('Remove one to choose another.');
+    expect(markup.match(/disabled=""/g)).toHaveLength(2);
   });
 
   it('disambiguates identical labels without changing them', () => {
@@ -195,96 +228,5 @@ describe('workflow setup presentation', () => {
     });
 
     expect(markup).toContain('Saved reviewer — reconnect required');
-  });
-});
-
-describe('workflow designer settings', () => {
-  function renderSettings(
-    overrides: Partial<Parameters<typeof WorkflowDesignerSettings>[0]> = {},
-  ): string {
-    return renderToStaticMarkup(
-      createElement(WorkflowDesignerSettings, {
-        open: true,
-        onOpenChange: () => undefined,
-        disabled: false,
-        showErrors: false,
-        name: 'Checkout follow-up',
-        onNameChange: () => undefined,
-        nameError: null,
-        embedId: 'site-one' as Id<'embeds'>,
-        onEmbedIdChange: () => undefined,
-        sites: [{ id: 'site-one' as Id<'embeds'>, name: 'Shop', origin: 'https://shop.test' }],
-        siteError: null,
-        siteMissing: false,
-        toolsError: null,
-        modelId: connections[0]._id,
-        model: 'workspace/custom-model-v1',
-        onModelChange: () => undefined,
-        onModelSelect: () => undefined,
-        judgeModelId: connections[1]._id,
-        judgeModel: 'claude-sonnet-4-6',
-        onJudgeChange: () => undefined,
-        onJudgeModelSelect: () => undefined,
-        connections,
-        providers,
-        connectionIds: [connections[2]._id],
-        onConnectionIdsChange: () => undefined,
-        summary: 'Checkout follow-up · Shop · 1 MCP connection',
-        ...overrides,
-      }),
-    );
-  }
-
-  it('keeps settings accessible with labels, names, sites, and connection choices', () => {
-    const markup = renderSettings({});
-
-    expect(markup).toContain('aria-label="Workflow settings"');
-    expect(markup).toContain('aria-expanded="true"');
-    expect(markup).toContain('Workflow settings');
-    expect(markup).toContain('Checkout follow-up · Shop · 1 MCP connection');
-    expect(markup).toContain('>Automation name</label>');
-    expect(markup).toContain('value="Checkout follow-up"');
-    expect(markup).toContain('>Assigned site</label>');
-    expect(markup).toContain('>Shop — https://shop.test</option>');
-    expect(markup).toContain('Only processed captures from the assigned site');
-    expect(markup).toContain('>Provider</label>');
-    expect(markup).toContain('>Model</label>');
-    expect(markup).toContain('>Issue tracker</span>');
-    expect(markup).toContain('1 of 5 selected.');
-    expect(markup).not.toContain('Workflow prompt');
-  });
-
-  it('shows validation errors only when requested and flags removed sites', () => {
-    const hidden = renderSettings({
-      showErrors: false,
-      name: '',
-      nameError: 'Enter a name for this automation.',
-      toolsError: 'Choose a generation model.',
-    });
-    expect(hidden).not.toContain('Enter a name for this automation.');
-    expect(hidden).not.toContain('Choose a generation model.');
-
-    const visible = renderSettings({
-      showErrors: true,
-      name: '',
-      nameError: 'Enter a name for this automation.',
-      embedId: 'removed-site' as Id<'embeds'>,
-      siteError: 'Choose an available site.',
-      siteMissing: true,
-      toolsError: 'Choose a generation model.',
-      sites: [],
-    });
-    expect(visible).toContain('Enter a name for this automation.');
-    expect(visible).toContain('Choose a generation model.');
-    expect(visible).toContain('Site removed — choose another');
-    expect(visible).toContain('No sites are registered yet.');
-    expect(visible).toContain('Register a site in Admin → Sites');
-    expect(visible).toContain('aria-invalid="true"');
-  });
-
-  it('collapses the settings panel while keeping its summary visible', () => {
-    const markup = renderSettings({ open: false });
-    expect(markup).toContain('aria-expanded="false"');
-    expect(markup).toContain('hidden=""');
   });
 });

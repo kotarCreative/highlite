@@ -17,6 +17,7 @@ function render(overrides: {
   disabled?: boolean;
   composerLabel?: string;
   sendLabel?: string;
+  canSendWithoutText?: boolean;
 }): string {
   return renderToStaticMarkup(
     createElement(WorkflowDesignerChat, {
@@ -37,6 +38,7 @@ function render(overrides: {
       composerPlaceholder: 'When a recording shows a repeated bug, create an issue.',
       composerHelp: 'The designer sees your prompt and selected tool metadata, not recordings.',
       sendLabel: overrides.sendLabel ?? 'Design plan',
+      canSendWithoutText: overrides.canSendWithoutText ?? false,
     }),
   );
 }
@@ -59,7 +61,17 @@ describe('workflow designer chat', () => {
     expect(markup).toContain('Describe the workflow');
     expect(markup).toContain('Design plan');
     expect(markup).toContain('0 / 1000');
-    expect(markup).toContain('Not saved.');
+    expect(markup).not.toContain('Not saved.');
+    expect(markup).not.toContain('Enter adds a line break');
+  });
+
+  it('allows prompt-only generation from the primary send action only when requested', () => {
+    const empty = render({ sendLabel: 'Generate plan' });
+    expect(empty).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
+
+    const promptOnly = render({ sendLabel: 'Generate plan', canSendWithoutText: true });
+    expect(promptOnly).toContain('Generate plan');
+    expect(promptOnly).not.toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
   });
 
   it('shows suggested replies for the active designer question', () => {

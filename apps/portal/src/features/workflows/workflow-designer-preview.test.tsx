@@ -43,14 +43,15 @@ function renderPreview(props: Partial<WorkflowDesignerPreviewProps> = {}): strin
 }
 
 describe('workflow designer preview', () => {
-  it('shows a polished empty state when neither a plan nor outline exists', () => {
+  it('shows a compact empty state when neither a plan nor outline exists', () => {
     const markup = renderPreview({ plan: null });
 
     expect(markup).toContain('Workflow preview');
-    expect(markup).toContain('Describe the workflow');
+    expect(markup).toContain('Describe the workflow to see its plan.');
     expect(markup).toContain('role="status"');
     expect(markup).not.toContain('role="tablist"');
     expect(markup).not.toContain('Live outline');
+    expect(markup).not.toContain('Code Mode script');
   });
 
   it('renders the live partial outline with accessible unresolved indicators', () => {
@@ -71,30 +72,36 @@ describe('workflow designer preview', () => {
     expect(markup).toContain('data-outline-unresolved="false"');
     expect(markup).toContain('Unresolved');
     expect(markup).toContain('Resolved');
-    expect(markup).toContain('appear once the workflow plan is complete');
+    expect(markup).toContain('Resolve remaining items before this plan can run.');
+    expect(markup).toContain('The interactive preview appears once the plan is complete.');
+    expect(markup).not.toContain('Updates as the plan takes shape');
+    expect(markup).not.toContain('Unresolved items still need');
     expect(markup).not.toContain('role="tablist"');
   });
 
   it('shows an empty outline placeholder for an empty outline array', () => {
     const markup = renderPreview({ plan: null, outline: [] });
 
-    expect(markup).toContain('No outline steps yet');
+    expect(markup).toContain('No outline steps yet.');
     expect(markup).toContain('All resolved');
     expect(markup).not.toContain('Unresolved items still need');
   });
 
-  it('renders the complete interactive flowchart with accessible tabs', () => {
+  it('renders the complete interactive flowchart with compact accessible tabs', () => {
     const markup = renderPreview({ outline: [{ label: 'Read records', unresolved: false }] });
 
     expect(markup).toContain('Live outline');
     expect(markup).toContain('role="tablist"');
+    expect(markup).toContain('aria-label="Workflow preview views"');
     expect(markup).toContain('role="tab"');
     expect(markup).toContain('aria-selected="true"');
+    expect(markup).toContain('aria-controls=');
     expect(markup).toContain('Flowchart');
     expect(markup).toContain('Code Mode');
     expect(markup).toContain('Simulation');
-    expect(markup).toContain('Read-only preview · nothing runs');
-    expect(markup).toContain('Select any step with a click or keyboard');
+    expect(markup).toContain('Read-only');
+    expect(markup).not.toContain('Read-only preview · nothing runs');
+    expect(markup).not.toContain('Select any step with a click or keyboard');
     expect(markup).toContain('data-workflow-node-id="s0"');
     expect(markup).toContain('data-workflow-node-id="s5"');
     expect(markup).toContain('Session processed');
@@ -133,32 +140,38 @@ describe('workflow designer preview', () => {
 });
 
 describe('workflow code mode preview', () => {
-  it('renders canonical compiled source as a read-only, not executed display', () => {
+  it('renders canonical compiled source as a compact, read-only, not executed display', () => {
     const markup = renderToStaticMarkup(createElement(WorkflowCodeModePanel, { plan }));
 
-    expect(markup).toContain('Read-only Code Mode script');
+    expect(markup).toContain('Compiled Code Mode script');
     expect(markup).toContain('Not executed');
-    expect(markup).toContain('Compiled from this exact plan by the canonical workflow compiler');
+    expect(markup).toContain('Compiled from this plan by the canonical workflow compiler');
+    expect(markup).toContain('Nothing runs here');
     expect(markup).toContain('aria-label="Compiled Code Mode script"');
     expect(markup).toContain('const text = typeof input.text');
     expect(markup).toContain('tools.step');
-    expect(markup).toContain('no eval, no network, no broker calls');
+    expect(markup).not.toContain('The script is display-only');
+    expect(markup).not.toContain('Read-only Code Mode script');
   });
 });
 
 describe('workflow simulation panel', () => {
-  it('renders synthetic input, mock controls, limitations, and a local result', () => {
+  it('renders synthetic input, mock controls, concise limitations, and a local result', () => {
     const markup = renderToStaticMarkup(createElement(WorkflowSimulationPanel, { plan }));
 
     expect(markup).toContain('Simulation limitations');
-    expect(markup).toContain('Local simulation only.');
-    expect(markup).toContain('never calls MCP tools, models, the Convex broker');
+    expect(markup).toContain('Local only.');
+    expect(markup).toContain(
+      'Never calls MCP tools, models, the broker, frames, or session context',
+    );
+    expect(markup).not.toContain('It walks this plan with local mocks');
     expect(markup).toContain('Synthetic recording text');
     expect(markup).toContain('Reset mocks');
     expect(markup).toContain('Mock read response');
     expect(markup).toContain('search_records');
     expect(markup).toContain('Mock judgment');
     expect(markup).toContain('Mock reason');
+    expect(markup).not.toContain('feeds judge_reason bindings');
     expect(markup).toContain('aria-pressed="true"');
     expect(markup).toContain('Simulation result');
     expect(markup).toContain('Completed');
@@ -166,6 +179,8 @@ describe('workflow simulation panel', () => {
     expect(markup).toContain('Mock read response used');
     expect(markup).toContain('Mock judgment: true');
     expect(markup).toContain('Mock output');
+    expect(markup).toContain('Mock arguments');
+    expect(markup).not.toContain('Resolved mock arguments');
     expect(markup).toContain('data-simulation-step-id="s0"');
     expect(markup).toContain('data-simulation-step-id="s4"');
   });
