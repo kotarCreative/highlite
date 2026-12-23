@@ -75,6 +75,35 @@ v2 ingest stores already-compiled bundles; it is not a drop-in replacement for t
   further without adding rate limiting. Never put the tunnel hostname in an untracked secret store or
   a different variable.
 
+## Session execution recovery — 2026-12-23
+
+- **Cause:** Homebox rebooted at 03:49 CST. The boot-enabled capture Quick Tunnel restarted with
+  a new origin, while the manual capture processor and automation executor units stayed stopped.
+  The capture tunnel origin no longer matched Convex or the Worker artifact reader, and the Convex
+  executor URL pointed at a retired Quick Tunnel. The manually started landing trial and its tunnel
+  also remained stopped.
+- **Recovery:** started `highlite-capture-processor-test.service`,
+  `highlite-automation-executor-local.service`, and
+  `highlite-automation-executor-tunnel.service`; the capture tunnel was already running. Updated
+  production Convex `HIGHLITE_CAPTURE_ARTIFACT_ORIGIN` and
+  `HIGHLITE_AUTOMATION_EXECUTOR_URL` (current executor origin plus `/run`) and updated the Worker
+  secret `HIGHLITE_CAPTURE_ARTIFACT_ORIGIN` to the current capture origin. The Worker secret change
+  produced version `74a8f4e3-da9b-4310-9c79-0d1efa28d305` at 100% (secret change); previous version:
+  `233bc413-1866-4efb-aae4-86c701299b66` (`portal 58677db931ab`). No code, schema, token,
+  organization pin, or build changed.
+- **Verification:** All four session-pipeline units are active; processor and executor listen on
+  `127.0.0.1:8789` and `127.0.0.1:8791`. Public capture origin returns `401` unauthenticated and
+  `404` for an authenticated synthetic recording ID; public executor `POST /actions/run` returns
+  `401`, `POST /run` returns `404`, and local `POST /actions/run` returns `401`. Convex environment
+  values match both current tunnel origins. The portal returned `307` for `/` and `200` for
+  `/sessions` and `/embed/v2.js`. New executor Quick Tunnel DNS propagation took several minutes
+  before the public origin resolved.
+- **Trial restore:** started `highlite-landing-trial.service` and
+  `highlite-landing-trial-tunnel.service`, updated the tracked
+  `VITE_HIGHLITE_TRIAL_ENDPOINT` in [`portal.env.example`](portal.env.example) to the new trial
+  tunnel, and will republish the Worker from this release. The old pre-reboot trial endpoint no
+  longer resolves.
+
 ## Interactive automation designer — 2026-12-21
 
 - **Commit:** `12288f9`. The workflow editor adds an interactive conversational automation designer:
